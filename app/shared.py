@@ -1,0 +1,147 @@
+"""Constants and helpers used both offline (build_sql.py, ingest_*.py) and online (the API).
+
+Lives inside app/ so it ships in the container; the offline scripts import it from here.
+"""
+import os
+import re
+import unicodedata
+
+from .country import C
+
+_APP = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_dotenv():
+    """maia-api/.env (KEY=value lines) -> os.environ. For the API keys the .env wins over the shell (e.g. an older
+    OPENAI_API_KEY exported in ~/.zshrc); other settings can still be overridden on the command line (CHAT_MODEL=... ).
+    There is no .env in the container: Cloud Run's env vars apply there."""
+    p = os.path.join(os.path.dirname(_APP), ".env")
+    if os.path.exists(p):
+        for line in open(p, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip().strip('"').strip("'")
+                if k == "OPENAI_API_KEY":
+                    os.environ[k] = v
+                else:
+                    os.environ.setdefault(k, v)
+
+
+_load_dotenv()
+
+# One embedding model + size for both collections and for the questions (OpenAI, with OPENAI_API_KEY). Stored in each
+# collection's metadata and checked at startup.
+EMBED_MODEL = "text-embedding-3-large"
+EMBED_DIMS = 1024
+
+CARDS = "cards"
+COMMENTS = "comments"
+PLATFORM_CARDS = "platform_cards"   # MAIA: per-platform cards (LinkedIn first)
+PLATFORM_POSTS = "platform_posts"   # MAIA: single posts (LinkedIn first)
+
+# the four "Search in" sources of the chat panel
+SOURCES = ("tobacco", "comment_cards", "comments", "facts")
+
+# card category -> the two branches of the cards collection (plan 1.2.1)
+POINT_TYPE = {
+    "evidence": "evidence",
+    "diet": "diet",
+    "comments_loved_for": "praised",
+    "comments_criticised_for": "criticised",
+    "comments_posts_about": "posts_about",
+    "comments_theme": "theme",
+}
+BRANCH = {"evidence": "public_record", "diet": "public_record"}   # everything else in POINT_TYPE is "commenters"
+
+# a theme's stance -> the cards' sentiment field (and back, for filtering raw comments by theme_stance)
+STANCE_TO_SENTIMENT = {"supportive": "praised", "critical": "criticised", "mixed": "mixed", "neutral": "neutral"}
+SENTIMENT_TO_STANCE = {v: k for k, v in STANCE_TO_SENTIMENT.items()}
+# the comment cards' own vocabulary (legend: supportive · mixed · neutral · critical; off-topic comments are in neutral themes)
+CARD_STANCES = ["supportive", "mixed", "neutral", "critical"]
+
+# Japanese party post -> English title.  This is needed by the online API as
+# well as the offline build scripts, so keep it in app/ (the only Python
+# package copied into the production container).
+PARTY_TITLE_EN = dict(C["parties"]["post_titles_local_to_en"])   # from app/country/<code>.json
+
+
+def to_sentiment(values):
+    """Card words or internal words -> the internal sentiment values stored in Chroma (supportive -> praised, critical -> criticised)."""
+    out = []
+    for v in values or []:
+        v = STANCE_TO_SENTIMENT.get(v, v)
+        if v in ("praised", "criticised", "mixed", "neutral") and v not in out:
+            out.append(v)
+    return out
+
+# the comment files use lower case; the cards use these spellings
+PLATFORM_NAMES = {"facebook": "Facebook", "instagram": "Instagram", "x": "X", "youtube": "YouTube"}
+
+
+def branch_of(category):
+    return BRANCH.get(category, "commenters")
+
+
+def sentiment_of(category, stance=None):
+    pt = POINT_TYPE.get(category)
+    if pt in ("praised", "criticised"):
+        return pt
+    if pt == "posts_about":
+        return "topic"
+    if pt == "theme":
+        return STANCE_TO_SENTIMENT.get(stance or "", "neutral")
+    return None
+
+
+def normalise_name(s):
+    """NFKC, no spaces, lower case: '例 たろう' == '例たろう', 'Ex'Ample Name' == "ex'amplename"."""
+    s = unicodedata.normalize("NFKC", s or "").lower()
+    return re.sub(r"\s+", "", s)
+
+
+def normalise_text(s):
+    """For exact-duplicate detection of comments: NFKC, lower case, no punctuation/emoji, single spaces."""
+    s = unicodedata.normalize("NFKC", s or "").lower()
+    s = re.sub(r"[^\w\s]", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+class Embedder:
+    """texts -> vectors. Same object offline (ingest) and online (questions)."""
+
+    def __init__(self):
+        from openai import OpenAI
+        if not os.environ.get("OPENAI_API_KEY"):
+            raise RuntimeError("OPENAI_API_KEY is not set (environment or 6_chatbot/.env)")
+        self.client = OpenAI(max_retries=8, timeout=120)
+
+    def __call__(self, texts):
+        texts = list(texts)
+        r = self.client.embeddings.create(model=EMBED_MODEL, input=texts, dimensions=EMBED_DIMS)
+        return [d.embedding for d in sorted(r.data, key=lambda d: d.index)]
+
+
+# The panel puts the ids of the sources an answer cited under it, in the conversation it sends back (tail.html): a question about
+# that answer ("what do you mean when you say …?") gets the same material again. A new search alone found other comments, and the
+# model then disowned its own sourced points (18 Nov). For the code only: the AI models never see the line.
+SOURCES_LINE = "[Sources of this answer:"
+
+
+def earlier_source_ids(history):
+    """(comment ids, card ids) the most recent answer cited; ([], []) when it has no ids line."""
+    for h in reversed(history or []):
+        if h.get("role") != "assistant":
+            continue
+        c = h.get("content") or ""
+        i = c.rfind(SOURCES_LINE)
+        if i < 0:
+            return [], []
+        parts = [x.strip() for x in c[i + len(SOURCES_LINE):].rsplit("]", 1)[0].split(";")]
+        return [x[2:] for x in parts if x.startswith("c:")], [x[2:] for x in parts if x.startswith("k:")]
+    return [], []
+
+
+def without_sources_line(text):
+    i = (text or "").rfind(SOURCES_LINE)
+    return text if i < 0 else text[:i].rstrip()

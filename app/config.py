@@ -1,0 +1,76 @@
+"""Runtime settings, all from environment variables (Cloud Run: --set-env-vars / --set-secrets; locally: maia-api/.env)."""
+import os
+
+from . import shared  # noqa: F401  (loads maia-api/.env)
+
+# maia-db, read only: maia_read's connection (Cloud Run: a secret; locally: maia-api/.env), e.g.
+# postgresql://maia_read:...@localhost:5433/maia. The API reads the views in schema api (maia-db migration 008).
+DATABASE_URL = os.environ.get("MAIA_DATABASE_URL", "")
+# vector search: candidates the index looks at (and, for comments without a member filter, re-ranked exactly) per query
+VECTOR_CANDIDATES = int(os.environ.get("VECTOR_CANDIDATES", "400"))
+
+# Chat model for the router + answers: OpenAI, with OPENAI_API_KEY.
+CHAT_MODEL = os.environ.get("CHAT_MODEL") or os.environ.get("OPENAI_CHAT_MODEL", "")
+ROUTER_MODEL = os.environ.get("ROUTER_MODEL") or os.environ.get("OPENAI_ROUTER_MODEL") or CHAT_MODEL
+REASONING_EFFORT = os.environ.get("OPENAI_REASONING_EFFORT", "")         # e.g. "low" for gpt-5.x models; empty = model default
+ROUTER_REASONING_EFFORT = os.environ.get("OPENAI_ROUTER_REASONING_EFFORT", REASONING_EFFORT)
+OPENAI_TIMEOUT = float(os.environ.get("OPENAI_TIMEOUT", "50"))          # Firebase Hosting cuts Cloud Run requests at 60 s
+
+TOP_K_CARDS = 12
+TOP_K_COMMENTS = 14
+MAX_PER_THEME = 2
+MAX_PER_MEMBER = 4
+# drop hits more than this much worse (cosine distance) than the best hit of the same collection. Measured on the real index:
+# relevant hits ~0.34-0.55, off-topic ones >= 0.63; 0.15 keeps borderline matches too (broader answers) and still cuts the filler
+RELEVANCE_MARGIN = float(os.environ.get("RELEVANCE_MARGIN", "0.15"))
+# extra passages on fact / counting questions (answered from SQL) must also be at most this far from the question: the top of the
+# relevant band measured on the real index, so "what did the web search find on X" doesn't drag in X's comments
+EXTRA_MAX_DISTANCE = float(os.environ.get("EXTRA_MAX_DISTANCE", "0.55"))
+# topic overview (a question with a topic): ALL comments / card points that contain the topic's words (English text or Japanese
+# original) + everything this close in meaning. Measured on "second capital" (227 known comments): <= 0.45 adds paraphrases with
+# few false hits; 0.55 adds more noise than topic. The answer model gets up to TOPIC_MAX_COMMENTS of them (exact counts for all).
+TOPIC_MAX_DISTANCE = float(os.environ.get("TOPIC_MAX_DISTANCE", "0.45"))
+TOPIC_SIM_N = int(os.environ.get("TOPIC_SIM_N", "400"))
+TOPIC_MAX_COMMENTS = int(os.environ.get("TOPIC_MAX_COMMENTS", "300"))
+TOPIC_COMMENT_CHARS = 700
+# relevance check: the router model reads every topic candidate and keeps only those really about the topic (drops cheers / emoji,
+# idioms and metaphors, zodiac symbolism, other senses of the word). Batches run in parallel.
+TOPIC_JUDGE = os.environ.get("TOPIC_JUDGE", "1") != "0"
+# live fact check of every answer against its material (app/verify.py): on unless VERIFY=0; the router model at low effort;
+# time-boxed so a slow check never holds an answer back
+VERIFY = os.environ.get("VERIFY", "1") != "0"
+VERIFY_MODEL = os.environ.get("VERIFY_MODEL") or ROUTER_MODEL
+VERIFY_EFFORT = os.environ.get("VERIFY_EFFORT", "low")
+VERIFY_BUDGET_S = float(os.environ.get("VERIFY_BUDGET_S", "12"))
+TOPIC_JUDGE_BATCH = 40
+TOPIC_JUDGE_PARALLEL = int(os.environ.get("TOPIC_JUDGE_PARALLEL", "20"))   # relevance-check calls at once (was 6)
+TOPIC_MAX_CANDIDATES = int(os.environ.get("TOPIC_MAX_CANDIDATES", "3000"))   # was 1200; above it the most-liked are checked and
+#                                                                              the on-topic count is an estimate (see topic_overview)
+TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of those, drawn at random (fair estimate)
+TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25); answers must stay < 60 s, so little room above this
+MAX_QUESTION_CHARS = 1000
+MAX_HISTORY_TURNS = 6
+ANSWER_MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", "2500"))   # includes reasoning tokens on reasoning models
+RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "20"))
+
+
+# USD per 1M tokens (input, cached input, output), for the cost columns of eval_questions.py / compare_runs.py only.
+# Published OpenAI prices, Oct 2026 (check https://openai.com/api/pricing); cached input is assumed at 10% of input where not
+# published. A model missing here shows its tokens but no cost.
+PRICES = {
+    "gpt-5.5": (5.00, 0.50, 30.00),
+    "gpt-6-luna": (0.10, 0.01, 0.50),
+    "gpt-6.1-sol": (2.00, 0.20, 10.00),
+    "gpt-5.6-terra": (2.00, 0.20, 12.00),
+}
+
+
+def cost_usd(usage):
+    """{model: {input, cached, output}} -> USD (None when a model has no price)."""
+    total = 0.0
+    for m, u in (usage or {}).items():
+        p = PRICES.get(m)
+        if not p:
+            return None
+        total += ((u["input"] - u["cached"]) * p[0] + u["cached"] * p[1] + u["output"] * p[2]) / 1e6
+    return round(total, 4)

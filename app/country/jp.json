@@ -1,0 +1,460 @@
+{
+  "about": "Everything about ONE country the chatbot needs that is not data: the institution's names, its vocabulary, its sources and its language rules. The code reads these (app/country.py); another country = another file (KAI_COUNTRY=de -> de.json). Generated 30 Oct 2026 from the values that were hard-coded in the code, so Japan behaves exactly as before.",
+  "code": "jp",
+  "institution": {
+    "country": "Japan",
+    "country_adj": "Japanese",
+    "chamber": "House of Representatives",
+    "chamber_of_country": "Japan's House of Representatives",
+    "legislature": "the Diet",
+    "legislature_adj": "Diet",
+    "members": 465,
+    "year": 2026,
+    "last_election": "2026-02-08",
+    "dashboard_periods": {"before_election": ["2026-01-01", "2026-02-09"], "last_3_months": ["2026-07-03", "2026-10-02"]},
+    "analysed_members": 134
+  },
+  "language": {
+    "name": "Japanese",
+    "original_label": "原文",
+    "script_regex": "[\\u3040-\\u30ff\\u4e00-\\u9fff]",
+    "name_honorifics": [
+      "さん",
+      "氏",
+      "議員",
+      "大臣",
+      "首相",
+      "総理",
+      "代表",
+      "先生",
+      "候補",
+      "幹事長"
+    ],
+    "honorific_suffix_regex": "(さん|議員|先生|氏|くん|君|様|代表|大臣|総理|首相)$|^(mr|ms|mrs|dr)\\.?",
+    "pm_words": [
+      "首相",
+      "総理"
+    ],
+    "all_ministers_words": [
+      "閣僚",
+      "大臣たち"
+    ],
+    "role_prefix_regex": "^(前|元|現|同)",
+    "point_back_words": [
+      "これら",
+      "それら",
+      "あれら",
+      "この",
+      "その",
+      "上記",
+      "上の",
+      "彼ら",
+      "彼女ら",
+      "番目",
+      "最初",
+      "最後",
+      "他の",
+      "残り"
+    ],
+    "list_words": [
+      "これら",
+      "それら"
+    ],
+    "position_words": [
+      "最初", "最後", "番目", "上位", "下位"
+    ],
+    "except_words": [
+      "以外", "除く", "除いて", "残り", "ほかの"
+    ],
+    "own_group_words": [
+      "議員", "全員"
+    ],
+    "own_words_words": [
+      "議員の発言", "議員自身", "本人の発言", "自身の発言", "議員が述べ", "議員が語"
+    ],
+    "speech_words": [
+      "国会で", "国会答弁", "答弁", "国会質問", "質疑", "演説"
+    ],
+    "commenter_words": [
+      "コメント", "コメンター", "投稿へのコメント"
+    ],
+    "since_election_words": [
+      "選挙後", "選挙以降", "選挙から"
+    ],
+    "before_words": [
+      "選挙前"
+    ],
+    "up_words": [
+      "増え", "伸び", "上昇", "増加"
+    ],
+    "down_words": [
+      "減っ", "減少", "下が", "低下"
+    ],
+    "support_words": [
+      "支持", "応援", "称賛", "好意"
+    ],
+    "criticism_words": [
+      "批判", "非難", "否定的"
+    ],
+    "own_posts_words": [
+      "何を投稿", "投稿内容", "投稿した内容"
+    ],
+    "advice_words": [
+      "すべき", "おすすめ", "アドバイス", "どうすれば"
+    ],
+    "task_words": [
+      "詩を書", "指示を無視", "ふりをして"
+    ],
+    "superlative_words": [
+      "最も", "一番", "最多", "最少"
+    ],
+    "favourable_words": [
+      "好意的", "擁護", "推進派", "寛容"
+    ],
+    "against_words": [
+      "規制", "反対", "禁煙", "批判"
+    ]
+  },
+  "web_search": {
+    "name": "Yahoo! JAPAN",
+    "short": "Yahoo",
+    "leans": [
+      "industry-aligned",
+      "tobacco-control",
+      "neutral/mention",
+      "unclear"
+    ],
+    "searched_members": 150
+  },
+  "government": {
+    "post_ranks": [
+      "prime_minister",
+      "chief_cabinet_secretary",
+      "deputy_chief_cabinet_secretary",
+      "minister",
+      "state_minister",
+      "vice_minister",
+      "special_adviser",
+      "any"
+    ]
+  },
+  "parties": {
+    "aliases": {
+      "Liberal Democratic Party": [
+        "ldp",
+        "liberal democratic",
+        "自民"
+      ],
+      "Democratic Party for the People": [
+        "dpfp",
+        "democratic party for the people",
+        "国民民主"
+      ],
+      "Ishin No Kai": [
+        "ishin",
+        "維新"
+      ],
+      "Japanese Communist Party": [
+        "jcp",
+        "communist",
+        "共産"
+      ],
+      "Reiwa Shinsengumi": [
+        "reiwa",
+        "れいわ"
+      ],
+      "Sanseito": [
+        "sanseito",
+        "参政"
+      ],
+      "Team Mirai": [
+        "team mirai",
+        "みらい"
+      ],
+      "Centrist reform alliance (CDP+Komeito)": [
+        "cdp",
+        "constitutional democratic",
+        "komeito",
+        "立憲",
+        "公明",
+        "centrist",
+        "中道"
+      ]
+    },
+    "post_titles_local_to_en": {
+      "幹事長": "secretary-general",
+      "副幹事長": "deputy secretary-general",
+      "幹事長代理": "deputy secretary-general",
+      "筆頭副幹事長": "senior deputy secretary-general",
+      "筆頭幹事長代理": "senior deputy secretary-general",
+      "幹事長代行": "acting secretary-general",
+      "政務調査会長": "chair of the policy research council",
+      "政務調査会会長": "chair of the policy research council",
+      "政調会長": "chair of the policy research council",
+      "政務調査会長代理": "deputy policy chief",
+      "政務調査会会長代理": "deputy policy chief",
+      "政調会長代理": "deputy policy chief",
+      "副政調会長": "deputy policy chief",
+      "政務調査会副会長": "deputy policy chief",
+      "政調副会長": "deputy policy chief",
+      "総務会長": "chair of the general council",
+      "総務会長代理": "deputy chair of the general council",
+      "国会対策委員長": "chair of the diet affairs committee",
+      "国会対策委員長代理": "deputy chair of the diet affairs committee",
+      "国対委員長": "chair of the diet affairs committee",
+      "選挙対策委員長": "chair of the election strategy committee",
+      "選対委員長": "chair of the election strategy committee",
+      "青年局長": "head of the youth division",
+      "女性局長": "head of the women's division",
+      "代表": "leader",
+      "総裁": "president",
+      "副代表": "deputy leader",
+      "副総裁": "vice-president",
+      "代表代行": "acting leader",
+      "共同代表": "co-leader"
+    },
+    "post_titles_en_to_local": {
+      "leader": [
+        "代表",
+        "総裁",
+        "党首"
+      ],
+      "president": [
+        "総裁",
+        "代表"
+      ],
+      "party leader": [
+        "代表",
+        "総裁",
+        "党首"
+      ],
+      "co-leader": [
+        "共同代表"
+      ],
+      "deputy leader": [
+        "副代表"
+      ],
+      "vice-president": [
+        "副総裁"
+      ],
+      "acting leader": [
+        "代表代行"
+      ],
+      "secretary-general": [
+        "幹事長"
+      ],
+      "deputy secretary-general": [
+        "副幹事長",
+        "幹事長代理"
+      ],
+      "acting secretary-general": [
+        "幹事長代行"
+      ],
+      "senior deputy secretary-general": [
+        "筆頭副幹事長",
+        "筆頭幹事長代理"
+      ],
+      "policy chief": [
+        "政務調査会長",
+        "政調会長",
+        "政務調査会会長"
+      ],
+      "chair of the policy research council": [
+        "政務調査会長",
+        "政調会長",
+        "政務調査会会長"
+      ],
+      "deputy policy chief": [
+        "政務調査会長代理",
+        "政調会長代理",
+        "政務調査会副会長",
+        "政務調査会会長代理",
+        "副政調会長"
+      ],
+      "general council chair": [
+        "総務会長"
+      ],
+      "chair of the general council": [
+        "総務会長"
+      ],
+      "diet affairs chief": [
+        "国会対策委員長",
+        "国対委員長"
+      ],
+      "chair of the diet affairs committee": [
+        "国会対策委員長",
+        "国対委員長"
+      ],
+      "election strategy chief": [
+        "選挙対策委員長",
+        "選対委員長"
+      ],
+      "chair of the election strategy committee": [
+        "選挙対策委員長",
+        "選対委員長"
+      ],
+      "head of the youth division": [
+        "青年局長"
+      ],
+      "youth division head": [
+        "青年局長"
+      ],
+      "head of the women's division": [
+        "女性局長"
+      ]
+    },
+    "name_prefix_regex": "^(自由民主党|自民党|国民民主党|立憲民主党|日本維新の会|公明党|中道改革連合|党)",
+    "generic_body_words": [
+      "party",
+      "党"
+    ]
+  },
+  "tobacco": {
+    "bodies": [
+      "LDP tobacco caucus",
+      "LDP Tobacco Special Committee",
+      "LDP next-generation tobacco study group",
+      "cross-party tobacco-control caucus",
+      "cross-party tobacco-industry policy caucus",
+      "other tobacco-related body"
+    ],
+    "role_titles": [
+      "chair",
+      "vice-chair",
+      "acting chair",
+      "secretary-general",
+      "deputy secretary-general",
+      "director",
+      "adviser"
+    ],
+    "role_titles_local": {
+      "chair": [
+        "会長",
+        "委員長"
+      ],
+      "vice-chair": [
+        "副会長",
+        "副委員長"
+      ],
+      "acting chair": [
+        "委員長代理"
+      ],
+      "secretary-general": [
+        "事務局長",
+        "幹事長"
+      ],
+      "deputy secretary-general": [
+        "幹事長代理"
+      ],
+      "director": [
+        "幹事"
+      ],
+      "adviser": [
+        "顧問"
+      ]
+    },
+    "evidence_labels": [
+      [
+        "Diet speech",
+        "Diet speech"
+      ],
+      [
+        "Endorsement",
+        "Endorsement"
+      ],
+      [
+        "Caucus list",
+        "Caucus list"
+      ],
+      [
+        "Caucus join",
+        "Caucus join"
+      ],
+      [
+        "Caucus meeting",
+        "Caucus meeting"
+      ],
+      [
+        "Caucus",
+        "Caucus"
+      ],
+      [
+        "Money",
+        "Money"
+      ],
+      [
+        "Survey",
+        "Survey answer"
+      ],
+      [
+        "News",
+        "News"
+      ],
+      [
+        "Own blog",
+        "Own blog"
+      ],
+      [
+        "Own post",
+        "Own post"
+      ],
+      [
+        "Own article",
+        "Own article"
+      ],
+      [
+        "Event",
+        "Event"
+      ],
+      [
+        "Petition",
+        "Petition"
+      ],
+      [
+        "Bill",
+        "Bill sponsor"
+      ],
+      [
+        "Remarks",
+        "Remarks"
+      ],
+      [
+        "Written",
+        "Written question"
+      ]
+    ],
+    "topic_families": [
+      [
+        "heated tobacco",
+        "heat-not-burn",
+        "IQOS",
+        "glo",
+        "Ploom",
+        "加熱式",
+        "加熱たばこ",
+        "アイコス",
+        "プルームテック",
+        "プルーム・テック",
+        "プルームX",
+        "non-combustible"
+      ],
+      [
+        "e-cigarette",
+        "e-cigarettes",
+        "electronic cigarette",
+        "vape",
+        "vapes",
+        "vaping",
+        "電子たばこ",
+        "電子タバコ",
+        "ベイプ",
+        "JUUL"
+      ],
+      [
+        "harm reduction",
+        "ハームリダクション",
+        "reduced-risk"
+      ]
+    ]
+  }
+}

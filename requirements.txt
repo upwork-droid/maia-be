@@ -1,0 +1,8 @@
+# maia-api: KAI's pins (requirements.kai.txt) with Chroma swapped for Postgres (maia-db, read through app/store.py).
+psycopg[binary]==3.2.13
+openai==3.35.1
+fastapi==0.156.5
+uvicorn[standard]==0.54.0
+pydantic==2.14.1
+numpy==2.4.6
+PyJWT[crypto]==2.15.1   # Auth0 login: checks the ID token's RS256 signature (app/auth.py)

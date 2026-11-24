@@ -1,0 +1,447 @@
+"""FastAPI app behind nginx (127.0.0.1:8000; nginx checks the dashboard login before forwarding /api/*). Plan section 6.
+With AUTH0_DOMAIN set it also runs the Auth0 login for the whole site (app/auth.py: /auth/*, /api/me).
+
+  cd 6_chatbot && .venv/bin/uvicorn app.main:app --port 8000                          # API only
+  cd 6_chatbot && SERVE_SITE=../hosting/site .venv/bin/uvicorn app.main:app --port 8000  # + the dashboard at http://localhost:8000
+                                                                                         #   (local testing only: no login, no nginx)
+"""
+import asyncio
+import concurrent.futures
+import collections
+import json
+import logging
+import os
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import Literal, Optional, Union
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+from . import answer, auth, config, prompts, quotes, retriever, router, usage_store, verify
+from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL
+from .store import Store
+
+log = logging.getLogger("chatbot")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+STATE = {}
+
+
+@asynccontextmanager
+async def lifespan(app):
+    store = Store()
+    STATE["store"] = store
+    STATE["people_index"] = {m["member_id"]: m["people_index"] for m in store.members}
+    # warm-up: load both HNSW indexes now, so the first real question doesn't pay for it
+    for col in store.cols.values():
+        try:
+            col.peek(1)
+            col.query(query_embeddings=[[0.0] * (EMBED_DIMS - 1) + [1.0]], n_results=1)
+        except Exception as e:   # noqa: BLE001
+            log.warning("warm-up failed: %s", e)
+    log.info("ready: %s | data %s | embeddings %s | chat %r", store.counts(), config.DATA, EMBED_MODEL, config.CHAT_MODEL)
+    STATE["usage"] = usage_store.get().check(require_mount=os.environ.get("USAGE_REQUIRE_MOUNT") == "1")
+    (log.info if STATE["usage"]["ok"] else log.error)("question log: %s", STATE["usage"])
+    log.info("login: %s", ("Auth0 " + auth.settings().domain + (" NOT READY: missing " + ", ".join(auth.problems()) if auth.problems() else ""))
+             if auth.enabled() else "shared password (nginx)")
+    yield
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(auth.router)
+
+
+class Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=30000)   # an answer + the whole list of members under it
+
+
+class Filters(BaseModel):
+    member_id: list[str] = []
+    party: list[str] = []
+    prefecture: list[str] = []
+    platform: list[str] = []
+    sentiment: list[str] = []
+    tobacco_side: list[str] = []
+    strength: list[str] = []
+    caucus: Optional[bool] = None
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+
+
+class ChatIn(BaseModel):
+    question: str = Field(min_length=1, max_length=config.MAX_QUESTION_CHARS)
+    sources: Union[Literal["auto"], list[Literal["tobacco", "comment_cards", "comments", "facts"]]] = "auto"
+    filters: Filters = Filters()
+    history: list[Turn] = []
+    ignore: list[Literal["members", "party", "prefecture", "gender", "tobacco_seat", "platform", "sentiment", "period",
+                         "tobacco_side", "strength", "caucus", "evidence_types", "point_type", "yahoo_lean", "yahoo_searched"]] = []   # removed with ✕
+    member_from: Optional[Literal["chip", "box"]] = None   # filters.member_id came from the member chip (opt-in) or the member box
+    known_names: dict[str, str] = Field({}, max_length=200)   # this conversation's memory: name as written -> member_id
+    pending_names: dict[str, list[str]] = Field({}, max_length=20)   # the last "did you mean …?": name as written -> candidate member_ids
+    focus_members: list[str] = Field([], max_length=20)   # who the conversation is about
+    cleared_filters: list[Literal["member_id", "party", "prefecture", "tobacco_seat", "platform", "sentiment", "tobacco_side", "strength"]] = []   # cleared since the last question
+    focus_choice: Optional[str] = Field(None, max_length=16)   # the answer to "is this still about …?": stay, all, or a member_id
+
+
+# ---------------------------------------------------------------- rate limit (per instance, in memory)
+_hits = collections.defaultdict(collections.deque)
+
+
+def rate_limit(request: Request, bucket=""):
+    """Per logged-in person (Auth0: nginx passes X-Auth-User after the login check), else per IP. Per IP alone, colleagues behind
+    one office address shared 20 questions a minute (load test, 30 Oct: 5 of 25 refused at once)."""
+    who = request.headers.get("x-auth-user") or \
+        (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
+    now = time.time()
+    q = _hits[bucket + who]
+    while q and q[0] < now - 60:
+        q.popleft()
+    if len(q) >= config.RATE_LIMIT_PER_MIN:
+        raise HTTPException(429, "Too many questions, wait a minute")
+    q.append(now)
+
+
+# ---------------------------------------------------------------- who sees what the AI made of a question
+# Kept in the question log, sent to admins only. Left out here on the server: a field the page merely doesn't draw would still reach every
+# user's browser. The rest of `meta` is what the panel needs to work (the sources, the list, who the conversation is about).
+AI_READING = ("query_type", "router", "standalone_question", "filters_used", "who", "unclear_names", "scope", "scope_drops", "intent", "topic_stats")
+TABLE_READING = ("sql", "relevance")
+SOURCE_READING = ("via", "earlier")   # where each source came from (prompts.source_origin): admins only
+
+
+def is_admin(request):
+    """kai-admin. The roles come from the login check (nginx sets X-Auth-Roles after /auth/check; the browser can't)."""
+    return auth.ADMIN_ROLE in {r.strip() for r in (request.headers.get("x-auth-roles") or "").split(",")}
+
+
+def for_viewer(meta, request):
+    if is_admin(request):
+        return meta
+    out = {k: v for k, v in meta.items() if k not in AI_READING}
+    out["sources"] = [{k: v for k, v in s.items() if k not in SOURCE_READING} for s in out.get("sources") or []]
+    if isinstance(out.get("table"), dict):
+        out["table"] = {k: v for k, v in out["table"].items() if k not in TABLE_READING}
+    return out
+
+
+# ---------------------------------------------------------------- the pipeline
+async def prepare(body: ChatIn):
+    """Router + retrieval + context. Returns everything the answer step and the 'meta' event need."""
+    store = STATE["store"]
+    if not config.CHAT_MODEL:
+        raise HTTPException(500, "No chat model set (CHAT_MODEL or OPENAI_CHAT_MODEL)")
+    history = [h.model_dump() for h in body.history][-2 * config.MAX_HISTORY_TURNS:]
+    timings = {}
+    t0 = time.perf_counter()
+    ticked = body.sources if body.sources != "auto" else "auto"
+    who_ticked = any(getattr(body.filters, k, None) not in (None, []) for k in ("party", "prefecture", "tobacco_seat", "member_id", "caucus", "yahoo_lean"))
+    focus_choice = "all" if "members" in body.ignore else body.focus_choice   # ✕ on the member under an answer: this question isn't about them
+    rt = await router.route(body.question.strip(), history, store, body.known_names, body.pending_names, body.focus_members, focus_choice, who_ticked,
+                            body.filters.member_id, body.cleared_filters)
+    timings["route"] = round((time.perf_counter() - t0) * 1000)
+    user_filters = {k: v for k, v in body.filters.model_dump().items() if v not in (None, [])}
+    if focus_choice in store.by_id:
+        user_filters.pop("member_id", None)   # the user just chose who this is about, in the pop-up
+    # the search runs in a worker thread with its own event loop: the index and database reads are blocking, and on one CPU a
+    # broad topic can take tens of seconds; off the main loop, other questions and the health check keep being answered
+    res = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt, user_filters, ticked, body.ignore, body.member_from))
+    if res.get("scope_drops"):   # a path collected material outside the scope; the gate removed it (fails the tests)
+        log.warning("scope gate dropped %d items: %s", len(res["scope_drops"]), res["scope_drops"][:5])
+    timings.update(res["timings"])
+    # a Japanese question gets each comment's Japanese original in the context, so its quotes can be word for word
+    res["question_ja"] = bool(prompts.JA_TEXT.search(body.question))
+    context, sources = prompts.build_context(res, STATE["people_index"])
+    meta = {
+        "request_id": uuid.uuid4().hex[:16],   # ties a "Missed something?" report to this answer
+        "query_type": res["query_type"], "router": rt.get("by"), "sources_used": res["sources_used"],
+        "suggested_sources": res["suggested_sources"], "missing_sources": res["missing_sources"],
+        "standalone_question": rt.get("standalone_question"), "filters_used": {k: v for k, v in res["filters_used"].items() if v not in (None, [])},
+        "sources": sources, "table": res["table"], "has_comments": store.has_comments, "timings_ms": timings,
+        "who": rt.get("who") or [], "unclear_names": rt.get("ambiguous") or {},
+        "known_names": rt.get("known_names") or {}, "pending_names": rt.get("pending_names") or {},
+        "focus_members": rt.get("focus_members") or [], "confirm": rt.get("confirm"),
+        "stakeholders": res.get("stakeholders") or [], "overview": bool(res.get("overview")), "result_shape": res.get("shape"),
+        "scope": res.get("scope"),
+        "scope_drops": len(res.get("scope_drops") or []),
+        "coverage": res.get("coverage"),
+        "intent": {k: rt.get(k) for k in ("about_tobacco", "own_words", "limits", "change", "about_earlier_answer", "explain_listed_members", "topic_keywords", "table", "evidence_types", "tobacco_seat", "caucus")},
+    }
+    if res.get("overview"):   # the topic counts guide the answer ([T] in its context) but aren't shown: the stakeholder table is
+        meta["topic_stats"], meta["table"] = meta["table"], None
+    fixed = answer.fixed_reply(rt, res)
+    msgs = None if fixed else answer.messages(body.question.strip(), history, rt, res, context)
+    log.info("req=%s q=%r type=%s by=%s sources=%s n=%d timings=%s", meta["request_id"], body.question[:200], res["query_type"], rt.get("by"),
+             res["sources_used"], len(sources), timings)
+    return meta, fixed, msgs, t0
+
+
+def service_error(e):
+    """A plain message for a failure before the answer starts (OpenAI down or out of credit): never a bare 500."""
+    log.exception("question failed before the answer")
+    if "insufficient_quota" in str(e) or "credit" in str(e).lower():
+        return "The AI service behind the chat is unavailable right now (account limit reached). The dashboard still works; please try the chat later."
+    if isinstance(e, router.RouterUnavailable):
+        return "The AI service didn't respond, so the question couldn't be read. Please retry in a moment."
+    return f"The question could not be answered right now ({type(e).__name__}). Please retry in a moment."
+
+
+@app.post("/api/chat")
+async def chat(body: ChatIn, request: Request):
+    """Non-streaming JSON (used by eval_questions.py and curl tests)."""
+    rate_limit(request)
+    try:
+        meta, fixed, msgs, t0 = await prepare(body)
+    except Exception as e:   # noqa: BLE001
+        raise HTTPException(503, service_error(e)) from None
+    t1 = time.perf_counter()
+    info = {}
+    if fixed:
+        text = fixed
+    else:
+        text = "".join([d async for d in answer.stream(STATE["store"], msgs, info)])
+    cut_off = None if fixed else answer.cut_reason(info, text)
+    text, used = answer.check_citations(text, meta["sources"])
+    meta["timings_ms"]["answer"] = round((time.perf_counter() - t1) * 1000)
+    meta["timings_ms"]["total"] = round((time.perf_counter() - t0) * 1000)
+    t2 = time.perf_counter()
+    if fixed:
+        verification = None
+    else:
+        text, verification = await verify.check_and_repair(text, msgs)   # check and correct exact flagged sentences before delivery
+    meta["timings_ms"]["verify"] = round((time.perf_counter() - t2) * 1000)
+    out = {"answer": text, "answer_labeled": prompts.label_citations(text, meta["sources"]), "citations_used": used, **for_viewer(meta, request),
+           "unverified_quotes": [] if fixed else quotes.unverified_quotes(text, verify.source_material(msgs)),
+           "verification": verification, "cut_off": cut_off}
+    if os.environ.get("CHAT_RETURN_CONTEXT") == "1":   # tests only (the eval's faithfulness judge): exactly what the answer model read
+        out["context"] = "\n\n".join(m["content"] for m in msgs or [])
+    return out
+
+
+_LOG_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="usage-log")   # busy searches can't hold a log write up
+
+
+def _question_record(request, body, meta, answer_text, outcome):
+    meta = meta or {}
+    rec = {"user": request.headers.get("x-auth-user") or "shared login", "question": body.question, "outcome": outcome,
+           "understood": (meta.get("scope") or {}).get("understood") or meta.get("standalone_question"), "scope": meta.get("scope"),
+           "query_type": meta.get("query_type"), "request_id": meta.get("request_id"), "answer": (answer_text or "")[:30000],
+           "search_in": body.sources, "sources_shown": [s.get("member") for s in meta.get("stakeholders") or []][:200]}
+    # what the answer was built from, for the Admin view: each source with where it came from, and the numbers behind it ([T])
+    srcs, t = meta.get("sources") or [], meta.get("table") or meta.get("topic_stats") or {}
+    rec["trace"] = {"origins": dict(collections.Counter(prompts.source_origin(s) for s in srcs)),
+                    "sources": [{"n": s.get("n"), "kind": s.get("kind"), "id": s.get("id"), "member": s.get("name_en"),
+                                 "from": prompts.source_origin(s)} for s in srcs][:300],
+                    "table": {"description": t.get("description"), "totals": t.get("totals")} if t else None}
+    return rec
+
+
+async def log_question(request, body, meta, answer_text, outcome):
+    """Who asked what, and what they got (app/usage_store.py). Awaited before the reply ends, because Cloud Run may pause an instance
+    once it has replied. A failure here is logged and never touches the answer."""
+    rec = _question_record(request, body, meta, answer_text, outcome)
+    try:
+        await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(_LOG_POOL, usage_store.get().add, "questions", rec), timeout=5)
+    except Exception as e:   # noqa: BLE001
+        log.warning("question not logged: %s", type(e).__name__)
+
+
+def log_question_now(request, body, meta, answer_text, outcome):
+    """The same when the request is being cancelled (Stop, a closed tab): no await is possible there, so it goes to the log's own thread."""
+    def write():
+        try:
+            usage_store.get().add("questions", _question_record(request, body, meta, answer_text, outcome))
+        except Exception as e:   # noqa: BLE001
+            log.warning("question not logged: %s", type(e).__name__)
+    _LOG_POOL.submit(write)
+
+
+def sse(event, data):
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(body: ChatIn, request: Request):
+    """Server-Sent Events: meta (sources first) -> delta* (answer text) -> done | error."""
+    rate_limit(request)
+    try:
+        meta, fixed, msgs, t0 = await prepare(body)
+    except Exception as e:   # noqa: BLE001
+        msg = service_error(e)
+
+        async def failed():   # the panel shows it with a Retry button (same as a failure mid-answer)
+            await log_question(request, body, None, "", "could not be answered")
+            yield sse("error", {"message": msg})
+        return StreamingResponse(failed(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    async def events():
+        yield sse("meta", for_viewer(meta, request))
+        t1 = time.perf_counter()
+        parts, info = [], {}
+        logged = False
+        try:
+            if fixed:
+                parts.append(fixed)
+                yield sse("delta", {"text": fixed})
+            else:
+                async for d in answer.stream(STATE["store"], msgs, info):
+                    if await request.is_disconnected():
+                        log.info("client disconnected; stopping the answer")
+                        return   # (logged below)
+                    parts.append(d)
+                    yield sse("delta", {"text": d})
+            written = "".join(parts)
+            cut_off = None if fixed else answer.cut_reason(info, written)
+            if cut_off and not written.strip():
+                logged = True
+                await log_question(request, body, meta, "", "no text from the model")
+                yield sse("error", {"message": cut_off})
+                return
+            written, used = answer.check_citations(written, meta["sources"])
+            t_answer = round((time.perf_counter() - t1) * 1000)
+            verification = None
+            if not fixed and config.VERIFY:
+                yield sse("checking", {})   # the panel: "Checking each point against the sources…"
+                checked, verification = await verify.check_and_repair(written, msgs)
+                if checked != written:
+                    written = checked
+                    yield sse("replace", {"text": written})
+                if verification and verification["unsupported"]:
+                    log.info("verify req=%s: %d unsupported", meta["request_id"], len(verification["unsupported"]))
+            unverified = [] if fixed else quotes.unverified_quotes(written, verify.source_material(msgs))
+            outcome = ("asked which member" if meta.get("confirm") else "fixed reply" if fixed else "cut off" if cut_off
+                       else "answered, source check not finished" if verification and verification.get("checked") is False else "answered")
+            logged = True
+            await log_question(request, body, meta, written, outcome)
+            yield sse("done", {"citations_used": used, "unverified_quotes": unverified, "verification": verification, "cut_off": cut_off,
+                               "timings_ms": {**meta["timings_ms"], "answer": t_answer, "verify": (verification or {}).get("ms", 0),
+                                              "total": round((time.perf_counter() - t0) * 1000)}})
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:   # noqa: BLE001
+            log.exception("answer stream failed")
+            logged = True
+            await log_question(request, body, meta, "".join(parts), f"failed: {type(e).__name__}")
+            yield sse("error", {"message": f"The answer could not be completed ({type(e).__name__}). Please retry."})
+        finally:
+            if not logged:   # Stop or a closed tab: this request is being cancelled
+                log_question_now(request, body, meta, "".join(parts), "stopped by the user")
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------- "Missed something?" reports (app/usage_store.py)
+class FeedbackIn(BaseModel):
+    request_id: Optional[str] = Field(None, max_length=64)
+    question: str = Field(min_length=1, max_length=config.MAX_QUESTION_CHARS)
+    answer: str = Field("", max_length=30000)
+    understood: Optional[str] = Field(None, max_length=2000)     # the question as KAI understood it
+    scope: Optional[dict] = None                                   # the "Understood as" parts
+    query_type: Optional[str] = Field(None, max_length=40)
+    sources_shown: list[str] = Field([], max_length=200)          # the members in "Where this comes from"
+    tags: list[Literal["missing", "not_asked", "wrong_fact", "wrong_scope", "other"]] = []
+    comment: str = Field("", max_length=2000)
+
+
+@app.post("/api/feedback")
+async def feedback(body: FeedbackIn, request: Request):
+    """A user reports that an answer missed something: saved with the question, the full answer, how it was understood and who
+    sent it, so each report can become a test case."""
+    rate_limit(request, bucket="fb:")
+    if not body.tags and not body.comment.strip():
+        raise HTTPException(422, "Tick what was missing or write a comment")
+    rec = {**body.model_dump(), "user": request.headers.get("x-auth-user") or "shared login", "kind": "missed_something"}
+    rid = await asyncio.to_thread(usage_store.get().add, "feedback", rec)
+    log.info("feedback %s on req=%s tags=%s", rid, body.request_id, body.tags)
+    return {"ok": True, "id": rid}
+
+
+def require_admin(request: Request):
+    if not is_admin(request):
+        raise HTTPException(403, "Admins only")
+
+
+def _csv_cell(value):
+    """A CSV cell that opens safely in Excel: text from users starting with = + - @ would run as a formula."""
+    text = ", ".join(str(x) for x in value) if isinstance(value, list) else "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠") else text
+
+
+def _with_reading(reports):
+    """A report from a user arrives without how KAI understood the question (their browser never had it): the question log has it, by request_id."""
+    asked = {q.get("request_id"): q for q in usage_store.get().list("questions", 5000)}
+    return [{**r, **{k: (asked.get(r.get("request_id")) or {}).get(k) or r.get(k) for k in ("understood", "scope", "query_type")}} for r in reports]
+
+
+async def _admin_rows(request, kind, limit, format, cols, fill=None):
+    require_admin(request)
+    rows = await asyncio.to_thread(usage_store.get().list, kind, max(1, min(limit, 5000)))
+    if fill:
+        rows = await asyncio.to_thread(fill, rows)
+    if format == "csv":
+        import csv
+        import io
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(cols)
+        for r in rows:
+            w.writerow([_csv_cell(r.get(c)) for c in cols])
+        return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename=kai_{kind}.csv"})
+    return {kind: rows}
+
+
+@app.get("/api/admin/questions")
+async def admin_questions(request: Request, limit: int = 1000, format: Literal["json", "csv"] = "csv"):
+    """What people ask: open this while logged in as an admin, it downloads a spreadsheet (newest first)."""
+    return await _admin_rows(request, "questions", limit, format,
+                             ["created_at", "user", "question", "outcome", "understood", "query_type", "answer", "sources_shown", "request_id"])
+
+
+@app.get("/api/admin/feedback")
+async def admin_feedback(request: Request, limit: int = 200, format: Literal["json", "csv"] = "json"):
+    return await _admin_rows(request, "feedback", limit, format,
+                             ["created_at", "user", "question", "understood", "tags", "comment", "answer", "query_type", "sources_shown", "request_id"], _with_reading)
+
+
+@app.get("/api/filters")
+async def filters():
+    store = STATE["store"]
+    return {
+        "parties": store.enums["party"], "prefectures": store.enums["prefecture"], "tobacco_seats": store.enums["tobacco_seat"],
+        "platforms": ["Facebook", "Instagram", "X", "YouTube"], "stances": CARD_STANCES,
+        "members": [{"member_id": m["member_id"], "name_en": m["name_en"], "name_ja": m["name_ja"], "party": m["party"],
+                     "people_index": m["people_index"], "has_comments": bool(m["analysis_id"])} for m in store.members],
+        "has_comments": store.has_comments,
+    }
+
+
+@app.get("/api/health")
+async def health():
+    store = STATE.get("store")
+    if not store:
+        return JSONResponse({"ok": False}, status_code=503)
+    counts = store.counts()
+    return {"ok": True, "question_log": STATE.get("usage"), "cards": counts.get(CARDS, 0), "comments": counts.get(COMMENTS, 0), "chat_model": bool(config.CHAT_MODEL),
+            "build": {"cards_sha": (store.cols[CARDS].metadata or {}).get("source_sha", "")[:12],
+                      "comments_sha": ((store.cols[COMMENTS].metadata or {}).get("source_sha", "") if store.has_comments else "")[:12]}}
+
+
+@app.get("/api/merges/{record_id}")
+async def merges(record_id: str):
+    store = STATE["store"]
+    if "comment_merges" not in store.tables:
+        return {"merged": []}
+    rows = store.q("SELECT merged_id, how, platform, post_url, comment_date, likes, text_en FROM comment_merges WHERE kept_id=? "
+                   "ORDER BY likes DESC LIMIT 200", (record_id,))
+    return {"merged": rows}
+
+
+# local testing only: serve the dashboard from the same origin, so the real chat panel works on http://localhost:8000 without nginx.
+# Never set in the container (there nginx serves the site and checks the login).
+if os.environ.get("SERVE_SITE"):
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=os.environ["SERVE_SITE"], html=True), name="site")

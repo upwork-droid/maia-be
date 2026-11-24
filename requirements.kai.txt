@@ -1,0 +1,9 @@
+# Same pins locally (6_chatbot/.venv, Python 3.11) and in the container (hosting/Dockerfile, Debian python 3.11).
+# chromadb must match exactly: the Chroma folder written on the Mac is read by this version in the container.
+chromadb==1.5.9
+openai==3.35.1
+fastapi==0.156.5
+uvicorn[standard]==0.54.0
+pydantic==2.14.1
+numpy==2.4.6
+PyJWT[crypto]==2.15.1   # Auth0 login: checks the ID token's RS256 signature (app/auth.py)
