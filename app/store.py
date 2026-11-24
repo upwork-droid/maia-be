@@ -292,9 +292,9 @@ class Collection:
 # collection name -> its view, the column(s) that make an item's id, and whether to search through the coarse binary index
 SEARCH = {
     CARDS: dict(view="cards_search", key=["card_id"]),
-    COMMENTS: dict(view="comments_search", key=["member_id", "platform", "comment_key"], coarse=True),
+    COMMENTS: dict(view="comments_search", key=["member_id", "platform_key", "comment_key"], coarse=True),
     PLATFORM_CARDS: dict(view="platform_cards_search", key=["card_id"]),
-    PLATFORM_POSTS: dict(view="platform_posts_search", key=["platform", "post_id"]),
+    PLATFORM_POSTS: dict(view="platform_posts_search", key=["platform_key", "post_id"]),
 }
 
 

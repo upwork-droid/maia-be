@@ -18,10 +18,13 @@ Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: 
 
 ## Status (24 Nov 2026)
 
-1. Postgres store: done (`tests/test_store.py`, 10 tests on the local 5-MEP sample).
-2. KAI-named views: `members`, `evidence`, `build_info` done; still to map: `themes` by member, `member_platforms`,
-   `comment_days`, `comment_text`. Japan-only tables (`payments`, `issues`, `issue_tags`, `roles`, `comment_reactions`,
-   KAI's government `posts`) are switched off in step 3, not given empty views.
+1. Postgres store: done (`tests/test_store.py`, 11 tests on the local 5-MEP sample).
+2. KAI-named views: done (maia-db 009). The data reads in KAI's own vocabulary, so `app/scope.py`'s rules and gate
+   apply unchanged: card points with `source` / `point_type` / `sentiment` / `tobacco_side`, platforms by name
+   (Facebook … LinkedIn, TikTok), comments with their theme's sentiment and `comment_ts`, and KAI's `themes`,
+   `member_platforms`, `comment_days` (a table maia-ingest fills), `comment_text`, `comment_merges`, `evidence` (with one
+   plenary summary per member, as KAI's "Diet speeches"). Japan-only tables (`payments`, `issues`, `issue_tags`, `roles`,
+   `comment_reactions`, KAI's government `posts`) get no view: the code that reads them is switched off in step 3.
 3. The EU layer: still to do. Includes `eu.json`, six platforms as rows, member states, national party + EP group,
    plenary in place of Diet speeches, no LDP / yen / Yahoo, EU card metadata keys. Until then `store.py` maps the member
    state onto KAI's `prefecture`.

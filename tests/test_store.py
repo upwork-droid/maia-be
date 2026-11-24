@@ -71,7 +71,7 @@ def test_counts_and_metadata(st):
 
 def test_comment_search_finds_itself(st):
     row, vec = vector_of(st, "comments_search", "TRUE")
-    own_id = f"{row['member_id']}:{row['platform']}:{row['comment_key']}"
+    own_id = f"{row['member_id']}:{row['platform_key']}:{row['comment_key']}"
     for where in (None, {"member_id": str(row["member_id"])},
                   {"$and": [{"member_id": {"$in": [str(row["member_id"]), "1"]}}, {"platform": row["platform"]}]}):
         r = st.cols[COMMENTS].query(query_embeddings=[vec], n_results=5, where=where, include=["documents", "metadatas", "distances"])
@@ -101,17 +101,18 @@ def test_card_filters(st):
     mid = st.members[0]["member_id"]
     mine = cards.get(where={"member_id": mid})
     assert mine["ids"] and all(md["member_id"] == mid for md in mine["metadatas"])
-    themes = cards.get(where={"$and": [{"member_id": mid}, {"category": "theme"}]})
-    assert themes["ids"] and all(md["category"] == "theme" for md in themes["metadatas"])
-    # keys that live in meta (jsonb): equality, $in, $gte, $or
-    supportive = cards.get(where={"stance": "supportive"})
-    assert supportive["ids"] and all(md["stance"] == "supportive" for md in supportive["metadatas"])
-    both = cards.get(where={"stance": {"$in": ["supportive", "critical"]}})
+    themes = cards.get(where={"$and": [{"member_id": mid}, {"point_type": "theme"}]})
+    assert themes["ids"] and all(md["point_type"] == "theme" for md in themes["metadatas"])
+    # KAI's vocabulary (columns) and keys that live in meta (jsonb): equality, $in, $gte, $or
+    supportive = cards.get(where={"sentiment": "praised"})
+    assert supportive["ids"] and all(md["sentiment"] == "praised" for md in supportive["metadatas"])
+    both = cards.get(where={"sentiment": {"$in": ["praised", "criticised"]}})
     assert len(both["ids"]) >= len(supportive["ids"])
     big = cards.get(where={"share_pct": {"$gte": 10}})
     assert big["ids"] and all(md["share_pct"] >= 10 for md in big["metadatas"])
-    either = cards.get(where={"$or": [{"category": "profile"}, {"category": "evidence"}]})
-    assert {md["category"] for md in either["metadatas"]} <= {"profile", "evidence"}
+    either = cards.get(where={"$or": [{"source": "public_record"}, {"point_type": "posts_about"}]})
+    assert {md["point_type"] for md in either["metadatas"]} <= {"evidence", "plenary", "posts_about"}
+    assert cards.get(where={"comments_total": {"$gte": 1}})["ids"]   # a key only in meta
     assert cards.get(where={"member_id": "not-a-number"})["ids"] == []   # a value the column can't hold: nothing, no error
     assert cards.get(where={"no_such_key": 1})["ids"] == []
     assert cards.get(ids=[]) == {"ids": [], "documents": [], "metadatas": []}
@@ -127,10 +128,29 @@ def test_card_search(st):
 
 def test_platform_posts_ids_with_colons(st):
     row, vec = vector_of(st, "platform_posts_search", "TRUE")
-    own = f"{row['platform']}:{row['post_id']}"   # LinkedIn post ids may contain ':'
+    own = f"{row['platform_key']}:{row['post_id']}"   # LinkedIn post ids may contain ':'
     r = st.cols[PLATFORM_POSTS].query(query_embeddings=[vec], n_results=1)
     assert r["ids"][0][0] == own
     assert st.cols[PLATFORM_POSTS].get(ids=[own])["ids"] == [own]
+
+
+def test_kai_vocabulary(st):
+    """The data in KAI's words, so app/scope.py's rules and gate apply unchanged (maia-db 009)."""
+    pts = st.q("SELECT DISTINCT source, point_type FROM cards_search")
+    assert {(r["source"], r["point_type"]) for r in pts} <= {("commenters", p) for p in ("theme", "praised", "criticised", "posts_about")} \
+        | {("public_record", p) for p in ("evidence", "plenary")}
+    assert {r["v"] for r in st.q("SELECT DISTINCT sentiment AS v FROM cards_search WHERE source = 'commenters'")} \
+        <= {"praised", "criticised", "mixed", "neutral", "topic"}
+    assert {r["v"] for r in st.q("SELECT DISTINCT tobacco_side AS v FROM evidence")} <= {"industry-aligned", "tobacco-control"}
+    assert {r["v"] for r in st.q("SELECT DISTINCT platform AS v FROM comment_text")} <= {"Facebook", "Instagram", "X", "YouTube", "LinkedIn", "TikTok"}
+    assert st.q("SELECT count(*) AS n FROM evidence WHERE point_type = 'plenary' AND evidence_type = 'Plenary speeches'")[0]["n"] >= 1
+    # comment_days adds up to the themed, dated comments
+    days = st.q("SELECT sum(comments) AS n FROM comment_days")[0]["n"]
+    themed = st.q("SELECT count(*) AS n FROM comment_text WHERE theme_key IS NOT NULL AND comment_ts IS NOT NULL")[0]["n"]
+    assert days == themed
+    # a comment found by search is the same row in comment_text (one id everywhere)
+    hit = st.cols[COMMENTS].get(where={"member_id": st.members[0]["member_id"]}, limit=1)
+    assert st.q("SELECT id FROM comment_text WHERE id = ?", [hit["ids"][0]])
 
 
 def test_read_only(st):
