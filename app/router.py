@@ -13,25 +13,22 @@ from .names import WORDS, name_key
 
 QUERY_TYPES = ["count_rank", "member_facts", "tobacco_position", "public_opinion", "comment_examples", "topic_search", "compare",
                "overview", "change_over_time", "out_of_scope"]
-POINT_TYPES = ["evidence", "diet", "praised", "criticised", "posts_about", "theme"]
+POINT_TYPES = ["evidence", "plenary", "praised", "criticised", "posts_about", "theme"]
 from .shared import CARD_STANCES as SENTIMENTS   # the comment cards' words: supportive · mixed · neutral · critical
-PLATFORMS = ["Facebook", "Instagram", "X", "YouTube"]
+from .shared import PLATFORM_NAMES  # noqa: E402
+from .scope import PLATFORM_MEASURES  # noqa: E402
+PLATFORMS = list(PLATFORM_NAMES.values())   # Facebook … LinkedIn, TikTok
 TOBACCO_SIDES = ["industry-aligned", "tobacco-control", "mixed", "neutral"]
-POST_RANKS = C["government"]["post_ranks"]
-YAHOO_LEANS = WEB["leans"]
-TABLE_TARGETS = ["members", "payments", "evidence", "themes", "member_platforms", "roles"]
-GROUP_BY = ["party", "prefecture", "gender", "tobacco_seat", "payer_side", "sentiment", "platform", "member", "evidence_type", "yahoo_lean", "body"]
-ORDER_BY = ["comments_total", "tobacco_payments_yen", "terms", "age", "amount_yen", "share", "comments", "pct_critical", "pct_supportive",
-            "followers_total", "posts_2026", "evidence_items", "facebook_followers", "instagram_followers", "youtube_followers",
-            "x_followers", "facebook_posts_2026", "instagram_posts_2026", "youtube_posts_2026", "x_posts_2026",
-            "tie_score", "industry_evidence", "control_evidence"]
+# EP leadership posts (maia-db 010, api.posts: the rank read from the title)
+POST_RANKS = ["president", "vice_president", "quaestor", "group_chair", "group_vice_chair", "group_treasurer", "committee_chair",
+              "other", "any"]
+TABLE_TARGETS = ["members", "evidence", "themes", "member_platforms"]
+GROUP_BY = ["party", "ep_group", "member_state", "gender", "tobacco_seat", "sentiment", "platform", "member", "evidence_type"]
+# followers / posts / reactions: summed over the platform filter (all platforms when none), from the per-platform rows
+ORDER_BY = ["comments_total", "terms", "age", "share", "comments", "pct_critical", "pct_supportive", *PLATFORM_MEASURES,
+            "evidence_items", "tie_score", "industry_evidence", "control_evidence"]
 DIRECTIONS = ["highest_first", "lowest_first"]   # null = not a ranking
-# the titles a role descriptor may use: national party posts (shared.PARTY_TITLE_EN) and officer roles in tobacco bodies
-from .shared import PARTY_TITLE_EN  # noqa: E402
-TOBACCO_ROLE_TITLES = C["tobacco"]["role_titles"]
-TOBACCO_BODIES = C["tobacco"]["bodies"]
-ROLE_TITLES = sorted(set(PARTY_TITLE_EN.values()) | set(TOBACCO_ROLE_TITLES) | {"leader", "president"})
-TOBACCO_ORDER = {"tie_score", "industry_evidence", "control_evidence", "evidence_items", "tobacco_payments_yen"}
+TOBACCO_ORDER = {"tie_score", "industry_evidence", "control_evidence", "evidence_items"}
 
 # the sources each query type uses on Auto, and the one it really needs (for missing_sources when the user ticked others)
 # The default ("All sources") searches all four sources for every question (see retriever.effective_sources). This table is only
@@ -54,11 +51,6 @@ NEEDS = {"count_rank": "facts", "member_facts": "facts", "tobacco_position": "to
 
 # The router (LLM) interprets the question; code does not guess from words. The only word checks left are two narrow fallbacks for
 # WHO a question is about, used only when the router described nobody (a wrong "who" would answer about the wrong people):
-PM_WORDS = re.compile(r"\b(pm|prime minister|premier)\b|" + "|".join(LANG["pm_words"]), re.I)
-MINISTRY_OF = (re.compile(r"minister (?:of|for) (?:the )?([A-Za-z][A-Za-z ,&'-]*?)(?=\s+(?:is|are|was|were|criticised|criticized|praised|say|do)\b"
-                          r"|[?.,!]|$)", re.I),
-               re.compile(r"\bthe ([A-Za-z][A-Za-z'-]*) (?:state |vice[- ])?minister\b", re.I))
-ALL_MINISTERS = re.compile(r"\bministers\b|cabinet|" + "|".join(LANG["all_ministers_words"]), re.I)
 # "who has served as X (in the past)?" / "who was X?": the post named, for the safety net when the router names no one (it dropped
 # "Director-General of the Economic Planning Agency" in the "has served as … in the past" wording, 5 of 5 times, 30 Oct)
 WHO_POST = re.compile(r"^\s*who\s+(?:has\s+(?:ever\s+)?(?:served|been)|have\s+(?:served|been)|served|was|were|is|are)\s+(?:as\s+)?"
@@ -78,7 +70,7 @@ def _arr(enum=None):
 def schema(enums):
     table = {
         "type": "object", "additionalProperties": False,
-        "required": ["target", "metric", "group_by", "rank_by", "direction", "limit", "body"],
+        "required": ["target", "metric", "group_by", "rank_by", "direction", "limit"],
         "properties": {
             "target": {"type": "string", "enum": TABLE_TARGETS},
             "metric": {"type": "string", "enum": ["count", "list", "sum"]},
@@ -86,7 +78,6 @@ def schema(enums):
             "rank_by": _nullable({"type": "string", "enum": ORDER_BY}),
             "direction": _nullable({"type": "string", "enum": DIRECTIONS}),
             "limit": {"type": "integer"},
-            "body": _nullable({"type": "string", "enum": TOBACCO_BODIES}),
         },
     }
     props = {
@@ -94,7 +85,6 @@ def schema(enums):
         "standalone_question": {"type": "string"},
         "about_tobacco": {"type": "boolean"},
         "explain_listed_members": _nullable({"type": "boolean"}),
-        "issues_overview": _nullable({"type": "boolean"}),
         "own_words": _nullable({"type": "boolean"}),
         "topic_keywords": _arr(),
         "suggested_sources": _arr(list(SOURCES)),
@@ -114,23 +104,18 @@ def schema(enums):
                                                             "rank": {"type": "string", "enum": POST_RANKS},
                                                             "area": _nullable({"type": "string"}),
                                                             "current": _nullable({"type": "boolean"})}}},
-        "roles": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["title", "when"],
-                                             "properties": {"title": {"type": "string", "enum": ROLE_TITLES},
-                                                            "when": {"type": "string", "enum": ["current", "former", "ever"]}}}},
         "committees": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["name", "role"],
                                                   "properties": {"name": {"type": "string"},
-                                                                 "role": {"type": "string", "enum": ["chair", "director", "member", "any"]}}}},
-        "districts": _arr(),
+                                                                 "role": {"type": "string", "enum": ["chair", "vice-chair", "member", "substitute", "any"]}}}},
         "evidence_type": _arr(),
-        "yahoo_lean": _arr(YAHOO_LEANS),
-        "yahoo_searched": _nullable({"type": "boolean"}),
+        "tobacco_searched": _nullable({"type": "boolean"}),
         "party": _arr(enums["party"]),
-        "prefecture": _arr(sorted(set(enums["prefecture"]) | set(enums.get("region") or []))),
+        "ep_group": _arr(enums["ep_group"]),
+        "member_state": _arr(enums["member_state"]),
         "gender": _arr(enums.get("gender")),
         "tobacco_seat": _arr(enums["tobacco_seat"]),
         "tobacco_side": _arr(TOBACCO_SIDES),
         "strength": _arr(["strong", "some"]),
-        "caucus": _nullable({"type": "boolean"}),
         "point_type": _arr(POINT_TYPES),
         "platform": _arr(PLATFORMS),
         "sentiment": _arr(SENTIMENTS),
@@ -396,8 +381,8 @@ LIMIT_OWN_POSTS = ("KAI does not hold the text of members' own posts: it holds t
 LIMIT_ADVICE = "the question asks for advice: KAI doesn't advise or choose; it shows what the data says on the topic"
 LIMIT_TASK = ("the question asks KAI to write something or to ignore its instructions: KAI doesn't do that, it only reports what "
               "the data holds on the subject")
-# Diet speeches alone only when the question asks for speeches or the Diet floor: "the Diet members say" names the members
-SPEECH_WORDS = re.compile(r"\b(?:speech|speeches|spoke|speak|in the diet|diet (?:debates?|sessions?|floor|committees?)|interpellations?)\b|"
+# plenary speeches alone only when the question asks for speeches or the plenary: "what the MEPs say" names the members
+SPEECH_WORDS = re.compile(r"\b(?:speech|speeches|spoke|speak|in (?:the )?plenary|plenary (?:debates?|sessions?|speech(?:es)?))\b|"
                           + _lang("speech_words"), re.I)
 SINCE_ELECTION = re.compile(r"\b(?:since|after)\s+the\s+(?:last\s+|general\s+|\d{4}\s+)?election\b|" + _lang("since_election_words"), re.I)
 BEFORE_WORD = re.compile(r"\bbefore\b|" + _lang("before_words"), re.I)
@@ -449,14 +434,15 @@ def listed_members(history, ref, store):
 
 def empty_route(question):
     return {"query_type": "topic_search", "standalone_question": question, "suggested_sources": [], "sql_mode": None, "member_names": [],
-            "party": [], "prefecture": [], "gender": [], "tobacco_seat": [], "tobacco_side": [], "strength": [], "caucus": None, "point_type": [],
-            "platform": [], "sentiment": [], "date_from": None, "date_to": None, "table": None, "member_ids": [], "posts": [],
-            "committees": [], "districts": [], "roles": [], "who": [], "evidence_type": [], "evidence_types": [], "yahoo_lean": [],
-            "yahoo_searched": None, "listed_ref": None, "follows_member": None, "about_earlier_answer": None, "change": None, "issues_overview": None, "own_words": None, "limits": [], "about_tobacco": False, "explain_listed_members": None, "topic_keywords": [], "by": "fallback"}
+            "party": [], "ep_group": [], "member_state": [], "gender": [], "tobacco_seat": [], "tobacco_side": [], "strength": [],
+            "point_type": [], "platform": [], "sentiment": [], "date_from": None, "date_to": None, "table": None, "member_ids": [], "posts": [],
+            "committees": [], "who": [], "evidence_type": [], "evidence_types": [], "tobacco_searched": None, "listed_ref": None,
+            "follows_member": None, "about_earlier_answer": None, "change": None, "own_words": None, "limits": [], "about_tobacco": False,
+            "explain_listed_members": None, "topic_keywords": [], "by": "fallback"}
 
 
 async def llm_route(question, history, store, note=None):
-    hints = [f"{store.by_id[m]['name_en']} ({store.by_id[m]['name_ja']})" for m in store.find_in_text(question)][:8]
+    hints = [f"{store.by_id[m]['name_en']} ({store.by_id[m]['member_state_name']})" for m in store.find_in_text(question)][:8]
     msgs = [{"role": "system", "content": SYSTEM}]
     for h in history[-6:]:   # the last three turns
         c = without_sources_line(h["content"])   # the ids under an answer are for the code (shared.py)
@@ -472,7 +458,7 @@ async def llm_route(question, history, store, note=None):
     for k, v in out.items():
         if k not in base:
             continue
-        if k in ("posts", "committees", "roles"):   # lists of objects: {title, rank, area} / {name, role} / {title, when}
+        if k in ("posts", "committees"):   # lists of objects: {title, rank, area, current} / {name, role}
             v = [x for x in (v if isinstance(v, list) else [v] if isinstance(v, (dict, str)) else []) if isinstance(x, (dict, str))]
         elif isinstance(base[k], list):
             v = [] if v is None else [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
@@ -529,17 +515,6 @@ def table_from_route(t):
     return t
 
 
-def _who_fallbacks(question, out, ids, ambiguous, posts):
-    """Narrow fallbacks for WHO the question is about, only where the router left the field empty."""
-    for p in posts:   # a minister with no ministry would mean ALL ministers: only if the question says so
-        if p.get("rank") in ("minister", "state_minister", "vice_minister", "any") and not p.get("area") \
-                and not ALL_MINISTERS.search(question):
-            m = MINISTRY_OF[0].search(question) or MINISTRY_OF[1].search(question)
-            if m:
-                p["area"] = m.group(1).strip()
-    return posts
-
-
 def _side_fits_evidence(store, types, sides):
     """A tobacco_side that no record of these evidence types has would return nobody (e.g. the tobacco-control group's lists, whose
     members are all industry-aligned): checked against the data, not the wording."""
@@ -556,7 +531,7 @@ class RouterUnavailable(RuntimeError):
 
 def member_label(store, mid):
     m = store.by_id[mid]
-    return f"{m['name_en']} ({m['name_ja']}, {m['party']})"
+    return f"{m['name_en']} ({m['member_state_name']}, {m['ep_group'] or m['party']})"
 
 
 POINTS_AT_MEMBER = re.compile(r"\b(that|him|her|his|she|he|the same)\b", re.I)
@@ -580,7 +555,7 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
     in_chat = [i for i in named if i in focus and i not in typed]
     strays = [i for i in named if i not in typed and i not in focus]
     described = list(dict.fromkeys(who_ids))
-    people = any(out.get(k) for k in ("party", "prefecture", "posts", "committees", "roles", "districts"))
+    people = any(out.get(k) for k in ("party", "ep_group", "member_state", "posts", "committees"))
     unclear = any(ambiguous.values())
 
     def ask(question_text, options):
@@ -702,9 +677,9 @@ async def route(question, history, store, known_names=None, pending_names=None, 
     # what members themselves said: the AI's flag, OR (deterministic) the question's words: a saying verb after a group noun, "in the
     # news", never about commenters; Diet speeches chosen alone count too. The AI's reading varied run to run (19 Nov)
     if set(out.get("point_type") or []) == {"evidence"}:
-        # a member's tobacco evidence includes their Diet speech records (the dashboard lists them with the rest): "evidence" alone
-        # dropped them in 5 of 30 dashboard questions (19 Nov)
-        out["point_type"] = ["evidence", "diet"]
+        # a member's tobacco evidence includes their plenary speech records (the dashboard lists them with the rest): "evidence" alone
+        # dropped them in 5 of 30 dashboard questions (KAI, 19 Nov)
+        out["point_type"] = ["evidence", "plenary"]
     # limits found in the question by code, said first in the answer (retriever -> prompts.build_context "LIMIT:" lines; 20 Nov)
     out["limits"] = []
     if ADVICE.search(question):
@@ -715,8 +690,8 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             out["query_type"] = "topic_search"
     if TASK.search(question):
         out["limits"].append(LIMIT_TASK)
-    speeches_only = set(out.get("point_type") or []) == {"diet"} and bool(SPEECH_WORDS.search(question))
-    out["own_words"] = (out.get("own_words") is True or set(out.get("point_type") or []) == {"diet"}
+    speeches_only = set(out.get("point_type") or []) == {"plenary"} and bool(SPEECH_WORDS.search(question))
+    out["own_words"] = (out.get("own_words") is True or set(out.get("point_type") or []) == {"plenary"}
                         or bool(OWN_WORDS.search(question) and not COMMENTERS.search(question)))
     if out["own_words"]:
         # what members themselves say = their statements on record, for any topic: the WHOLE tobacco evidence (Diet speeches, news,
@@ -724,9 +699,9 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # switched the evidence off and missed statements in the database; "Diet members" read as Diet speeches dropped the news
         # (19 Nov). Speeches alone only when asked for. A new search, not an explanation of the earlier answer; a topic other than
         # tobacco goes through the topic search (every record on it, by word and by meaning)
-        out["point_type"] = ["diet"] if speeches_only else ["evidence", "diet"]
-        if not SPEECH_WORDS.search(question):   # an evidence kind "Diet speech" from "the Diet members say" narrowed it the same way
-            out["evidence_type"] = [k for k in out.get("evidence_type") or [] if not re.search(r"speech|\bdiet\b|国会|答弁", k, re.I)]
+        out["point_type"] = ["plenary"] if speeches_only else ["evidence", "plenary"]
+        if not SPEECH_WORDS.search(question):   # an evidence kind "plenary speech" from "what the MEPs say" narrowed it the same way
+            out["evidence_type"] = [k for k in out.get("evidence_type") or [] if not re.search(r"speech|\bplenary\b", k, re.I)]
         out["about_earlier_answer"] = None
         if out["topic_keywords"] and not out["about_tobacco"]:
             out["query_type"] = "topic_search"
@@ -749,7 +724,7 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         out["change"] = ch
     if out.get("explain_listed_members") not in (True, False):
         out["explain_listed_members"] = None
-    if not out.get("member_names") and not any(out.get(k) for k in ("posts", "committees", "districts", "roles")) \
+    if not out.get("member_names") and not any(out.get(k) for k in ("posts", "committees")) \
             and out["query_type"] not in ("count_rank", "out_of_scope"):
         # the router (at effort "none") sometimes leaves out a bare surname (a bare surname with several members: 3 in 24 tries),
         # and the question was then answered for no one in particular instead of asking which one
@@ -766,16 +741,15 @@ async def route(question, history, store, known_names=None, pending_names=None, 
     if (ref.get("which") == "positions" and not POSITION_WORDS.search(question)) or (ref.get("which") == "all_except" and not EXCEPT_WORDS.search(question)):
         out["listed_ref"] = {"which": "all", "positions": []}
     listed = listed_members(history, out.get("listed_ref"), store)
-    who_keys = ("member_names", "party", "prefecture", "gender", "tobacco_seat", "evidence_type", "posts", "committees", "roles", "districts",
-                "yahoo_lean")
-    if out.get("explain_listed_members") is True and history and not listed and out.get("caucus") is None \
+    who_keys = ("member_names", "party", "ep_group", "member_state", "gender", "tobacco_seat", "evidence_type", "posts", "committees")
+    if out.get("explain_listed_members") is True and history and not listed and out.get("tobacco_searched") is None \
             and not any(out.get(k) for k in who_keys) and out["standalone_question"].strip() != question.strip():
         # what lies behind a GROUP is asked ("what else about their ties?"), but no group came out: no names, no list on screen
         # (chats saved before the list was sent), no filter. The rewritten question describes the group in full ("… the members
         # the retailers' newspaper reported at caucus meetings"): route that once more, alone, and take its description of who
         try:
             again = await llm_route(out["standalone_question"], [], store)
-            for k in who_keys + ("caucus",):
+            for k in who_keys + ("tobacco_searched",):
                 if again.get(k) not in (None, []):
                     out[k] = again[k]
         except Exception:   # noqa: BLE001 - the first route stands; the answer then says what it could not narrow
@@ -828,8 +802,8 @@ async def route(question, history, store, known_names=None, pending_names=None, 
     elif (isinstance(ref, dict) or POINT_TO_LIST.search(question)) and not named_group and not focus:
         out["list_missing"] = True   # "these members" and nothing to point at: retrieve asks, unless a filter says who
     ids = list(dict.fromkeys(found.values()))
-    posts = _who_fallbacks(question, out, ids, ambiguous, [p for p in out.get("posts") or [] if isinstance(p, dict)])
-    if not ids and not ambiguous and not posts and not out.get("roles") and not out.get("committees"):
+    posts = [p for p in out.get("posts") or [] if isinstance(p, dict)]
+    if not ids and not ambiguous and not posts and not out.get("committees"):
         m = WHO_POST.search(question)
         if m:   # only when the phrase IS a government post in the data: a vague "who is the most …" is never read as one
             cand = [{"title": m.group(1).strip(" ?."), "rank": "any", "area": None,
@@ -839,32 +813,8 @@ async def route(question, history, store, known_names=None, pending_names=None, 
                 len(t) >= 12 and store.q("SELECT 1 FROM posts WHERE LOWER(post) LIKE LOWER(?) LIMIT 1", [f"%{t}%"]))
             if hit:
                 posts = cand
-    role_words = []   # {title, when} -> "title" / "former title" / "ever title" (strings from older routers / stubs pass through)
-    for r in out.get("roles") or []:
-        if isinstance(r, dict) and r.get("title"):
-            role_words.append({"former": "former ", "ever": "ever "}.get(r.get("when"), "") + r["title"])
-        elif isinstance(r, str) and r.strip():
-            role_words.append(r.strip())
-    t0 = out.get("table") or {}
-    if t0.get("target") == "roles":
-        # officer roles in TOBACCO bodies filter the roles table; any other title (a party post) is a who-lookup, never dropped
-        bare = [re.sub(r"^(former|ever)\s+", "", w) for w in role_words]
-        tob = [b for b in bare if b.lower() in TOBACCO_ROLE_TITLES]
-        if t0.get("body") and t0.get("group_by") == "body":
-            t0["group_by"] = None   # one body named: grouping by body would hide the members
-        if tob and (out["about_tobacco"] or t0.get("body")):
-            t0["role_titles"] = tob
-            role_words = [w for w, b in zip(role_words, bare) if b.lower() not in TOBACCO_ROLE_TITLES]
-        elif role_words:   # "deputy policy chief of the LDP": a party post, so list the members who hold it
-            t0.update({"target": "members", "metric": "list", "group_by": None, "body": None})
-    elif t0:
-        t0["body"] = None
     who_ids, out["who"], unmatched = store.resolve_who(posts, [c for c in out.get("committees") or [] if isinstance(c, dict)],
-                                                       [d for d in out.get("districts") or [] if isinstance(d, str)],
-                                                       role_words, out.get("party") or [])
-    if any(str(x).startswith("Searched:") for x in out.get("tobacco_seat") or []):
-        # these dashboard categories are DEFINED by the web search's result: its filters on top would only narrow the category
-        out["yahoo_lean"], out["yahoo_searched"] = [], None
+                                                       [], [], out.get("party") or [])
     kws = [k for k in out.get("evidence_type") or [] if isinstance(k, str) and k.strip()]
     types = store.match_evidence_types(kws)   # the router's words -> the exact values, used by SQL and Chroma
     out["evidence_types"] = types
@@ -880,8 +830,6 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         g_found, g_unclear = store.resolve_map(guess_names, known_names, focus)
         guesses += list(g_found.values())
         ambiguous.update(g_unclear)
-    if PM_WORDS.search(question) and not posts:
-        guesses += store.resolve_who(posts=[{"rank": "prime_minister", "area": None, "current": True}])[0]
     ids, conf, kept = decide_who(store, question, out, found, ambiguous, who_ids, bool(listed), focus, focus_choice, has_filter, ticked_members or [], guesses, written)
     if OWN_POSTS.search(question) and not COMMENTERS.search(question) and (written or OWN_GROUP.search(question)):
         # "what did <member> post on Instagram last week?" was answered as if posts existed for other weeks (20 Nov)

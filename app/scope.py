@@ -5,7 +5,7 @@ under the answer (describe). Plan: docs/retriever_restructure_plan.md.
 Everything the answer model reads has a rule here, in code:
   cards, comments, evidence -> RULES (the gate runs them on every item)
   member records            -> RECORD_SECTIONS (a record is built from named sections, each allowed or not)
-  evidence and payments     -> read_evidence, read_payments, evidence_sql: every read of them, for tables, records and attached evidence
+  evidence                  -> read_evidence, evidence_sql: every read of it, for tables, records and attached evidence
   tables                    -> table_sql: adds each filter's condition and records that it did; a filter it didn't add gets the table refused
 The retriever writes no filter condition of its own (tests/test_offline.py fails if it does): a new filter or path goes through here.
 tests/test_offline.py reads the final text the model receives and fails when any of these lets through what a filter forbids.
@@ -17,11 +17,13 @@ import re
 
 from .shared import SENTIMENT_TO_STANCE, to_sentiment
 
-FILTER_KEYS = ("party", "prefecture", "gender", "tobacco_seat", "tobacco_side", "strength", "point_type", "platform", "sentiment")
-PLATFORM_WORD = re.compile(r"\b(Facebook|Instagram|YouTube|X)\b")
+# who: national party, EP group, member state, gender, tobacco group (+ tobacco_searched, a yes / no). EU, 24 Nov 2026: KAI's
+# prefecture, LDP caucus, Yahoo web search and political-fund payments have no EU counterpart and are gone
+FILTER_KEYS = ("party", "ep_group", "member_state", "gender", "tobacco_seat", "tobacco_side", "strength", "point_type", "platform", "sentiment")
+PLATFORM_WORD = re.compile(r"\b(Facebook|Instagram|YouTube|X|LinkedIn|TikTok)\b")
 CROSS_PLATFORM_POINTS = ("praised", "criticised", "posts_about")   # comment-card points with no platform field
-IGNORABLE = ("members", "party", "prefecture", "gender", "tobacco_seat", "platform", "sentiment", "period",
-             "tobacco_side", "strength", "caucus", "evidence_types", "point_type", "yahoo_lean", "yahoo_searched")   # parts "✕" can remove
+IGNORABLE = ("members", "party", "ep_group", "member_state", "gender", "tobacco_seat", "platform", "sentiment", "period",
+             "tobacco_side", "strength", "evidence_types", "point_type", "tobacco_searched")   # parts "✕" can remove
 
 
 # ---------------------------------------------------------------- dates: one reading of a period and of a record's date
@@ -77,17 +79,15 @@ def merge_filters(user, route, ignore=()):
             r["member_ids"] = []
         elif part == "period":
             r["date_from"] = r["date_to"] = None
-        elif part in ("caucus", "yahoo_searched"):
+        elif part == "tobacco_searched":
             r[part] = None
         elif part in IGNORABLE:
             r[part] = []
     f = {k: list(user.get(k) or r.get(k) or []) for k in FILTER_KEYS}
     f["sentiment"] = to_sentiment(f["sentiment"])   # card words (supportive / critical …) or internal ones
     f["member_ids"] = list(user.get("member_id") or r.get("member_ids") or [])
-    f["caucus"] = user.get("caucus") if user.get("caucus") is not None else r.get("caucus")
     f["evidence_types"] = list(r.get("evidence_types") or [])
-    f["yahoo_lean"] = list(user.get("yahoo_lean") or r.get("yahoo_lean") or [])
-    f["yahoo_searched"] = r.get("yahoo_searched")
+    f["tobacco_searched"] = user.get("tobacco_searched") if user.get("tobacco_searched") is not None else r.get("tobacco_searched")
     points = [p for p in ("praised", "criticised") if p in f["point_type"]]
     if points and not f["sentiment"] and "sentiment" not in (ignore or ()):
         f["sentiment"] = points   # "only what they're praised for" is the stance rule too: for comments, cards and tables alike
@@ -100,9 +100,9 @@ def merge_filters(user, route, ignore=()):
 EXCLUDES = {"platform": ("evidence",), "stance": ("evidence",), "comment_point": ("evidence",), "period": ("comment_card",),
             "evidence": ("comment", "comment_card"), "posts_only": ("comment",)}
 SOURCE_OF = {"comment": "comments", "comment_card": "comment_cards", "evidence": "tobacco"}
-EVIDENCE_POINTS = {"evidence", "diet"}
+EVIDENCE_POINTS = {"evidence", "plenary"}
 EVIDENCE_FILTERS = ("tobacco_side", "strength", "evidence_types", "point_type")
-DIET_SUMMARY = "Diet speeches"   # the summary record per member; "Diet speech" items are the dashboard's own
+PLENARY_SUMMARY = "Plenary speeches"   # the summary record per member (maia-db 009); "Plenary speech (…)" items are the dashboard's own
 
 
 def filter_groups(f):
@@ -118,31 +118,6 @@ def compatible_sources(sources, f):
     """Sources whose material can satisfy every active filter (EXCLUDES). Exact SQL tables stay available through "facts"."""
     gone = {SOURCE_OF[m] for g in filter_groups(f) for m in EXCLUDES[g]}
     return [s for s in sources if s not in gone]
-
-
-PAYMENTS_TYPE = "Money"   # the evidence type the payments table holds; the other money types (tallies, prefecture reports) are evidence only
-
-
-def _is_money(types):
-    return "Money" in (types or []) and all(str(t).lower().startswith("money") for t in types)
-
-
-
-def money_filters(store, f):
-    """Money with payment rows means their actual dates. Historical tallies remain separate evidence sources."""
-    types = f.get("evidence_types") or []
-    if not _is_money(types):
-        return f
-    period = [f.get("date_from"), f.get("date_to")]
-    others = [t for t in types if t != "Money"]
-    if any(period) and others:
-        paid = store.q("SELECT 1 FROM payments WHERE in_period(date, ?, ?) = 1 LIMIT 1", period)
-        historical = [] if paid else store.q(
-            f"SELECT 1 FROM evidence WHERE evidence_type IN ({','.join('?' * len(others))}) AND in_period(date, ?, ?) = 1 LIMIT 1",
-            others + period)
-        if historical:
-            return {**f, "evidence_types": others}
-    return {**f, "evidence_types": ["Money"]}
 
 
 def platforms_of(f):
@@ -178,11 +153,11 @@ def evidence_filter_on(f):
 
 
 def tobacco_filter_on(f):
-    return evidence_filter_on(f) or bool(f.get("tobacco_seat")) or f.get("caucus") is not None
+    return evidence_filter_on(f) or bool(f.get("tobacco_seat")) or f.get("tobacco_searched") is not None
 
 
 def describes_group(f):
-    return tobacco_filter_on(f) or any(f.get(k) for k in ("party", "prefecture", "gender", "yahoo_lean"))
+    return tobacco_filter_on(f) or any(f.get(k) for k in ("party", "ep_group", "member_state", "gender"))
 
 
 def evidence_asked(f):
@@ -191,12 +166,10 @@ def evidence_asked(f):
 
 
 def _evidence_types(f):
-    """"Diet speech" and the summary record together count once: as the dashboard's items."""
+    """The plenary speech items ("Plenary speech (…)") and the summary record together count once: as the dashboard's items."""
     types = list(f.get("evidence_types") or [])
-    if len(types) > 1 and PAYMENTS_TYPE in types and period_of(f):
-        types = [t for t in types if t != PAYMENTS_TYPE]   # its evidence date is a range: in a period, payments answer for it by their own dates
-    if len(types) > 1 and "Diet speech" in types and "diet" not in (f.get("point_type") or []):
-        return [t for t in types if t != DIET_SUMMARY]
+    if len(types) > 1 and any(t.startswith("Plenary speech") for t in types) and "plenary" not in (f.get("point_type") or []):
+        return [t for t in types if t != PLENARY_SUMMARY]
     return types
 
 
@@ -207,7 +180,7 @@ def evidence_sql(f, a="e", items_only=True):
     types = _evidence_types(f)
     pts = [p for p in f.get("point_type") or [] if p in EVIDENCE_POINTS]
     if not pts and items_only:
-        pts = ["diet"] if types == [DIET_SUMMARY] else ["evidence", "diet"] if DIET_SUMMARY in types else ["evidence"]
+        pts = ["plenary"] if types == [PLENARY_SUMMARY] else ["evidence", "plenary"] if PLENARY_SUMMARY in types else ["evidence"]
     conds, params = [], []
     for col, vals in (("point_type", pts), ("tobacco_side", f.get("tobacco_side")), ("strength", f.get("strength")), ("evidence_type", types)):
         if vals:
@@ -224,9 +197,6 @@ def _evidence_exists(f, alias):
     if not evidence_filter_on(f):
         return None, []
     conds, params = evidence_sql(f, "ex")
-    if f.get("evidence_types") == ["Money"] and period_of(f):
-        conds[-1] = ("EXISTS (SELECT 1 FROM payments px WHERE px.member_id = ex.member_id "
-                     "AND in_period(px.date, ?, ?) = 1)")
     return f"EXISTS (SELECT 1 FROM evidence ex WHERE ex.member_id = {alias}.member_id AND {' AND '.join(conds)})", params
 
 def read_evidence(store, f, member_ids, by="strength"):
@@ -237,17 +207,6 @@ def read_evidence(store, f, member_ids, by="strength"):
     order = "(e.strength = 'strong') DESC, e.date DESC" if by == "strength" else "e.date DESC"
     where = [f"e.member_id IN ({','.join('?' * len(member_ids))})"] + conds
     return store.q(f"SELECT e.* FROM evidence e WHERE {' AND '.join(where)} ORDER BY {order}", list(member_ids) + params)
-
-
-def read_payments(store, f, member_id):
-    """The payments of this member under the question's filters."""
-    if not record_allows(f, "payments"):
-        return []
-    where, params = ["p.member_id = ?"], [member_id]
-    if period_of(f):
-        where.append("in_period(p.date, ?, ?) = 1")
-        params += period_of(f)
-    return store.q(f"SELECT p.payer, p.payer_side, p.amount_yen, p.date, p.payment_kind, p.report, p.report_page FROM payments p WHERE {' AND '.join(where)} ORDER BY p.date", params)
 
 
 def platform_rows(f, rows, key="platform"):
@@ -265,10 +224,6 @@ def theme_stats_allowed(f):
     return not period_of(f)
 
 
-def web_filter_on(f):
-    return bool(f.get("yahoo_lean")) or f.get("yahoo_searched") is not None
-
-
 def theme_where(f, member_ids):
     """The themes table, under the question's stance and platform: (conditions, params)."""
     where, params = [f"member_id IN ({','.join('?' * len(member_ids))})"], list(member_ids)
@@ -279,27 +234,6 @@ def theme_where(f, member_ids):
     return where, params
 
 
-def issue_kinds(f):
-    """The kinds of point an issue is made of that these filters leave in: both, unless the question asks for one."""
-    return (set(f.get("point_type") or []) & {"posts_about", "theme"}) or {"posts_about", "theme"}
-
-
-def issue_rows(store, f, rows, with_cards):
-    """Issue-tag rows inside the filters -> (rows, the stances asked for). Stance: the comment themes with it (what members post about has
-    none). Platform: a theme by its platform, a posts-about point when it names the platform."""
-    want = set(comment_sentiments(f.get("sentiment")))
-    if want:
-        stance_of = {t["theme_key"]: t["sentiment"] for t in store.q("SELECT theme_key, sentiment FROM themes")}
-        rows = [r for r in rows if r["kind"] == "theme" and stance_of.get(r["item_id"]) in want]
-    elif not with_cards:
-        rows = [r for r in rows if r["kind"] == "theme"]
-    rows = [r for r in rows if r["kind"] in issue_kinds(f)]
-    plats = set(platforms_of(f))
-    if plats:
-        rows = [r for r in rows if (r["platform"] in plats if r["kind"] == "theme" else set(filter(None, (r["platforms"] or "").split(","))) & plats)]
-    return rows, want
-
-
 def who_sql(f, alias="m", for_table=False):
     """WHERE clause on the members table for the "who" filters. An evidence filter narrows a group, and in a table ("which of these have
     strong ties"), but never removes a member someone named: their answer says there is nothing of that kind (a filtered record)."""
@@ -308,32 +242,21 @@ def who_sql(f, alias="m", for_table=False):
     if exists and (for_table or not f.get("member_ids")):
         where.append(exists)
         params += exists_params
-    if f.get("prefecture"):
-        # a place is a prefecture or a region (PR block): a region means everyone elected there, district or list seat (every seat's
-        # pr_block is its region). Unchanged for prefectures, Tokyo and Hokkaido included; "from Chugoku" counted only the list seats
-        ph = ",".join("?" * len(f["prefecture"]))
-        where.append(f"({alias}.prefecture IN ({ph}) OR {alias}.pr_block IN ({ph}))")
-        params += f["prefecture"] + f["prefecture"]
-    for key, col in (("party", "party"), ("gender", "gender"), ("tobacco_seat", "tobacco_seat"), ("member_ids", "member_id")):
+    # member_state: the name as the panel and the router write it ("Germany"); ep_group, party (national): as in the member list
+    for key, col in (("party", "party"), ("ep_group", "ep_group"), ("member_state", "member_state_name"), ("gender", "gender"),
+                     ("tobacco_seat", "tobacco_seat"), ("member_ids", "member_id")):
         if f.get(key):
             where.append(f'{alias}."{col}" IN ({",".join("?" * len(f[key]))})')
             params += f[key]
-    if f.get("yahoo_lean"):
-        where.append(f'{alias}.yahoo_lean IN ({",".join("?" * len(f["yahoo_lean"]))})')
-        params += f["yahoo_lean"]
-    if f.get("yahoo_searched") is not None:
+    if f.get("tobacco_searched") is not None:   # searched for tobacco ties (12 of 27 countries): KAI's yahoo_searched
         where.append(f"{alias}.tobacco_searched = ?")
-        params.append(1 if f["yahoo_searched"] else 0)
-    if f.get("caucus") is True:
-        where.append(f"COALESCE({alias}.tobacco_caucus_current, '') != ''")
-    elif f.get("caucus") is False:
-        where.append(f"COALESCE({alias}.tobacco_caucus_current, '') = ''")
+        params.append(bool(f["tobacco_searched"]))
     return where, params
 
 
 def who_member_ids(store, f):
     """None = no "who" filter (all members); [] = filters match nobody."""
-    where, params = who_sql(money_filters(store, f))
+    where, params = who_sql(f)
     if not where:
         return None
     return [r["member_id"] for r in store.q(f"SELECT m.member_id FROM members m WHERE {' AND '.join(where)}", params)]
@@ -370,11 +293,11 @@ def comment_sentiments(wanted):
 
 
 def _evidence_clause(types):
-    """Exact evidence types -> Chroma clause. Diet-speech summaries are 'diet' cards (no evidence_type field in Chroma)."""
+    """Exact evidence types -> search clause. Plenary summaries are 'plenary' points (no evidence_type field on the card)."""
     if not types:
         return None
-    others = [t for t in types if t != "Diet speeches"]
-    parts = ([{"evidence_type": {"$in": others}}] if others else []) + ([{"point_type": "diet"}] if "Diet speeches" in types else [])
+    others = [t for t in types if t != PLENARY_SUMMARY]
+    parts = ([{"evidence_type": {"$in": others}}] if others else []) + ([{"point_type": "plenary"}] if PLENARY_SUMMARY in types else [])
     return parts[0] if len(parts) == 1 else {"$or": parts}
 
 
@@ -524,8 +447,8 @@ def _rule_evidence_type(s, p):
         return None
     if kind_of(p) != "evidence":
         return "material has no selected evidence type"
-    ordinary = [x for x in want if x != "Diet speeches"]
-    ok = p["md"].get("evidence_type") in ordinary or ("Diet speeches" in want and p["md"].get("point_type") == "diet")
+    ordinary = [x for x in want if x != PLENARY_SUMMARY]
+    ok = p["md"].get("evidence_type") in ordinary or (PLENARY_SUMMARY in want and p["md"].get("point_type") == "plenary")
     return None if ok else "evidence type outside the scope"
 
 
@@ -534,7 +457,7 @@ def _rule_point_type(s, p):
     if not want:
         return None
     kind, point = kind_of(p), p["md"].get("point_type")
-    evidence_want, social_want = want & {"evidence", "diet"}, want & {"praised", "criticised", "posts_about", "theme"}
+    evidence_want, social_want = want & EVIDENCE_POINTS, want & {"praised", "criticised", "posts_about", "theme"}
     if kind == "evidence":
         return None if point in evidence_want else "point type outside the scope"
     if not social_want:
@@ -564,35 +487,29 @@ RULES = {
 NOT_APPLICABLE = {}
 # every filter -> the part of RULES that enforces it; None = it only narrows the search or defines a group, and must not hide a listed
 # member's other evidence, so the gate does not apply it. A new filter without a line here fails the tests.
-FILTER_PART = {"party": "members", "prefecture": "members", "gender": "members", "tobacco_seat": "members", "member_ids": "members", "caucus": "members",
-               "yahoo_lean": "members", "yahoo_searched": "members", "platform": "platform", "sentiment": "stance", "date_from": "period",
+FILTER_PART = {"party": "members", "ep_group": "members", "member_state": "members", "gender": "members", "tobacco_seat": "members",
+               "member_ids": "members", "tobacco_searched": "members", "platform": "platform", "sentiment": "stance", "date_from": "period",
                "date_to": "period", "tobacco_side": "tobacco_side", "strength": "strength", "point_type": "point_type",
                "evidence_types": "evidence_types"}
 
 
 # ---------------------------------------------------------------- member records and tables: what each filter allows
 # section of a member record -> the kinds of filter it can't satisfy, so it is left out. Who someone is holds under every filter. Where a
-# section has dates or platforms, the record also narrows it (payments and evidence by date, per-platform lines by platform).
+# section has dates or platforms, the record also narrows it (evidence by date, per-platform lines by platform).
 RECORD_SECTIONS = {
     "identity":         (),
     "not_analysed":     (),
     "tobacco_summary":  ("platform", "stance", "period", "evidence", "comment_point"),   # all-time totals of all evidence
     "followers":        ("stance", "period", "evidence"),
-    "payments":         ("platform", "stance", "evidence", "comment_point"),
     "comment_overview": ("platform", "stance", "period", "evidence"),                    # all platforms, all stances, the whole period
     "comment_counts":   ("stance", "period", "evidence"),
     "mood":             ("stance", "period", "evidence"),
     "evidence_lines":   ("platform", "stance", "comment_point"),
-    "web_search":       ("platform", "stance", "period", "evidence", "comment_point"),
 }
 
 
 def record_allows(f, section):
     groups = filter_groups(f or {})
-    if section == "payments" and _is_money((f or {}).get("evidence_types")) and not ((f or {}).get("tobacco_side") or (f or {}).get("strength")):
-        groups = groups - {"evidence"}   # payments ARE the money evidence
-    if section == "web_search" and ((f or {}).get("yahoo_lean") or (f or {}).get("yahoo_searched") is not None):
-        groups = groups - {"evidence"}   # the question is about the web search itself
     return not groups & set(RECORD_SECTIONS[section])
 
 
@@ -612,12 +529,13 @@ def evidence_stats(f):
             f"COUNT(*) AS n FROM evidence e WHERE {' AND '.join(conds)} GROUP BY e.member_id) "), params
 
 
+# per-platform measures (maia-db 010: platform_stats rows): ranked over the chosen platforms, all of them when none is chosen
+PLATFORM_MEASURES = ("followers", "posts", "reactions")
+
+
 def table_target(store, target, f):
-    """Use normalized payment rows for Money; historical money tallies remain evidence."""
-    types = f.get("evidence_types") or []
-    if types and target in ("members", "payments", "evidence") and all(t.lower().startswith("money") for t in types):
-        return "payments" if types == ["Money"] else "evidence"
-    return "evidence" if types and target in ("members", "payments") else target
+    """A question naming evidence types is about the evidence rows."""
+    return "evidence" if f.get("evidence_types") and target == "members" else target
 
 def table_sql(target, f, order_by=None, measure=None):
     """A table's WHERE: (conditions, params, what it applied). Each filter is added here and recorded as it is added, so a table can't
@@ -644,7 +562,7 @@ def table_sql(target, f, order_by=None, measure=None):
             where.append(exists)
             params += vals
             done |= {k for k in active if k != "point_type"} | ({"point_type"} if set(f.get("point_type") or []) <= EVIDENCE_POINTS else set())
-            if period and order_by != "tobacco_payments_yen":   # (that column is all years)
+            if period:
                 done.add("date")
         if period and order_by in STAT_EXPR:   # the ranking itself counts the period's evidence
             done.add("date")
@@ -652,32 +570,20 @@ def table_sql(target, f, order_by=None, measure=None):
             done.add("sentiment")
             if set(f.get("point_type") or []) <= {"praised", "criticised"}:
                 done.add("point_type")
-        # a platform's own measure (instagram_followers, x_posts_2026, …) IS that platform, as a stance measure is its stance: an
-        # "Instagram" filter on "which party has the most Instagram followers?" refused the table (the router added it in one run of
-        # two, 19 Nov). Another platform than the measure's is still refused
-        own = (measure or order_by or "").split("_", 1)[0]
-        if platforms_of(f) and [p.lower() for p in platforms_of(f)] == [own] and "_" in (measure or order_by or ""):
+        # a per-platform measure (followers, posts, reactions) is summed over the chosen platforms (retriever.platform_measure):
+        # the platform filter IS applied by the measure ("who has the most Instagram followers?")
+        if platforms_of(f) and (measure or order_by) in PLATFORM_MEASURES:
             done.add("platform")
-        plats = platforms_of(f)
-        if len(plats) == 1 and str(order_by or "").startswith(plats[0].lower() + "_"):
-            done.add("platform")
-    elif target == "payments":
-        if _is_money(f.get("evidence_types")):
-            done.add("evidence_types")
-        if period:
-            add("in_period(p.date, ?, ?) = 1", period, "date")
-    elif target in ("themes", "stance_ranking", "issues"):
+    elif target in ("themes", "stance_ranking"):
         stance = f.get("sentiment") or []
         if stance and target == "themes":   # a count of themes stays exact: critical themes, without mixed
             add(f"t.sentiment IN ({','.join('?' * len(stance))})", stance, "sentiment")
-        elif stance and (target == "issues" or STANCE_MEASURE.get(order_by) in stance):   # (issues: issue_rows; a ranking: its own measure)
+        elif stance and STANCE_MEASURE.get(order_by) in stance:   # (a ranking: its own measure)
             done.add("sentiment")
-        if platforms_of(f) and target != "issues":
+        if platforms_of(f):
             add(f"t.platform IN ({','.join('?' * len(platforms_of(f)))})", platforms_of(f), "platform")
-        elif platforms_of(f):
-            done.add("platform")
         if "sentiment" in done and set(f.get("point_type") or []) <= {"theme", "praised", "criticised"} \
-                or not stance and set(f.get("point_type") or []) <= ({"posts_about", "theme"} if target == "issues" else {"theme"}):
+                or not stance and set(f.get("point_type") or []) <= {"theme"}:
             done.add("point_type")
     elif target == "change":   # comment_days cd JOIN members m (retriever.change_table): who as for members, the platform on cd
         exists, vals = _evidence_exists(f, "m")
@@ -705,7 +611,7 @@ def unapplied(f, done):
 
 def filters_applied(f, done):
     """The filters to name in a table's description: who it covers, and what its SQL really applied."""
-    who = {k: f[k] for k in ("party", "prefecture", "gender", "tobacco_seat", "member_ids", "caucus", "yahoo_lean", "yahoo_searched") if f.get(k) not in (None, [], "")}
+    who = {k: f[k] for k in ("party", "ep_group", "member_state", "gender", "tobacco_seat", "member_ids", "tobacco_searched") if f.get(k) not in (None, [], "")}
     return {**who, **{TABLE_FILTERS[k]: f[TABLE_FILTERS[k]] for k in done if k != "date" and f.get(TABLE_FILTERS[k])}}
 
 
@@ -756,10 +662,10 @@ def keep_items(f, items, parts=("platform", "period", "stance", "point_type")):
 def build_scope(store, route, user_filters, sources, ignore=(), member_from=None):
     """The scope of one question, from the panel (ticks; the member chip only when accepted), the router (the question and the
     conversation) and the parts the user removed with ✕."""
-    f = money_filters(store, merge_filters(user_filters, route, ignore))
+    f = merge_filters(user_filters, route, ignore)
     user = user_filters or {}
     origin = {}
-    for part in ("party", "prefecture", "gender", "tobacco_seat", "platform", "sentiment", "tobacco_side", "strength", "caucus", "evidence_types", "point_type", "yahoo_lean", "yahoo_searched"):
+    for part in ("party", "ep_group", "member_state", "gender", "tobacco_seat", "platform", "sentiment", "tobacco_side", "strength", "evidence_types", "point_type", "tobacco_searched"):
         if f.get(part) not in (None, []):
             origin[part] = "panel" if user.get(part) not in (None, []) else "question"
     if f.get("date_from") or f.get("date_to"):
@@ -790,8 +696,8 @@ def table_row_reason(scope, table, row, store=None):
     mid = _table_member_id(store, row)
     if scope.ids is not None and mid is not None and (not mid or mid not in scope.ids):
         return "table member outside the scope"
-    for key in ("party", "prefecture", "gender", "tobacco_seat", "tobacco_side", "strength"):
-        value = str(row.get(key) or "").removesuffix(" PR block") if key == "prefecture" else row.get(key)   # who_sql counts a PR block by its prefecture's name
+    for key in ("party", "ep_group", "member_state", "gender", "tobacco_seat", "tobacco_side", "strength"):
+        value = row.get(key)
         if f.get(key) and value not in (None, "") and value not in f[key]:
             return f"table {key} outside the scope"
     if f.get("platform") and row.get("platform") not in (None, "") and row.get("platform") not in f["platform"]:
@@ -806,8 +712,8 @@ def table_row_reason(scope, table, row, store=None):
             and in_period(row.get("date"), f.get("date_from"), f.get("date_to")) is not True:
         return "table date outside the scope"
     if f.get("evidence_types") and row.get("evidence_type") not in (None, ""):
-        ordinary = [x for x in f["evidence_types"] if x != "Diet speeches"]
-        if row["evidence_type"] not in ordinary and not ("Diet speeches" in f["evidence_types"] and row.get("point_type") == "diet"):
+        ordinary = [x for x in f["evidence_types"] if x != PLENARY_SUMMARY]
+        if row["evidence_type"] not in ordinary and not (PLENARY_SUMMARY in f["evidence_types"] and row.get("point_type") == "plenary"):
             return "table evidence type outside the scope"
     return None
 
@@ -840,8 +746,8 @@ def enforce(scope, res, store=None):
     table = res.get("table")
     if table and table.get("not_applied"):
         res["table"] = None
-        # the table IS the answer (a count, the issues, a change): say why there is none, never "I found nothing" (19 Nov)
-        if res.get("query_type") in ("count_rank", "change_over_time") or table.get("target") in ("issues", "change"):
+        # the table IS the answer (a count, a change): say why there is none, never "I found nothing" (19 Nov)
+        if res.get("query_type") in ("count_rank", "change_over_time") or table.get("target") == "change":
             res["table_refused"] = table["not_applied"]
             res["passages"], res["comments"], res["members"] = [], [], []
         table = None
@@ -859,17 +765,17 @@ def enforce(scope, res, store=None):
 PLATFORM_ORIGIN = {"panel": "your filter", "chip": "the member you opened", "question": "from the question",
                    "list": "from the list above", "conversation": "from this conversation", "chosen": "your choice"}
 POINT_LABELS = {"praised": "what they're praised for", "criticised": "what they're criticised for", "posts_about": "what they post about", "theme": "comment themes",
-                "evidence": "tobacco evidence", "diet": "Diet speeches"}
+                "evidence": "tobacco evidence", "plenary": "plenary speeches"}
 
 
 def describe(scope, store, standalone):
-    """The line under the answer: what KAI understood and searched, each part with where it came from (and ✕ to remove it)."""
+    """The line under the answer: what MAIA understood and searched, each part with where it came from (and ✕ to remove it)."""
     parts = []
     if scope.named:
-        names = [f"{store.by_id[i]['name_en']} ({store.by_id[i]['name_ja']})" for i in scope.named if i in store.by_id]   # who KAI took them to be
+        names = [f"{store.by_id[i]['name_en']} ({store.by_id[i]['member_state_name']})" for i in scope.named if i in store.by_id]   # who MAIA took them to be
         val = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
         parts.append({"key": "members", "value": val, "origin": scope.origin.get("members", "question")})
-    for key, label in (("party", None), ("prefecture", None), ("tobacco_seat", None), ("platform", None)):
+    for key, label in (("party", None), ("ep_group", None), ("member_state", None), ("tobacco_seat", None), ("platform", None)):
         if scope.f.get(key):
             parts.append({"key": key, "value": " / ".join(scope.f[key]), "origin": scope.origin.get(key, "question")})
     if scope.f.get("gender"):
@@ -882,18 +788,14 @@ def describe(scope, store, standalone):
     if scope.f.get("strength"):
         parts.append({"key": "strength", "value": "evidence strength: " + " / ".join(scope.f["strength"]),
                       "origin": scope.origin.get("strength", "question")})
-    if scope.f.get("caucus") is not None:
-        parts.append({"key": "caucus", "value": "on the current LDP tobacco caucus roster" if scope.f["caucus"] else
-                      "not on the current LDP tobacco caucus roster", "origin": scope.origin.get("caucus", "question")})
+    if scope.f.get("tobacco_searched") is not None:
+        parts.append({"key": "tobacco_searched", "value": "searched for tobacco ties" if scope.f["tobacco_searched"] else
+                      "not searched for tobacco ties", "origin": scope.origin.get("tobacco_searched", "question")})
     if scope.f.get("evidence_types"):
         parts.append({"key": "evidence_types", "value": "evidence type: " + " / ".join(scope.f["evidence_types"]),
                       "origin": scope.origin.get("evidence_types", "question")})
     if scope.f.get("point_type"):
         parts.append({"key": "point_type", "value": "only " + " / ".join(POINT_LABELS.get(p, p) for p in scope.f["point_type"]), "origin": scope.origin.get("point_type", "question")})
-    if scope.f.get("yahoo_lean"):
-        parts.append({"key": "yahoo_lean", "value": "web-search lean: " + " / ".join(scope.f["yahoo_lean"]), "origin": scope.origin.get("yahoo_lean", "question")})
-    if scope.f.get("yahoo_searched") is not None:
-        parts.append({"key": "yahoo_searched", "value": "web-searched" if scope.f["yahoo_searched"] else "not web-searched", "origin": scope.origin.get("yahoo_searched", "question")})
     if scope.f.get("date_from") or scope.f.get("date_to"):
         parts.append({"key": "period", "value": f"{scope.f.get('date_from') or '…'} to {scope.f.get('date_to') or '…'}",
                       "origin": scope.origin.get("period", "question")})
@@ -911,21 +813,21 @@ def _either(xs):
 
 def describe_filters(f):
     """The filters in plain words, so a forgotten filter is obvious to the reader: every filter that narrows who is in the scope."""
-    f = {k: v for k, v in (f or {}).items() if v not in (None, [], "", False) or (k == "caucus" and v is False)}
-    who = (_either(f["party"]) + " members") if f.get("party") else "members"
+    f = {k: v for k, v in (f or {}).items() if v not in (None, [], "", False) or (k == "tobacco_searched" and v is False)}
+    who = (_either(f["party"]) + " members") if f.get("party") else "MEPs"
+    if f.get("ep_group"):
+        who += " of the " + _either(f["ep_group"])
     if f.get("member_ids"):
         who = f"the {len(f['member_ids'])} member{'s' if len(f['member_ids']) != 1 else ''} you described"
     bits = [who]
     if f.get("gender"):
         bits.append("who are " + _either([g.lower() for g in f["gender"]]))
-    if f.get("prefecture"):
-        bits.append("from " + _either(f["prefecture"]))
+    if f.get("member_state"):
+        bits.append("from " + _either(f["member_state"]))
     if f.get("tobacco_seat"):
         bits.append("in the tobacco group " + _either([f"“{x}”" for x in f["tobacco_seat"]]))
-    if f.get("caucus") is not None:
-        bits.append(("on" if f["caucus"] else "not on") + " the 2026 LDP tobacco caucus roster")
-    if f.get("yahoo_lean") or f.get("yahoo_searched"):
-        bits.append("in the automated web search" + (f" with lean {_either(f['yahoo_lean'])}" if f.get("yahoo_lean") else ""))
+    if f.get("tobacco_searched") is not None:
+        bits.append(("" if f["tobacco_searched"] else "not ") + "searched for tobacco ties")
     if f.get("tobacco_side"):
         bits.append("with " + _either(f["tobacco_side"]) + " evidence")
     if f.get("strength"):
@@ -941,7 +843,8 @@ def model_lines(scope, table=None):
     if f.get("member_ids") and any(f.get(k) for k in ("tobacco_side", "strength", "evidence_types")):
         lines.append("Evidence: only records meeting the chosen tobacco side, strength or kind are shown. If a named member has none below, say "
                      "plainly that the data holds none of that kind for them; do not imply anything about other evidence.")
-    elif any(f.get(k) for k in ("tobacco_seat", "tobacco_side", "strength", "evidence_types", "party", "prefecture", "gender")) or f.get("caucus"):
+    elif any(f.get(k) for k in ("tobacco_seat", "tobacco_side", "strength", "evidence_types", "party", "ep_group", "member_state", "gender")) \
+            or f.get("tobacco_searched") is not None:
         lines.append(f"Who was searched: only {describe_filters({k: v for k, v in f.items() if k != 'member_ids'})}, "
                      "an exact filter on the dashboard's own classification. Every member in the material meets it: say so "
                      "plainly (e.g. \"among members with industry ties …\"); do not question it.")
@@ -952,7 +855,7 @@ def model_lines(scope, table=None):
         lines.append(f"Stance: only comments in themes that are {' or '.join(comment_sentiments(f['sentiment']))}, as asked. A comment's stance "
                      "is its theme's. Describe only this; say nothing about the overall mood or the other side.")
     if f.get("date_from") or f.get("date_to"):
-        lines.append(f"Period: {f.get('date_from') or 'the start'} to {f.get('date_to') or 'the end'} only. Comments, tobacco evidence and "
-                     "payments are limited to it; undated evidence and whole-period comment-card summaries are excluded. Member "
+        lines.append(f"Period: {f.get('date_from') or 'the start'} to {f.get('date_to') or 'the end'} only. Comments and tobacco evidence "
+                     "are limited to it; undated evidence and whole-period comment-card summaries are excluded. Member "
                      "profile figures are not dated: do not describe them as figures for this period.")
     return lines

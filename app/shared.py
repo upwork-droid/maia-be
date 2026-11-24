@@ -76,7 +76,8 @@ def to_sentiment(values):
     return out
 
 # the comment files use lower case; the cards use these spellings
-PLATFORM_NAMES = {"facebook": "Facebook", "instagram": "Instagram", "x": "X", "youtube": "YouTube"}
+# the platforms, in the dashboard's order (maia-db api.platform_name spells them the same); a new platform = one entry here
+PLATFORM_NAMES = {"facebook": "Facebook", "instagram": "Instagram", "x": "X", "youtube": "YouTube", "linkedin": "LinkedIn", "tiktok": "TikTok"}
 
 
 def branch_of(category):

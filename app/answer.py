@@ -46,7 +46,7 @@ def fixed_reply(route, res):
         return prompts.NO_MEMBERS.format(who=describe_filters(res["filters_used"]))
     if not (res["passages"] or res["comments"] or res["members"] or res["table"]):
         if route.get("own_words"):   # what members themselves say: their tobacco records hold nothing on it (19 Nov)
-            return ("Members' own words in this data are their tobacco records (Diet speeches, news, surveys, caucus records), and none "
+            return ("Members' own words in this data are their tobacco records (plenary speeches, meetings, news, statements), and none "
                     "of them is about this. You can ask what commenters say about it instead.")
         matched = res.get("matched") or []
         if matched:

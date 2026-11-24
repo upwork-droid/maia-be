@@ -405,7 +405,8 @@ class Store:
 
     # ---------------------------------------------------------------- members by description (SQL decides who)
     def resolve_who(self, posts=None, committees=None, districts=None, roles=None, parties=None):
-        """Descriptors from the router -> member_ids, by SQL (tables posts / committees / members).
+        """Descriptors from the router -> member_ids, by SQL (tables posts = EP leadership posts, committees, members).
+        (districts: KAI's constituencies; MAIA has none, the member state is a filter.)
         Text is matched as the whole phrase, else all its words in any order; never by a single word ("Foreign Affairs"
         must not match "Consumer Affairs"). Returns (member_ids, log, unmatched); log = [{descriptor, sql, params, members}]."""
         ids, log, unmatched = [], [], []
@@ -530,12 +531,6 @@ class Store:
             if name:
                 where, params = (["role = ?"], [role]) if role != "any" else ([], [])
                 record(f"committee: {name}" + (f" ({role})" if role != "any" else ""), *text_match("committee", name, where, params, "committees"))
-        for d in districts or []:
-            d = (d or "").strip()
-            if d:
-                sql = "SELECT member_id FROM members WHERE constituency LIKE ? OR pr_block LIKE ? OR prefecture = ?"
-                params = [f"%{d}%", f"%{d}%", d]
-                record(f"district: {d}", sql, params, [r["member_id"] for r in self.q(sql, params)])
         return list(dict.fromkeys(ids)), log, unmatched
 
     def match_evidence_types(self, keywords):

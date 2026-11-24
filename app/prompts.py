@@ -260,7 +260,7 @@ def _src(p, n):
 
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 POINT_LABEL = {"overview": "comment card overview", "praised": "comment card: loved for", "criticised": "comment card: criticised for",
-               "posts_about": "comment card: posts about", "diet": INST["legislature_adj"] + " speeches"}   # the card's own section names
+               "posts_about": "comment card: posts about", "plenary": "plenary speeches"}   # the card's own section names
 
 
 def nice_date(d):
@@ -287,7 +287,7 @@ def source_label(s):
             what = f"{s.get('platform') or ''} theme ({s.get('stance') or s.get('sentiment') or ''})".strip()
         else:
             what = POINT_LABEL.get(s.get("point_type"), s.get("point_type") or "card")
-        when = nice_date(s.get("date")) if s.get("point_type") in ("evidence", "diet") and s.get("date") else ""
+        when = nice_date(s.get("date")) if s.get("point_type") in ("evidence", "plenary") and s.get("date") else ""
     elif kind == "comment":
         what, when = f"{s.get('platform') or ''} comment".strip(), nice_date(s.get("date"))
         if when and s.get("date_is_post"):
@@ -360,7 +360,7 @@ def build_context(res, people_index):
             sources.append(_src(c, n))
     for i, m in enumerate(res["members"], 1):
         blocks.append(f"[M{i}] {m['text']}")
-        sources.append({**_src(m, f"M{i}"), "snippet": m["text"][:800], "yahoo": m["md"].get("yahoo")})
+        sources.append({**_src(m, f"M{i}"), "snippet": m["text"][:800]})
     if res.get("scope_obj") is not None:
         # who / platform / period lines, generated from the question's scope (app/scope.py), one wording everywhere
         blocks += model_lines(res["scope_obj"], res.get("table"))

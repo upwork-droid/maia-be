@@ -25,9 +25,18 @@ Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: 
    `member_platforms`, `comment_days` (a table maia-ingest fills), `comment_text`, `comment_merges`, `evidence` (with one
    plenary summary per member, as KAI's "Diet speeches"). Japan-only tables (`payments`, `issues`, `issue_tags`, `roles`,
    `comment_reactions`, KAI's government `posts`) get no view: the code that reads them is switched off in step 3.
-3. The EU layer: still to do. Includes `eu.json`, six platforms as rows, member states, national party + EP group,
-   plenary in place of Diet speeches, no LDP / yen / Yahoo, EU card metadata keys. Until then `store.py` maps the member
-   state onto KAI's `prefecture`.
+3. The EU layer:
+   - 3a, data in KAI's vocabulary (maia-db 009): done.
+   - 3b, who filters (done, 24 Nov): member state, EP group and national party (`app/scope.py`, the one place filters are
+     applied), "searched for tobacco ties" (KAI's Yahoo flag), six platforms; followers / posts / reactions as rows
+     (maia-db 010 `platform_stats`, summed over the chosen platforms); EP leadership posts and committees (with English names)
+     in place of government posts; plenary speeches in place of Diet speeches; change over time on the dashboard's own two
+     windows (first / last 3 months of the data) and the weekly activity rows. Gone: prefecture / PR block, LDP caucus,
+     Yahoo web search (no EU MEP has one), political-fund payments, party roles and tobacco-body roles, issue tags.
+     The panel's request (`main.py` Filters) takes `party`, `ep_group`, `member_state`, `tobacco_searched`.
+     Tests: `tests/test_eu_filters.py` (9, every number checked against a direct count).
+   - 3c, next: `app/country/eu.json` and the router's and answer's instructions rewritten for the EU (they still describe
+     Japan: the schema and the code are EU already).
 4. New strategies: still to do (votes, platform cards and posts, country context, edge cases; tags as filters only).
 5. KAI's offline tests (`tests/test_offline.py`) still build SQLite + Chroma: to be ported to the EU sample.
 
@@ -35,6 +44,6 @@ Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: 
 
 ```
 cd maia-api
-../.venv/bin/python -m pytest tests/test_store.py -q   # needs maia-db/local_db.sh start + the sample loaded
+../.venv/bin/python -m pytest tests/test_store.py tests/test_eu_filters.py -q   # needs maia-db/local_db.sh start + the sample loaded
 ../.venv/bin/python tests/test_auth.py                 # login, offline
 ```

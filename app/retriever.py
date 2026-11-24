@@ -16,10 +16,16 @@ from .router import ALL_SOURCES, DEFAULT_SOURCES, NEEDS, TOBACCO_ORDER
 from .scope import (CROSS_PLATFORM_POINTS, FILTER_KEYS, PLATFORM_WORD, Scope, _and, _evidence_clause, _in, _ts, build_scope,  # noqa: F401
                     card_where, comment_sentiments, comment_sql_filter, comment_where, describe, enforce, merge_filters,
                     model_lines, on_platforms, who_member_ids, who_sql)
-from .scope import (STAT_EXPR, money_filters, describes_group, evidence_asked, evidence_filter_on, evidence_stats, fetch_wider, filters_applied, in_period, issue_kinds, issue_rows, keep_items, period_of,  # noqa: F401
-                    platform_rows, platforms_of, read_evidence, read_payments, record_allows, stance_on, table_sql, table_target, theme_where, tobacco_filter_on, unapplied, web_filter_on,
+from .scope import (PLATFORM_MEASURES, PLENARY_SUMMARY, STAT_EXPR, describes_group, evidence_asked, evidence_filter_on, evidence_stats,  # noqa: F401
+                    fetch_wider, filters_applied, in_period, keep_items, period_of, platform_rows, platforms_of, read_evidence,
+                    record_allows, stance_on, table_sql, table_target, theme_where, tobacco_filter_on, unapplied,
                     without_stance, asked_stances, with_period)
-from .shared import CARDS, COMMENTS, SENTIMENT_TO_STANCE
+from .shared import CARDS, COMMENTS, PLATFORM_NAMES, SENTIMENT_TO_STANCE
+
+
+def who(m):
+    """'Mika AALTOLA (Finland)': how a member is named in the material (KAI: the Japanese name in brackets)."""
+    return f"{m['name_en']} ({m.get('member_state_name') or m.get('member_state') or '—'})"
 
 BRANCH_OF_SOURCE = {"tobacco": "public_record", "comment_cards": "commenters"}
 TEXT_SOURCES = ("tobacco", "comment_cards", "comments")
@@ -144,7 +150,7 @@ def member_card(store, mid, f=None):
         share = round((t["share"] or 0) * 100)
         of = f" of {t['platform_comments']:,} comments" if t["platform_comments"] else " of the comments"
         pts.append({"kind": "card", "id": f"{mid}-theme-{t['theme_key']}", "distance": None,
-                    "text": f"{m['name_en']} ({m['name_ja']}) | comments_theme · {t['platform']} | Comment theme on {t['platform']} "
+                    "text": f"{who(m)} | comments_theme · {t['platform']} | Comment theme on {t['platform']} "
                             f"({share}%{of}, {t['stance']}): {t['label']}. {t['description'] or ''}".strip(),
                     "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": m["name_ja"], "source": "commenters", "point_type": "theme",
                            "category": "comments_theme", "platform": t["platform"], "sentiment": t["sentiment"], "stance": t["stance"],
@@ -154,7 +160,7 @@ def member_card(store, mid, f=None):
     platforms = platforms_of(f)
     pts.sort(key=lambda p: (CARD_ORDER.get(p["md"].get("point_type"), 9), p["md"].get("platform") or "", -(p["md"].get("share_pct") or 0)))
     # the card's "What comes up on each platform" header: comments and stance mix per platform
-    mix = store.q("SELECT t.platform, t.stance, ROUND(SUM(t.share) * 100) AS pct, mp.platform_comments AS n FROM themes t "
+    mix = store.q("SELECT t.platform, t.stance, ROUND(SUM(t.share) * 100) AS pct, MAX(mp.platform_comments) AS n FROM themes t "
                   "LEFT JOIN member_platforms mp ON mp.member_id = t.member_id AND mp.platform = t.platform "
                   "WHERE t.member_id = ? GROUP BY t.platform, t.stance ORDER BY t.platform, pct DESC", (mid,))
     per = {}
@@ -169,7 +175,7 @@ def member_card(store, mid, f=None):
     if platforms:   # the card's overview text compares all platforms: with a platform chosen, only that platform's numbers
         ov = f"(only {', '.join(platforms)}, as chosen)"
     head = {"kind": "card", "id": f"{mid}-comments_overview", "distance": None,
-            "text": f"{m['name_en']} ({m['name_ja']}) · comment card overview | {ov} By platform: {'; '.join(lines)}.",
+            "text": f"{who(m)} · comment card overview | {ov} By platform: {'; '.join(lines)}.",
             "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": m["name_ja"], "point_type": "overview", "source": "commenters",
                    "category": "comments_overview"}}
     return ([] if stance_on(f) else [head]) + pts   # an all-stance overview cannot satisfy a selected stance
@@ -198,7 +204,7 @@ def _kw_regex(keywords):
 
 
 GENERIC_TOPIC_WORDS = {"spending", "budget", "budgets", "policy", "policies", "issue", "issues", "plan", "plans", "cost", "costs",
-                       "money", "funding", "increase", "increases", "member", "members", "government", "japan", "japanese", "public"}
+                       "money", "funding", "increase", "increases", "member", "members", "government", "europe", "european", "eu", "public"}
 
 
 def core_words(keywords):
@@ -209,14 +215,14 @@ def core_words(keywords):
     return list(dict.fromkeys(w for w in words if w.lower() not in GENERIC_TOPIC_WORDS))
 
 
-PLATFORM_ORDER = ["Facebook", "Instagram", "X", "YouTube"]
+PLATFORM_ORDER = list(PLATFORM_NAMES.values())   # Facebook … LinkedIn, TikTok (shared.PLATFORM_NAMES)
 
 
 EVIDENCE_SHORT = [tuple(x) for x in C["tobacco"]["evidence_labels"]]   # app/country/<code>.json
 
 
 def _evidence_label(md):
-    t = md.get("evidence_type") or ("Diet speech" if md.get("point_type") == "diet" else "Evidence")
+    t = md.get("evidence_type") or (PLENARY_SUMMARY if md.get("point_type") == "plenary" else "Evidence")
     short = next((v for k, v in EVIDENCE_SHORT if t.startswith(k)), t.split(" (")[0])
     year = (md.get("date") or "")[:4]
     return short + (f" {year}" if year.isdigit() else "")
@@ -234,12 +240,12 @@ def stakeholders(store, comments, cards):
         weight[mid] += 1
     for p in cards:
         mid = p["md"].get("member_id")
-        if p["md"].get("source") == "public_record":   # tobacco evidence and Diet speeches: label + link to the document
+        if p["md"].get("source") == "public_record":   # tobacco evidence and plenary speeches: label + link to the document
             ev[mid].setdefault(_evidence_label(p["md"]), p["md"].get("source_url") or "")
             weight[mid] += 1
             continue
         plats = {p["md"]["platform"]} if p["md"].get("platform") else \
-            set(re.findall(r"\b(Facebook|Instagram|YouTube|X)\b", (p["text"] or "").split("|", 2)[-1]))   # "(YouTube, about 44% …)"
+            set(PLATFORM_WORD.findall((p["text"] or "").split("|", 2)[-1]))   # "(YouTube, about 44% …)"
         card[mid] |= plats or {""}
         weight[mid] += 1
     order = lambda ps: ", ".join([x for x in PLATFORM_ORDER if x in ps] + (["yes"] if "" in ps and not ps - {""} else []))   # noqa: E731
@@ -247,7 +253,7 @@ def stakeholders(store, comments, cards):
     for mid, _ in weight.most_common():
         m = store.by_id.get(mid)
         if m:
-            rows.append({"member_id": mid, "member": m["name_en"], "member_ja": m["name_ja"], "people_index": m.get("people_index"),
+            rows.append({"member_id": mid, "member": m["name_en"], "member_ja": m.get("member_state_name") or "", "people_index": m.get("people_index"),
                          "comments": order(com.get(mid, set())), "card": order(card.get(mid, set())),
                          "evidence": [{"label": k, "url": v} for k, v in sorted(ev.get(mid, {}).items(), key=lambda kv: kv[0][-4:], reverse=True)]})
     return rows
@@ -476,11 +482,20 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
 
 
 # ---------------------------------------------------------------- SQL tables (parameterised templates, whitelisted columns)
+def platform_measure(name, platforms=()):
+    """A member's followers / posts / reactions summed over the chosen platforms (all when none), from the platform_stats rows
+    (maia-db 010; KAI had a column per platform). Platform names only from the known list, so nothing else reaches the SQL."""
+    names = [PLATFORM_NAMES[k] for k in PLATFORM_NAMES if PLATFORM_NAMES[k] in (platforms or PLATFORM_NAMES.values())]
+    return (f"(SELECT SUM(ps.{name}) FROM platform_stats ps WHERE ps.member_id = m.member_id AND ps.period = 'all' "
+            f"AND ps.platform IN ({', '.join(repr(n) for n in names)}))")
+
+
 MEMBER_EXPR = {
-    "party": "m.party", "prefecture": "m.prefecture", "gender": "m.gender", "tobacco_seat": "m.tobacco_seat", "member": "m.name_en",
-    "comments_total": "m.comments_total", "tobacco_payments_yen": "m.tobacco_payments_yen", "terms": "m.terms", "age": "m.age",
-    # tobacco-tie measures = the dashboard's own evidence items (point_type 'evidence'; the Diet-speech SUMMARY card is not an item,
-    # the dashboard already has each Diet speech as its own item): industry-aligned items, tobacco-control items, their difference
+    "party": "m.party", "ep_group": "m.ep_group", "member_state": "m.member_state_name", "gender": "m.gender",
+    "tobacco_seat": "m.tobacco_seat", "member": "m.name_en",
+    "comments_total": "m.comments_total", "terms": "m.terms", "age": "m.age",
+    # tobacco-tie measures = the dashboard's own evidence items (point_type 'evidence'; the plenary SUMMARY is not an item, the
+    # dashboard already has each plenary speech as its own item): industry-aligned items, tobacco-control items, their difference
     "industry_evidence": "(SELECT COUNT(*) FROM evidence e2 WHERE e2.member_id = m.member_id AND e2.point_type = 'evidence' "
                          "AND e2.tobacco_side = 'industry-aligned')",
     "control_evidence": "(SELECT COUNT(*) FROM evidence e2 WHERE e2.member_id = m.member_id AND e2.point_type = 'evidence' "
@@ -488,42 +503,31 @@ MEMBER_EXPR = {
     "tie_score": "((SELECT COUNT(*) FROM evidence e2 WHERE e2.member_id = m.member_id AND e2.point_type = 'evidence' "
                  "AND e2.tobacco_side = 'industry-aligned') - (SELECT COUNT(*) FROM evidence e2 WHERE e2.member_id = m.member_id "
                  "AND e2.point_type = 'evidence' AND e2.tobacco_side = 'tobacco-control'))",
-    "yahoo_lean": "m.yahoo_lean", **{f"{p}_{k}": f"m.{p}_{k}" for p in ("facebook", "instagram", "youtube", "x")
-                                    for k in ("followers", "posts_2026")},
     "pct_critical": "m.pct_critical", "pct_supportive": "m.pct_supportive", "evidence_items": "m.tobacco_evidence_items",
-    "followers_total": "(COALESCE(m.facebook_followers,0)+COALESCE(m.instagram_followers,0)+COALESCE(m.youtube_followers,0)+COALESCE(m.x_followers,0))",
-    "posts_2026": "(COALESCE(m.facebook_posts_2026,0)+COALESCE(m.instagram_posts_2026,0)+COALESCE(m.youtube_posts_2026,0)+COALESCE(m.x_posts_2026,0))",
+    **{k: platform_measure(k) for k in PLATFORM_MEASURES},   # over all platforms; run_table narrows them to the chosen ones
 }
+WHO_COLUMNS = ("party", "ep_group", "member_state", "gender", "tobacco_seat", "member")   # what a table can be grouped by (who)
 TARGETS = {
     "members": {"from": "members m", "group": {}, "order": {}, "sum": None,
-                "list": ["m.name_en", "m.name_ja", "m.party", "COALESCE(m.constituency, m.pr_block) AS district", "m.tobacco_seat"]},
-    "payments": {"from": "payments p JOIN members m USING(member_id)", "group": {"payer_side": "p.payer_side"},
-                 "order": {"amount_yen": "p.amount_yen"}, "sum": "p.amount_yen", "sum_name": "total_yen",
-                 "list": ["m.name_en", "m.party", "p.payer", "p.payer_side", "p.amount_yen", "p.date", "p.payment_kind", "p.source_url"]},
+                "list": ["m.name_en", "m.party", "m.ep_group", "m.member_state_name AS member_state", "m.tobacco_seat"]},
     "evidence": {"from": "evidence e JOIN members m USING(member_id)", "group": {"evidence_type": "e.evidence_type", "tobacco_side": "e.tobacco_side"},
                  "order": {}, "sum": None,
-                 "list": ["m.name_en", "m.party", "e.point_type", "e.evidence_type", "e.tobacco_side", "e.strength", "e.date", "e.source_url"]},
+                 "list": ["m.name_en", "m.party", "m.member_state_name AS member_state", "e.point_type", "e.evidence_type",
+                          "e.tobacco_side", "e.strength", "e.date", "e.source_url"]},
     "themes": {"from": "themes t JOIN members m USING(member_id)", "group": {"sentiment": "t.sentiment", "platform": "t.platform"},
                "order": {"share": "t.share", "comments": "t.comments"}, "sum": "t.comments", "sum_name": "comments",
                "list": ["m.name_en", "m.party", "t.platform", "t.label", "t.stance", "ROUND(t.share*100) AS share_pct", "t.comments"]},
-    "roles": {"from": "roles r JOIN members m USING(member_id)", "group": {"body": "r.body"}, "order": {}, "sum": None,
-              "default_order": "r.rank ASC, r.former ASC, r.as_of DESC",
-              "list": ["m.name_en", "m.party", "r.body", "r.role_en", "r.role_ja", "r.former", "r.as_of", "r.evidence_type",
-                       "r.chroma_id AS _cid"]},
     "member_platforms": {"from": "member_platforms mp JOIN members m USING(member_id)", "group": {"platform": "mp.platform"},
                          "order": {"comments": "mp.platform_comments"}, "sum": "mp.platform_comments", "sum_name": "comments",
                          "list": ["m.name_en", "m.party", "mp.platform", "mp.platform_comments"]},
 }
 
 
-TOBACCO_ROLE_JA = C["tobacco"]["role_titles_local"]
 TIE_STATS = {"tie_score", "industry_evidence", "control_evidence"}
-MEMBER_STATS = {"comments_total", "tobacco_payments_yen", "terms", "age", "pct_critical", "pct_supportive", "evidence_items",
-                "followers_total", "posts_2026"} | TIE_STATS | {f"{p}_{k}" for p in ("facebook", "instagram", "youtube", "x") for k in ("followers", "posts_2026")}
+MEMBER_STATS = {"comments_total", "terms", "age", "pct_critical", "pct_supportive", "evidence_items"} | TIE_STATS | set(PLATFORM_MEASURES)
 # member columns that are a per-member summary of another table: ranking that table by them means its own measure
 # (None = by the row count, which grouped lists already use)
-OWN_MEASURE = {("payments", "tobacco_payments_yen"): "amount_yen", ("themes", "comments_total"): "comments",
-               ("evidence", "evidence_items"): None}
+OWN_MEASURE = {("themes", "comments_total"): "comments", ("evidence", "evidence_items"): None}
 
 
 STANCE_PCT = {"pct_critical": "critical", "pct_supportive": "supportive"}
@@ -539,10 +543,12 @@ def platform_stance_table(store, spec, f):
     params = [stance] + params
     limit = max(1, min(int(spec.get("limit") or 50), 100))
     direction = "DESC" if spec.get("desc", True) else "ASC"
-    base = (f"SELECT m.name_en, m.name_ja, m.party, t.platform, ROUND(SUM(CASE WHEN t.stance = ? THEN t.share ELSE 0 END) * 100, 1) "
+    base = (f"SELECT m.name_en, m.party, m.member_state_name AS member_state, t.platform, "
+            f"ROUND(SUM(CASE WHEN t.stance = ? THEN t.share ELSE 0 END) * 100, 1) "
             f"AS {col}, MAX(mp.platform_comments) AS platform_comments FROM themes t JOIN members m USING(member_id) "
             f"LEFT JOIN member_platforms mp ON mp.member_id = t.member_id AND mp.platform = t.platform "
-            f"WHERE {' AND '.join(where)} GROUP BY t.member_id, t.platform HAVING platform_comments >= {FEW_COMMENTS}")
+            f"WHERE {' AND '.join(where)} GROUP BY t.member_id, t.platform, m.name_en, m.party, m.member_state_name "
+            f"HAVING MAX(mp.platform_comments) >= {FEW_COMMENTS}")
     every = store.q(base, params)
     rows = store.q(f"{base} ORDER BY {col} {direction}, platform_comments DESC LIMIT {limit}", params)
     desc = (f"list over comment-card themes, ordered by {col} on {', '.join(platforms_of(f))} only (share of that platform's "
@@ -555,16 +561,17 @@ def platform_stance_table(store, spec, f):
             "not_applied": unapplied(f, done)}
 
 
-GROUP_TOTALS = {"followers_total", "posts_2026", "comments_total", "tobacco_payments_yen", "evidence_items"} | {f"{p}_{k}" for p in ("facebook", "instagram", "youtube", "x") for k in ("followers", "posts_2026")}
+GROUP_TOTALS = {"comments_total", "evidence_items"} | set(PLATFORM_MEASURES)
 
 
-def orders_expr(name):
+def orders_expr(name, f=None):
+    if name in PLATFORM_MEASURES:
+        return platform_measure(name, platforms_of(f or {}))
     return STAT_EXPR.get(name) or MEMBER_EXPR.get(name) or f"m.{name}"
 
 
 def run_table(store, spec, f):
     spec = dict(spec or {})
-    f = money_filters(store, f)
     if spec.get("metric") == "list" and spec.get("order_by") in STANCE_PCT and platforms_of(f):
         return platform_stance_table(store, spec, f)
     target = spec.get("target") if spec.get("target") in TARGETS else "members"
@@ -573,53 +580,43 @@ def run_table(store, spec, f):
     if target == "evidence" and spec.get("order_by") == "evidence_items" and metric == "list":
         spec["group_by"] = "member"   # ranking evidence means counting it per member
     if (target, spec.get("order_by")) in OWN_MEASURE:
-        # the member column that sums up THIS table (payments -> tobacco_payments_yen): rank by the table's own measure and keep its
-        # filters. Switching to the members table here lost them: "how many received money, list names and amounts" gave all 465
+        # the member column that sums up THIS table (themes -> comments_total): rank by the table's own measure and keep its
+        # filters. Switching to the members table here lost them (KAI: "how many received money, list names and amounts" gave all 465)
         spec["order_by"] = OWN_MEASURE[(target, spec["order_by"])]
-    per_group = spec.get("group_by") in ("party", "prefecture") and spec.get("order_by") in GROUP_TOTALS
+    per_group = spec.get("group_by") in ("party", "ep_group", "member_state") and spec.get("order_by") in GROUP_TOTALS
     if spec.get("order_by") in MEMBER_STATS and (target != "members" or spec.get("group_by")) and not per_group:
         target, metric = "members", "list"   # "most Instagram followers": rank the members table by that column
         spec["group_by"] = None
     t = TARGETS[target]
     if per_group:   # "which party has the most followers?": a total per party, not a list of members
         target, metric = "members", "list"
-        t = {**TARGETS["members"], "sum": orders_expr(spec["order_by"]), "sum_name": spec["order_by"]}
+        t = {**TARGETS["members"], "sum": orders_expr(spec["order_by"], f), "sum_name": spec["order_by"]}
     limit = max(1, int(spec.get("limit") or 50) if spec.get("whole") else min(int(spec.get("limit") or 50), 100))
     ranked_by = spec.get("order_by") if metric == "list" else None
     # every filter is applied there, and recorded. measure: what a sum or a ranking is computed from (a count ignores its order_by)
     where, params, done = table_sql(target, f, ranked_by, measure=spec.get("order_by") if metric in ("sum", "list") else None)
     period = period_of(f)
-    dated = "date" in done and target in ("payments", "evidence")   # the rows themselves have dates
+    dated = "date" in done and target == "evidence"   # the rows themselves have dates
     with_stats, stats_params = evidence_stats(f)
 
     def q(sql, values=()):   # rankings count evidence under the same filters (the WITH clause), every query the same way
         return store.q(with_stats + sql, stats_params + list(values))
-    if target == "roles" and store.roles_typed:
-        where.append("r.body_type = 'tobacco'")   # officer roles in tobacco bodies; party roles answer "who is X" questions
-    if target == "roles" and spec.get("role_titles"):   # "who has been vice-chair of the caucus": that role, as printed in Japanese
-        ja = sorted({j for t in spec["role_titles"] for j in TOBACCO_ROLE_JA.get(t.lower(), [])})
-        other = [t for t in spec["role_titles"] if t.lower() not in TOBACCO_ROLE_JA]   # never drop a title: match it in English
-        comp = ["r.role_ja = ? OR r.role_ja LIKE ? OR r.role_ja LIKE ?"] * len(ja) + ["LOWER(r.role_en) = LOWER(?)"] * len(other)
-        where.append(f"({' OR '.join(comp)})")
-        params += [x for j in ja for x in (j, f"{j}・%", f"%・{j}")] + other
-    if target == "roles" and spec.get("body"):   # "of the LDP tobacco caucus": that body only, not the Special Committee too
-        where.append("r.body = ?")
-        params.append(spec["body"])
     wsql = f" WHERE {' AND '.join(where)}" if where else ""
-    groups = {**{k: MEMBER_EXPR[k] for k in ("party", "prefecture", "gender", "tobacco_seat", "member", "yahoo_lean")}, **t["group"]}
-    orders = {**{k: v for k, v in MEMBER_EXPR.items() if k not in ("party", "prefecture", "gender", "tobacco_seat", "member", "yahoo_lean")}, **STAT_EXPR, **t["order"]}
+    groups = {**{k: MEMBER_EXPR[k] for k in WHO_COLUMNS}, **t["group"]}
+    orders = {**{k: v for k, v in MEMBER_EXPR.items() if k not in WHO_COLUMNS}, **STAT_EXPR, **t["order"],
+              **{k: platform_measure(k, platforms_of(f)) for k in PLATFORM_MEASURES}}   # over the chosen platforms
     g = groups.get(spec.get("group_by"))
     o = orders.get(spec.get("order_by"))
     direction = "DESC" if spec.get("desc", True) else "ASC"
 
     undated = 0
     if dated:   # (the period is always the last condition)
-        date_col = {"payments": "p.date", "evidence": "e.date"}[target]
+        date_col = "e.date"
         no_date = where[:-1] + [f"COALESCE({date_col}, '') = ''"]
         undated = q(f"SELECT COUNT(*) AS n FROM {t['from']} WHERE {' AND '.join(no_date)}", params[:-2])[0]["n"]
     sum_name = t.get("sum_name", "total")
     # exact totals with the same filters: the headline numbers the LLM must use (it never adds up rows itself)
-    noun = {"members": "members", "payments": "payments", "evidence": "records", "themes": "themes", "roles": "roles"}.get(target, "rows")
+    noun = {"members": "members", "evidence": "records", "themes": "themes"}.get(target, "rows")
     tot_cols = [f"COUNT(*) AS {noun}"] + (["COUNT(DISTINCT m.member_id) AS members"] if target != "members" else []) + \
                ([f"SUM({t['sum']}) AS {sum_name}"] if t["sum"] else [])
     totals = q(f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", params)[0]
@@ -629,10 +626,7 @@ def run_table(store, spec, f):
         gb = spec["group_by"]
         cols = [f"{g} AS {gb}", "COUNT(*) AS n"] + (["COUNT(DISTINCT m.member_id) AS members"] if target != "members" and gb != "member" else []) + \
                ([f"SUM({t['sum']}) AS {sum_name}"] if t["sum"] else [])
-        if gb == "prefecture":   # PR-list members have no prefecture: group them by their block, never as a blank group
-            g = "COALESCE(m.prefecture, m.pr_block || ' PR block')"
-            cols[0] = f"{g} AS {gb}"
-        if gb in ("party", "prefecture"):   # the group's size, so "4 of 4 members" can be said: big prefectures win raw counts
+        if gb in ("party", "ep_group", "member_state"):   # the group's size, so "4 of 4 members" can be said: big groups win raw counts
             g2 = g.replace("m.", "m2.")
             cols.append(f"(SELECT COUNT(*) FROM members m2 WHERE {g2} = {g}) AS all_members")
         order = sum_name if t["sum"] and metric in ("sum", "list") else "n"
@@ -642,7 +636,7 @@ def run_table(store, spec, f):
     elif metric == "list":
         cols = list(t["list"]) + ([f"{o} AS {spec['order_by']}"] if o and o not in t["list"] else [])
         if o and spec.get("order_by") not in TIE_STATS:
-            # a ranking ranks only rows that have the value: SQLite sorts NULL first, so "who is the least criticised" listed members
+            # a ranking ranks only rows that have the value: NULLs sorted first (KAI, SQLite) made "who is the least criticised" list members
             # whose comments were never analysed (19 Nov). The rows left out are counted and said; the tie measures have their own rule
             missing = q(f"SELECT COUNT(*) AS n FROM {t['from']}{wsql}{' AND' if wsql else ' WHERE'} {o} IS NULL", params)[0]["n"]
             if missing:
@@ -652,18 +646,14 @@ def run_table(store, spec, f):
                 desc_note = f" (only rows with a value for {spec['order_by']}: {missing} without one are left out)"
         if target == "members" and spec.get("order_by") in TIE_STATS:
             # rank only members whose tobacco status is known: "Not searched, nothing on file" is unknown, not "no ties"
-            where.append("(m.tobacco_searched = 1 OR EXISTS (SELECT 1 FROM evidence e3 WHERE e3.member_id = m.member_id))")
+            where.append("(m.tobacco_searched OR EXISTS (SELECT 1 FROM evidence e3 WHERE e3.member_id = m.member_id))")
             wsql = f" WHERE {' AND '.join(where)}"
             totals = q(f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", params)[0]
             cols += [f"{STAT_EXPR[k]} AS {k}" for k in ("industry_evidence", "control_evidence") if k != spec["order_by"]]
             if spec["order_by"] == "tie_score":
                 o = f"{o} {direction}, {STAT_EXPR['control_evidence']} {'ASC' if direction == 'DESC' else 'DESC'}"
                 direction = ""
-        if target == "members" and web_filter_on(f):
-            cols.append("m.yahoo_lean AS web_search_lean")
         default = t.get("default_order") or "m.people_index ASC"
-        if target == "roles":
-            limit = 100   # the whole table is small; a partial list of officers would mislead
         sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} ORDER BY {(o + ' ' + direction) if o else default} LIMIT {limit}"
         if target == "members" and spec.get("order_by") in TIE_STATS:
             desc_note = " (members whose tobacco status is known: searched, or with evidence)"
@@ -677,25 +667,18 @@ def run_table(store, spec, f):
             sql = f"SELECT {', '.join(t['list'])} FROM {t['from']}{wsql} ORDER BY {t.get('default_order') or 'm.people_index ASC'}"
             rows = q(sql, params)
             total_rows = len(rows)
-        elif target in ("evidence", "payments") and 0 < (totals.get("members") or 0) <= COUNT_LISTS_MAX:
-            # the same for counts over records ("how many members appear in the money tally": 45): the distinct members
-            sql = (f"SELECT DISTINCT m.name_en, m.name_ja, m.party, COALESCE(m.constituency, m.pr_block) AS district "
-                   f"FROM {t['from']}{wsql} ORDER BY m.people_index ASC")
+        elif target == "evidence" and 0 < (totals.get("members") or 0) <= COUNT_LISTS_MAX:
+            # the same for counts over records ("how many members met the industry": the distinct members)
+            sql = (f"SELECT m.name_en, m.party, m.member_state_name AS member_state FROM {t['from']}{wsql} "
+                   f"GROUP BY m.name_en, m.party, m.member_state_name, m.people_index ORDER BY m.people_index ASC")
             rows = q(sql, params)
             total_rows = len(rows)
-    evidence_ids = [r.pop("_cid") for r in rows] if rows and "_cid" in rows[0] else []   # roles: their evidence, not shown
     columns = list(rows[0].keys()) if rows else []
     used = filters_applied(f, done)
     desc = (f"{'grouped by ' + spec['group_by'] if g else metric} over {target}"
             + (f", ordered by {spec.get('order_by')}" if o and metric == "list" and not g else "")
             + ("; filters: " + "; ".join(f"{k}={v}" for k, v in used.items()) if used else "; all members"))
     desc += desc_note
-    # a region counts every member elected there, district and list seats (scope.who_sql); the dashboard's block map shows the list
-    # seats only, so the answer says which it counted ("5 from Chugoku" vs the map's 3, 20 Nov)
-    blocks = {r["pr_block"] for r in q("SELECT DISTINCT pr_block FROM members WHERE pr_block IS NOT NULL")}
-    regions = [p for p in f.get("prefecture") or [] if p in blocks]
-    if regions:
-        desc += f"; {', '.join(regions)}: every member elected there, district and list seats"
     if period:
         desc += (f"; dated {period[0] or 'the start'} to {period[1] or 'the end'}" + (f" ({undated} records with no date left out)" if undated else "")
                  if "date" in done else "; covers all dates, not only the period asked about")
@@ -703,8 +686,7 @@ def run_table(store, spec, f):
             "shown": len(rows), "total_rows": total_rows, "partial": len(rows) < total_rows, "sql": with_stats + sql,
             "covers": {"platform": platforms_of(f) if "platform" in done and target == "member_platforms" else "all",
                        "period": period if "date" in done else "all"},
-            "ranked": metric == "list" and not g and bool(o), "not_applied": unapplied(f, done),
-            **({"evidence_ids": evidence_ids} if evidence_ids else {})}
+            "ranked": metric == "list" and not g and bool(o), "not_applied": unapplied(f, done)}
 
 
 # ---------------------------------------------------------------- member context (the only way SQL-only card types reach the LLM)
@@ -735,34 +717,28 @@ def member_context(store, mid, with_evidence=False, skip_overview=False, skip_ev
     if not m:
         return None
     m = m[0]
-    district = m.get("constituency") or (f"{m['pr_block']} block (proportional list)" if m.get("pr_block") else "")
-    lines = [f"Member record: {m['name_en']} ({m['name_ja']}) · {m['party']} · {district} · prefecture {m.get('prefecture') or '—'}",
-             f"Profile: age {m.get('age')}, {m.get('gender') or ''}, {m.get('career_status') or ''}; elected {m.get('terms')} times "
-             f"({m.get('election_history') or ''}); education: {m.get('education') or '—'}",
+    posts = "; ".join(r["post"] for r in store.q("SELECT post FROM posts WHERE member_id = ?", (mid,)))
+    lines = [f"Member record: {m['name_en']} · {m['ep_group'] or 'no EP group'} · national party {m['party'] or '—'} · "
+             f"{m['member_state_name']}",
+             f"Profile: age {m.get('age') or '—'}, {m.get('gender') or ''}" + (f"; elected {m['terms']} times" if m.get("terms") else ""),
              f"Background: {m.get('background') or '—'}",
-             f"Government posts: {m.get('government_posts') or '—'}; past posts: {m.get('past_posts') or '—'}",
-             f"Committees: {m.get('committees') or '—'}",
-             *(["Party posts: " + "; ".join(f"{r['role_en']} ({r['role_ja'] or ''}, {r['body_name']}"
-                                           + (", former" if r["former"] == 1 else ", current" if r["former"] == 0 else
-                                              ", per the official bio: held, current or past") + ")"
-                                           for r in store.q("SELECT * FROM roles WHERE member_id = ? AND body_type IN "
-                                                            "('party', 'local assembly or government')", (mid,)))]
-               if store.roles_typed else [])]
+             f"Leadership posts in the Parliament: {posts or '—'}",
+             f"Committees: {m.get('committees') or '—'}"]
     if allow("tobacco_summary"):
-        lines.append(f"Tobacco seat (dashboard category): {m.get('tobacco_seat')}; LDP tobacco caucus: {m.get('tobacco_caucus_current') or 'not listed'}; "
-                     f"tobacco evidence items: {m.get('tobacco_evidence_items')}; tobacco payments: {m.get('tobacco_payments')} "
-                     f"(¥{m.get('tobacco_payments_yen') or 0:,})")
+        lines.append(f"Tobacco (dashboard category): {m.get('tobacco_seat')}; tobacco evidence items: {m.get('tobacco_evidence_items') or 0}; "
+                     + ("searched for tobacco ties" if m.get("tobacco_searched") else
+                        "not searched for tobacco ties (no evidence on file means not searched, not no ties)"))
     if short:
         return {"kind": "member", "id": mid, "text": "\n".join(lines),
-                "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": m["name_ja"], "yahoo": False, "evidence_ids": []}}
-    if allow("followers"):
-        fol = [f"{p} {m.get(p.lower() + '_followers') or 0:,} followers / {m.get(p.lower() + '_posts_2026') or 0} posts in 2026"
-               for p in ("Facebook", "Instagram", "YouTube", "X") if m.get(p.lower() + "_url") and (not platforms or p in platforms)]
+                "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": "", "evidence_ids": []}}
+    if allow("followers"):   # one row per platform (platform_stats, the whole period)
+        fol = [f"{r['platform']} " + (f"{r['followers']:,} followers / " if r["followers"] else "") + f"{r['posts'] or 0} posts"
+               + (f", {r['reactions']:,} reactions" if r["reactions"] else "")
+               for r in platform_rows(f, store.q("SELECT platform, followers, posts, reactions FROM platform_stats "
+                                                 "WHERE member_id = ? AND period = 'all' ORDER BY platform", (mid,)))
+               if r["followers"] or r["posts"]]
         if fol:
-            lines.append("Social media: " + "; ".join(fol))
-    for p in read_payments(store, f, mid):
-        lines.append(f"Payment: ¥{p['amount_yen']:,} on {p['date']} from {p['payer']} ({p['payer_side']}), {p['payment_kind']}; "
-                     f"{p['report']} p.{p['report_page']}")
+            lines.append("Social media (the whole period): " + "; ".join(fol))
     if m.get("comments_overview_text") and skip_overview:
         pass   # the comment card overview line is already in the context
     elif m.get("comments_overview_text"):
@@ -784,12 +760,8 @@ def member_context(store, mid, with_evidence=False, skip_overview=False, skip_ev
             lines.append(f"Tobacco {e['point_type']}: {e['evidence_type']} · {e['tobacco_side']} · {e['strength'] or ''} · {e['date'] or ''}")
         if len(rows) > EVIDENCE_LINES:
             lines.append(f"(Evidence: {EVIDENCE_LINES} of {len(rows)} shown, the most recent; there is more than this record lists.)")
-    web = bool(m.get("yahoo_summary")) and allow("web_search")
-    if web:
-        lines.append(f"Automated web-search profile ({WEB['name']}): CONTEXT ONLY, NOT EVIDENCE; never state it as the member's position. "
-                     f"Lean: {m.get('yahoo_lean')}. " + m["yahoo_summary"].split("|", 2)[-1].strip())
     return {"kind": "member", "id": mid, "text": "\n".join(lines),
-            "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": m["name_ja"], "yahoo": web, "evidence_ids": evidence_ids}}
+            "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": "", "evidence_ids": evidence_ids}}
 
 
 # a table that lists members gets those members' own evidence when the router says the user wants what lies behind the list
@@ -809,7 +781,7 @@ def wants_listed_evidence(route, table, f):
     if not names or route.get("explain_listed_members") is False:
         return False
     t = route.get("table") or {}
-    tobacco_table = route.get("about_tobacco") or t.get("order_by") in TOBACCO_ORDER or t.get("target") in ("evidence", "payments") \
+    tobacco_table = route.get("about_tobacco") or t.get("order_by") in TOBACCO_ORDER or t.get("target") == "evidence" \
         or tobacco_filter_on(f)
     if not tobacco_table:
         return False   # the only per-member evidence is tobacco evidence: nothing to add to e.g. a followers ranking
@@ -906,11 +878,18 @@ class Ctx:
 # ---------------------------------------------------------------- change over time (18 Nov): two periods side by side, all numbers here
 # "Has sentiment changed since the start?" got stories from a few dated comments: a text search returns passages, and the answer model
 # may not count (prompts.py). As for every count, the numbers come from SQL into [T], the change itself included; the model reads them.
-PERIODS = INST["dashboard_periods"]   # the dashboard's before/after-election page: posts and reactions exist for these two only
+# the dashboard's two windows (2_dashboard/build_map.py windows_cfg): the first 3 months of the data and the last 3 months
 CHANGE_MIN = 30      # comments a member needs in EACH period for their shares to be listed (fewer: counted in the totals only)
 CHANGE_ROWS = 20
 CHANGE_STANCES = ("critical", "supportive", "mixed", "neutral")
-ACTIVITY_PLATFORMS = ("facebook", "instagram", "youtube", "x")
+
+
+def dashboard_periods(store):
+    """(first 3 months, last 3 months) of the comments, as the dashboard computes its two windows (90 and 91 days)."""
+    r = store.q("SELECT MIN(day) AS a, MAX(day) AS b FROM comment_days WHERE day <> ''")[0]
+    if not r["a"]:
+        return None
+    return (r["a"], min(r["b"], _shift(r["a"], 90))), (max(r["a"], _shift(r["b"], -91)), r["b"])
 
 
 def _shift(day, n):
@@ -934,7 +913,7 @@ def change_periods(store, spec, f):
     """(A, B, dashboard, note): the two periods as (from, to). The question's own when it names them (a period filter alone is the
     later one, compared with everything before it); else the dashboard's two. Clamped to the comments' first and last day."""
     first, last = (lambda r: (r["a"], r["b"]))(store.q("SELECT MIN(day) AS a, MAX(day) AS b FROM comment_days WHERE day <> ''")[0])
-    dash = (tuple(PERIODS["before_election"]), tuple(PERIODS["last_3_months"]))
+    dash = dashboard_periods(store) or ((first, first), (last, last))
     lo, hi = period_of(f) or (None, None)
     a_from, a_to = spec.get("a_from"), spec.get("a_to")
     b_from, b_to = spec.get("b_from") or lo, spec.get("b_to") or hi
@@ -956,7 +935,8 @@ def change_table(store, spec, f):
     spec = spec or {}
     measures = [m for m in (spec.get("measures") or []) if m in ("sentiment", "comments", "activity")] or ["sentiment", "activity"]
     a, b, dashboard, note = change_periods(store, spec, f)
-    names = {tuple(PERIODS["before_election"]): "before the election (the campaign)", tuple(PERIODS["last_3_months"]): "the last 3 months"}
+    first3, last3 = dashboard_periods(store) or ((None, None), (None, None))
+    names = {tuple(first3): "the first 3 months of the data", tuple(last3): "the last 3 months"}
     label = lambda p: (f"{names[tuple(p)]}: " if tuple(p) in names else "") + f"{p[0]} to {p[1]} ({_days(p)} days)"   # noqa: E731
     where, params, done = table_sql("change", f)
     members, totals, notes = {}, {"period_a": label(a), "period_b": label(b)}, []
@@ -970,7 +950,7 @@ def change_table(store, spec, f):
                 sel.append(f"SUM(CASE WHEN cd.day BETWEEN ? AND ? AND cd.stance = ? THEN cd.comments ELSE 0 END) AS {p}_{s}")
                 sp += [lo, hi, s]
         sql = (f"SELECT m.member_id, m.name_en, m.party, {', '.join(sel)} FROM comment_days cd JOIN members m USING(member_id)"
-               f"{' WHERE ' + ' AND '.join(where) if where else ''} GROUP BY m.member_id")
+               f"{' WHERE ' + ' AND '.join(where) if where else ''} GROUP BY m.member_id, m.name_en, m.party")
         got = [r for r in store.q(sql, sp + params) if r["a_n"] or r["b_n"]]
         an, bn = sum(r["a_n"] for r in got), sum(r["b_n"] for r in got)
         totals.update({"members_with_comments": len(got), "comments_a": an, "comments_b": bn,
@@ -995,7 +975,8 @@ def change_table(store, spec, f):
                     f"SUM(CASE WHEN cd.day BETWEEN ? AND ? THEN cd.comments ELSE 0 END) AS a_n, "
                     f"SUM(CASE WHEN cd.day BETWEEN ? AND ? THEN cd.comments ELSE 0 END) AS b_n "
                     f"FROM comment_days cd JOIN members m USING(member_id) JOIN themes t ON t.theme_key = cd.theme_key"
-                    f"{' WHERE ' + ' AND '.join(where) if where else ''} GROUP BY cd.theme_key")
+                    f"{' WHERE ' + ' AND '.join(where) if where else ''} GROUP BY cd.theme_key, cd.member_id, t.label, t.platform, "
+                    f"t.stance, m.name_en")
             # each theme as a share of ITS member's comments in each period: the group's total, labelled with one member's name, made
             # a theme look smaller than it is on that member's posts (19 Nov)
             own = {mid: (r.get("comments_a") or 0, r.get("comments_b") or 0) for mid, r in members.items()}
@@ -1008,27 +989,27 @@ def change_table(store, spec, f):
                     notes.append(f"- {t['name_en']} · {t['platform']} · \"{t['label']}\" ({t['stance']}): {t['pa']}% of the comments in "
                                  f"period A, {t['pb']}% in period B ({round(t['pb'] - t['pa'], 1):+} points)")
     if "activity" in measures:
-        plats = [p.lower() for p in platforms_of(f)] or list(ACTIVITY_PLATFORMS)
+        # posts and reactions per week (weekly_activity rows, every platform): the same two periods as the comments. KAI had them
+        # for the dashboard's two periods only, as columns
         mw, mp, md = table_sql("members", f)
-        expr = lambda kind, per: " + ".join(f"COALESCE(m.{p}_{kind}_{per}, 0)" for p in plats)   # noqa: E731
-        got = [r for r in store.q(f"SELECT m.member_id, m.name_en, m.party, {expr('posts', 'pre_election')} AS posts_a, "
-                                  f"{expr('reactions', 'pre_election')} AS reactions_a, {expr('posts', 'last_3_months')} AS posts_b, "
-                                  f"{expr('reactions', 'last_3_months')} AS reactions_b FROM members m"
-                                  f"{' WHERE ' + ' AND '.join(mw) if mw else ''}", mp)
+        plats = [p for p in PLATFORM_NAMES.values() if p in (platforms_of(f) or PLATFORM_NAMES.values())]
+        sel = [f"SUM(CASE WHEN wa.week_start BETWEEN ? AND ? THEN wa.{k} ELSE 0 END) AS {k}_{p}"
+               for p, per in (("a", a), ("b", b)) for k in ("posts", "reactions")]
+        sp = [x for per in (a, b) for _ in ("posts", "reactions") for x in per]
+        cond = mw + [f"wa.platform IN ({','.join('?' * len(plats))})"]
+        got = [r for r in store.q(f"SELECT m.member_id, m.name_en, m.party, {', '.join(sel)} FROM weekly_activity wa JOIN members m "
+                                  f"USING(member_id) WHERE {' AND '.join(cond)} GROUP BY m.member_id, m.name_en, m.party",
+                                  sp + mp + plats)
                if r["posts_a"] or r["posts_b"]]
         done |= md | ({"platform"} if platforms_of(f) else set())
-        pa_, pb_ = PERIODS["before_election"], PERIODS["last_3_months"]
-        sums = {k: sum(r[k] for r in got) for k in ("posts_a", "posts_b", "reactions_a", "reactions_b")}
-        totals.update({"activity_periods": f"{label(pa_)} and {label(pb_)} (the dashboard's before/after page)",
-                       "members_with_posts": len(got), **sums,
-                       "posts_per_week_a": _per_week(sums["posts_a"], pa_), "posts_per_week_b": _per_week(sums["posts_b"], pb_),
-                       "reactions_per_week_a": _per_week(sums["reactions_a"], pa_),
-                       "reactions_per_week_b": _per_week(sums["reactions_b"], pb_)})
+        sums = {k: sum(r[k] or 0 for r in got) for k in ("posts_a", "posts_b", "reactions_a", "reactions_b")}
+        totals.update({"members_with_posts": len(got), **sums,
+                       "posts_per_week_a": _per_week(sums["posts_a"], a), "posts_per_week_b": _per_week(sums["posts_b"], b),
+                       "reactions_per_week_a": _per_week(sums["reactions_a"], a),
+                       "reactions_per_week_b": _per_week(sums["reactions_b"], b)})
         for r in got:
             members.setdefault(r["member_id"], {"name_en": r["name_en"], "party": r["party"]}).update(
                 {k: r[k] for k in ("posts_a", "posts_b", "reactions_a", "reactions_b")})
-        if not dashboard:
-            note += ("; " if note else "") + "posts and reactions exist only for the dashboard's two periods, so those are used for them"
     # rows: the named members (a few), else the members whose shares moved most (enough comments in both periods), else by activity.
     # direction (router): "grew most" ranks by the rise, "fell most" by the fall, else by the size of the change; the first row is
     # the largest either way ("whose support grew most?" ranked falls with rises and the answer couldn't name the top, 19 Nov)
@@ -1051,14 +1032,13 @@ def change_table(store, spec, f):
         pick = ranked([r for r in members.values() if "comments_a" in r], lambda r: r["comments_per_week_b"] - r["comments_per_week_a"])
         rule = f"the members whose comments per week {verb} (the first row is the largest)"
     else:
-        pick = ranked(list(members.values()), lambda r: _per_week(r.get("reactions_b", 0), PERIODS["last_3_months"])
-                      - _per_week(r.get("reactions_a", 0), PERIODS["before_election"]))
+        pick = ranked(list(members.values()), lambda r: _per_week(r.get("reactions_b") or 0, b) - _per_week(r.get("reactions_a") or 0, a))
         rule = f"the members whose reactions per week {verb} (the first row is the largest)"
     rows = [{k: v for k, v in r.items() if not k.startswith("_")} for r in pick[:CHANGE_ROWS]]
     columns = list(dict.fromkeys(k for r in rows for k in r))
     rows = [{c: r.get(c) for c in columns} for r in rows]
     desc = (f"change over time: period A {label(a)}, period B {label(b)}"
-            + (" (the dashboard's before/after-election periods)" if dashboard else "")
+            + (" (the dashboard's two windows: the first and the last 3 months of the data)" if dashboard else "")
             + f"; {', '.join(measures)}. Shares are of the analysed comments, in themes of that stance (the dashboard's measure); "
             f"*_change_pts = B minus A in percentage points; the periods differ in length, so compare volumes per week. Rows: {rule}"
             + (f". Note: {note}" if note else ""))
@@ -1081,13 +1061,7 @@ def _facts_change(ctx):
 def _facts_table(ctx):
     res, store = ctx.res, ctx.store
     res["table"] = run_table(store, ctx.route.get("table"), ctx.f)
-    if res["table"]["target"] == "roles":
-        # each listed role's own evidence item (the proof, with its link), for the source table
-        ids = list(dict.fromkeys(i for i in res["table"].pop("evidence_ids", []) if i))
-        got = store.cols[CARDS].get(ids=ids, include=["documents", "metadatas"]) if ids else {"ids": []}
-        res["passages"] = tag(keep_items(ctx.f, [{"kind": "card", "id": i, "text": d, "md": m or {}, "distance": None}
-                                                for i, d, m in zip(got["ids"], got.get("documents") or [], got.get("metadatas") or [])]), "roles evidence")
-    elif wants_listed_evidence(ctx.route, res["table"], ctx.f):
+    if wants_listed_evidence(ctx.route, res["table"], ctx.f):
         # "top 10 … and give the evidence": the evidence of exactly the members the table lists
         res["passages"] = tag(table_member_evidence(store, res["table"], f=ctx.f),
                               "listed members' evidence")
@@ -1144,8 +1118,8 @@ async def _text_topic(c, emb):
     c.res["stakeholders"] = table.pop("stakeholders")
     c.res["overview"] = True
     if c.route.get("own_words") and not c.route.get("about_tobacco") and "description" in table:   # (none when the check didn't finish)
-        table["description"] += (". LIMIT: members' own words in this data are their tobacco records (Diet speeches, news, surveys, "
-                                 "caucus records), so this topic appears in them only where it touches tobacco")
+        table["description"] += (". LIMIT: members' own words in this data are their tobacco records (plenary speeches, meetings, "
+                                 "news, statements), so this topic appears in them only where it touches tobacco")
     if c.res["table"] is None and (comments or cards):
         c.res["table"] = table
     c.res["member_scope"] = c.named
@@ -1269,86 +1243,13 @@ async def _text_member_overview(c, emb):
         k_cards, k_comments, per = _spread(c)
         return search(c.store, emb, c.f, c.ids, c.text_sources, k_cards, k_comments, per_member=per)
     branches = [BRANCH_OF_SOURCE[s] for s in ("tobacco", "comment_cards") if s in c.text_sources]
-    pts = [pt for b, pts in (("public_record", ("evidence", "diet")), ("commenters", ("praised", "criticised", "posts_about", "theme")))
+    pts = [pt for b, pts in (("public_record", ("evidence", "plenary")), ("commenters", ("praised", "criticised", "posts_about", "theme")))
            if b in branches for pt in pts]
     cards = []
     for mid in c.named:   # each named member's own points: the closest few overall could all be one member's
         for pt in pts:
             cards += keep_items(c.f, _query(c.store, CARDS, emb, card_where(c.f, [mid], branches, [pt]), 6 if fetch_wider(c.f) else 2), ("platform", "period"))[:2]
     comments = _examples_each(c.store, emb, c.f, c.named, max_themes=4, per_theme=1) if "comments" in c.text_sources and c.named else []
-    return cards, comments
-
-
-async def _text_issues(c, emb):
-    """WHICH issues come up across the members in scope, no topic named ("what societal issues are the members interested in?"):
-    the mirror of the topic overview. The issue sorting is made offline (build_issues.py -> issue_tags); here only counting within
-    the scope (members, platforms), policy issues before general ones (elections, the region, the Diet), and a few examples
-    per issue for the answer. The general search returned the closest 3 members for such a question."""
-    st = c.store
-    if "issue_tags" not in st.tables:   # not built: the general search, as before
-        return await _text_default(c, emb)
-    where, params = [], []
-    if c.ids is not None:
-        where.append(f"t.member_id IN ({','.join('?' * len(c.ids))})")
-        params += list(c.ids)
-    rows = st.q("SELECT t.*, i.label, i.generic, i.ord FROM issue_tags t JOIN issues i USING(issue)"
-                + (f" WHERE {' AND '.join(where)}" if where else ""), params)
-    with_cards = "comment_cards" in c.text_sources   # posts-about points are comment-card points: "Comments" alone counts comment themes
-    rows, want = issue_rows(st, c.f, rows, with_cards)
-    plats = set(platforms_of(c.f))
-    by = collections.defaultdict(lambda: {"post": {}, "theme": []})
-    label = {}
-    for r in rows:
-        label[r["issue"]] = r
-        if r["kind"] == "posts_about":
-            by[r["issue"]]["post"].setdefault(r["member_id"], r)
-        else:
-            by[r["issue"]]["theme"].append(r)
-    th_members = lambda k: {t["member_id"] for t in by[k]["theme"]}   # noqa: E731
-    order = sorted(by, key=lambda k: (label[k]["generic"], -len(by[k]["post"]), -len(th_members(k)), label[k]["ord"]))
-    analysed = {r["member_id"] for r in rows}
-    trows = [{"issue": label[k]["label"], "members_posting": len(by[k]["post"]), "members_whose_commenters_discuss_it": len(th_members(k)),
-              "comments_in_those_themes": sum(t["comments"] or 0 for t in by[k]["theme"]),
-              "kind": "general" if label[k]["generic"] else "policy"} for k in order]
-    kinds = issue_kinds(c.f)
-    if want or not with_cards or "posts_about" not in kinds:
-        for r in trows:
-            r.pop("members_posting")
-    if "theme" not in kinds:   # a column of zeros would read as "nobody discusses it"
-        for r in trows:
-            r.pop("members_whose_commenters_discuss_it")
-            r.pop("comments_in_those_themes")
-    c.res["table"] = {
-        "target": "issues", "metric": "count", "columns": list(trows[0]) if trows else [], "rows": trows,
-        "description": ("issues across the members in scope, automatically classified from posts-about points and comment themes; "
-                        "policy issues first, general ones (elections, the region, the "
-                        "Diet itself) after"), "totals": {"members_with_analysed_posts": len(analysed), "issues": len(trows)},
-        "shown": len(trows), "total_rows": len(trows), "partial": False, "sql": "issue_tags (build_issues.py)",
-        "covers": {"platform": sorted(plats) or "all", "stance": sorted(want) or "all"}, "not_applied": unapplied(c.f, table_sql("issues", c.f)[2])}
-    c.res["shape"] = "issues_overview"
-    # examples for the answer: per issue (policy issues first) up to 3 members' posts-about points + its biggest comment theme;
-    # members spread across issues (the least-used first), so the examples aren't the same few members everywhere
-    used, post_ids, theme_keys = collections.Counter(), [], []
-    weight = lambda m: (st.by_id.get(m) or {}).get("comments_total") or 0   # noqa: E731
-    for k in [k for k in order if not label[k]["generic"]][:10] + [k for k in order if label[k]["generic"]][:2]:
-        for m in sorted(by[k]["post"], key=lambda m: (used[m], -weight(m)))[:3]:
-            used[m] += 1
-            post_ids.append(by[k]["post"][m]["item_id"])
-        big = max(by[k]["theme"], key=lambda t: t["comments"] or 0, default=None)
-        if big:
-            theme_keys.append(big["item_id"])
-    cards = []
-    post_ids = list(dict.fromkeys(post_ids))
-    if post_ids and with_cards:
-        g = st.cols[CARDS].get(ids=post_ids, include=["documents", "metadatas"])
-        cards += [{"kind": "card", "id": i, "text": d, "md": md or {}, "distance": None} for i, d, md in zip(g["ids"], g["documents"], g["metadatas"])]
-    if theme_keys and with_cards:
-        g = st.cols[CARDS].get(where={"theme_key": {"$in": list(dict.fromkeys(theme_keys))}}, include=["documents", "metadatas"])
-        cards += [{"kind": "card", "id": i, "text": d, "md": md or {}, "distance": None} for i, d, md in zip(g["ids"], g["documents"], g["metadatas"])]
-    comments = []
-    if not with_cards and "comments" in c.text_sources:   # the examples are then comments of each issue's biggest theme
-        for tk in dict.fromkeys(theme_keys):
-            comments += _query(st, COMMENTS, emb, _and([comment_where(without_stance(c.f), c.ids), {"theme_key": tk}]), 2)
     return cards, comments
 
 
@@ -1375,8 +1276,6 @@ async def _text_default(c, emb):   # topic_search, and the facts-only types when
 
 
 TEXT = [
-    (lambda c: c.route.get("issues_overview") is True and not c.route.get("topic_keywords") and (not c.named or len(c.named) > 3)
-     and bool({"comment_cards", "comments"} & set(c.text_sources)), _text_issues),
     (_is_topic, _text_topic),
     (lambda c: c.qt == "tobacco_position", _text_tobacco),
     (lambda c: c.qt in ("count_rank", "member_facts") and "facts" in c.scope.sources, _text_sql_only),
@@ -1553,7 +1452,7 @@ def _finish(ctx):
             m = by_name.get(r.get("name_en") or r.get("member"))
             if m and m["member_id"] not in have:
                 have.add(m["member_id"])
-                res["stakeholders"].append({"member_id": m["member_id"], "member": m["name_en"], "member_ja": m["name_ja"],
+                res["stakeholders"].append({"member_id": m["member_id"], "member": m["name_en"], "member_ja": m.get("member_state_name") or "",
                                             "people_index": m.get("people_index"), "comments": "", "card": "", "evidence": []})
         # the list under the answer follows the table: "the first one" must be the table's first, not the member with the most material
         order = {}

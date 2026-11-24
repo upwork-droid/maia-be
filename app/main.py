@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import answer, auth, config, prompts, quotes, retriever, router, usage_store, verify
-from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL
+from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, PLATFORM_NAMES
 from .store import Store
 
 log = logging.getLogger("chatbot")
@@ -60,13 +60,14 @@ class Turn(BaseModel):
 
 class Filters(BaseModel):
     member_id: list[str] = []
-    party: list[str] = []
-    prefecture: list[str] = []
+    party: list[str] = []          # national party
+    ep_group: list[str] = []
+    member_state: list[str] = []   # the name, e.g. "Germany"
     platform: list[str] = []
     sentiment: list[str] = []
     tobacco_side: list[str] = []
     strength: list[str] = []
-    caucus: Optional[bool] = None
+    tobacco_searched: Optional[bool] = None   # searched for tobacco ties (12 of 27 countries)
     date_from: Optional[str] = None
     date_to: Optional[str] = None
 
@@ -76,13 +77,14 @@ class ChatIn(BaseModel):
     sources: Union[Literal["auto"], list[Literal["tobacco", "comment_cards", "comments", "facts"]]] = "auto"
     filters: Filters = Filters()
     history: list[Turn] = []
-    ignore: list[Literal["members", "party", "prefecture", "gender", "tobacco_seat", "platform", "sentiment", "period",
-                         "tobacco_side", "strength", "caucus", "evidence_types", "point_type", "yahoo_lean", "yahoo_searched"]] = []   # removed with ✕
+    ignore: list[Literal["members", "party", "ep_group", "member_state", "gender", "tobacco_seat", "platform", "sentiment", "period",
+                         "tobacco_side", "strength", "evidence_types", "point_type", "tobacco_searched"]] = []   # removed with ✕
     member_from: Optional[Literal["chip", "box"]] = None   # filters.member_id came from the member chip (opt-in) or the member box
     known_names: dict[str, str] = Field({}, max_length=200)   # this conversation's memory: name as written -> member_id
     pending_names: dict[str, list[str]] = Field({}, max_length=20)   # the last "did you mean …?": name as written -> candidate member_ids
     focus_members: list[str] = Field([], max_length=20)   # who the conversation is about
-    cleared_filters: list[Literal["member_id", "party", "prefecture", "tobacco_seat", "platform", "sentiment", "tobacco_side", "strength"]] = []   # cleared since the last question
+    cleared_filters: list[Literal["member_id", "party", "ep_group", "member_state", "tobacco_seat", "platform", "sentiment", "tobacco_side",
+                                  "strength"]] = []   # cleared since the last question
     focus_choice: Optional[str] = Field(None, max_length=16)   # the answer to "is this still about …?": stay, all, or a member_id
 
 
@@ -137,7 +139,7 @@ async def prepare(body: ChatIn):
     timings = {}
     t0 = time.perf_counter()
     ticked = body.sources if body.sources != "auto" else "auto"
-    who_ticked = any(getattr(body.filters, k, None) not in (None, []) for k in ("party", "prefecture", "tobacco_seat", "member_id", "caucus", "yahoo_lean"))
+    who_ticked = any(getattr(body.filters, k, None) not in (None, []) for k in ("party", "ep_group", "member_state", "tobacco_seat", "member_id", "tobacco_searched"))
     focus_choice = "all" if "members" in body.ignore else body.focus_choice   # ✕ on the member under an answer: this question isn't about them
     rt = await router.route(body.question.strip(), history, store, body.known_names, body.pending_names, body.focus_members, focus_choice, who_ticked,
                             body.filters.member_id, body.cleared_filters)
@@ -411,9 +413,10 @@ async def admin_feedback(request: Request, limit: int = 200, format: Literal["js
 async def filters():
     store = STATE["store"]
     return {
-        "parties": store.enums["party"], "prefectures": store.enums["prefecture"], "tobacco_seats": store.enums["tobacco_seat"],
-        "platforms": ["Facebook", "Instagram", "X", "YouTube"], "stances": CARD_STANCES,
-        "members": [{"member_id": m["member_id"], "name_en": m["name_en"], "name_ja": m["name_ja"], "party": m["party"],
+        "parties": store.enums["party"], "ep_groups": store.enums["ep_group"], "member_states": store.enums["member_state"],
+        "tobacco_seats": store.enums["tobacco_seat"], "platforms": list(PLATFORM_NAMES.values()), "stances": CARD_STANCES,
+        "members": [{"member_id": m["member_id"], "name_en": m["name_en"], "member_state": m["member_state_name"],
+                     "ep_group": m["ep_group"], "party": m["party"],
                      "people_index": m["people_index"], "has_comments": bool(m["analysis_id"])} for m in store.members],
         "has_comments": store.has_comments,
     }
