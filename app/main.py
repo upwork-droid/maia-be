@@ -74,7 +74,7 @@ class Filters(BaseModel):
 
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=config.MAX_QUESTION_CHARS)
-    sources: Union[Literal["auto"], list[Literal["tobacco", "comment_cards", "comments", "facts"]]] = "auto"
+    sources: Union[Literal["auto"], list[Literal["tobacco", "comment_cards", "comments", "facts", "posts"]]] = "auto"
     filters: Filters = Filters()
     history: list[Turn] = []
     ignore: list[Literal["members", "party", "ep_group", "member_state", "gender", "tobacco_seat", "platform", "sentiment", "period",
@@ -340,7 +340,7 @@ class FeedbackIn(BaseModel):
     request_id: Optional[str] = Field(None, max_length=64)
     question: str = Field(min_length=1, max_length=config.MAX_QUESTION_CHARS)
     answer: str = Field("", max_length=30000)
-    understood: Optional[str] = Field(None, max_length=2000)     # the question as KAI understood it
+    understood: Optional[str] = Field(None, max_length=2000)     # the question as MAIA understood it
     scope: Optional[dict] = None                                   # the "Understood as" parts
     query_type: Optional[str] = Field(None, max_length=40)
     sources_shown: list[str] = Field([], max_length=200)          # the members in "Where this comes from"
@@ -373,7 +373,7 @@ def _csv_cell(value):
 
 
 def _with_reading(reports):
-    """A report from a user arrives without how KAI understood the question (their browser never had it): the question log has it, by request_id."""
+    """A report from a user arrives without how MAIA understood the question (their browser never had it): the question log has it, by request_id."""
     asked = {q.get("request_id"): q for q in usage_store.get().list("questions", 5000)}
     return [{**r, **{k: (asked.get(r.get("request_id")) or {}).get(k) or r.get(k) for k in ("understood", "scope", "query_type")}} for r in reports]
 

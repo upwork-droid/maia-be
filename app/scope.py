@@ -97,9 +97,12 @@ def merge_filters(user, route, ignore=()):
 
 
 # kind of active filter -> the material that can't satisfy it, so it is left out of the question altogether
-EXCLUDES = {"platform": ("evidence",), "stance": ("evidence",), "comment_point": ("evidence",), "period": ("comment_card",),
-            "evidence": ("comment", "comment_card"), "posts_only": ("comment",)}
-SOURCE_OF = {"comment": "comments", "comment_card": "comment_cards", "evidence": "tobacco"}
+# a stance is the commenters' (an MEP's own post has none); tobacco-evidence filters fit evidence only (24 Nov: own posts)
+EXCLUDES = {"platform": ("evidence",), "stance": ("evidence", "post"), "comment_point": ("evidence", "post"), "period": ("comment_card",),
+            "evidence": ("comment", "comment_card", "post"), "posts_only": ("comment", "post"), "own_posts_only": ("comment", "comment_card", "evidence")}
+SOURCE_OF = {"comment": "comments", "comment_card": "comment_cards", "evidence": "tobacco", "post": "posts"}
+SOCIAL_POINTS = {"praised", "criticised", "posts_about", "theme"}   # the comment cards' points
+OWN_POINTS = {"own_posts"}                                        # the MEPs' own posts and platform cards
 EVIDENCE_POINTS = {"evidence", "plenary"}
 EVIDENCE_FILTERS = ("tobacco_side", "strength", "evidence_types", "point_type")
 PLENARY_SUMMARY = "Plenary speeches"   # the summary record per member (maia-db 009); "Plenary speech (…)" items are the dashboard's own
@@ -111,7 +114,9 @@ def filter_groups(f):
     on_evidence = points and points <= EVIDENCE_POINTS
     return {name for name, on in (("platform", f.get("platform")), ("stance", f.get("sentiment")), ("period", f.get("date_from") or f.get("date_to")),
                                   ("evidence", f.get("tobacco_side") or f.get("strength") or f.get("evidence_types") or on_evidence),
-                                  ("comment_point", points and not points & EVIDENCE_POINTS), ("posts_only", points and points <= {"posts_about"})) if on}
+                                  ("comment_point", points and points <= SOCIAL_POINTS),
+                                  ("posts_only", points and points <= {"posts_about"}),
+                                  ("own_posts_only", points and points <= OWN_POINTS)) if on}
 
 
 def compatible_sources(sources, f):
@@ -207,6 +212,17 @@ def read_evidence(store, f, member_ids, by="strength"):
     order = "(e.strength = 'strong') DESC, e.date DESC" if by == "strength" else "e.date DESC"
     where = [f"e.member_id IN ({','.join('?' * len(member_ids))})"] + conds
     return store.q(f"SELECT e.* FROM evidence e WHERE {' AND '.join(where)} ORDER BY {order}", list(member_ids) + params)
+
+
+def read_votes(store, f, member_id):
+    """The member's votes on tobacco files under the question's filters (the period): the only way votes are read for a record."""
+    if not record_allows(f, "votes"):
+        return []
+    where, params = ["v.member_id = ?"], [member_id]
+    if period_of(f):
+        where.append("in_period(v.date, ?, ?) = 1")
+        params += period_of(f)
+    return store.q(f"SELECT v.file, v.date, v.position FROM votes v WHERE {' AND '.join(where)} ORDER BY v.date DESC, v.file", params)
 
 
 def platform_rows(f, rows, key="platform"):
@@ -363,6 +379,15 @@ def comment_sql_filter(f, member_ids):
     return " AND ".join(parts), params
 
 
+def post_where(f, member_ids):
+    """The MEPs' own posts and platform cards (collections platform_posts / platform_cards): members, platforms and the period, in
+    the search itself (applied after it, the closest few could all fall outside the period). A platform card has no date: it
+    covers the whole period, so a period leaves it out (as the gate's rule)."""
+    return _and([_in("member_id", member_ids), _in("platform", f.get("platform")),
+                 {"date": {"$gte": f["date_from"]}} if f.get("date_from") else None,
+                 {"date": {"$lte": f["date_to"]}} if f.get("date_to") else None])
+
+
 def on_platforms(p, platforms):
     """A comment-card point on the chosen platforms: a theme by its platform; a point spanning platforms (praised, criticised,
     posts about) only when its text names one of them (decided 29 Oct: a summary of all platforms can't be credited to one)."""
@@ -379,11 +404,11 @@ def on_platforms(p, platforms):
 def kind_of(p):
     if p["kind"] == "comment":
         return "comment"
-    return {"commenters": "comment_card", "public_record": "evidence"}.get(p["md"].get("source"))
+    return {"commenters": "comment_card", "public_record": "evidence", "own_posts": "post"}.get(p["md"].get("source"))
 
 
 def _rule_source(s, p):
-    need = {"comment": ("comments",), "comment_card": ("comment_cards",), "evidence": ("tobacco", "facts")}[kind_of(p)]
+    need = {"comment": ("comments",), "comment_card": ("comment_cards",), "evidence": ("tobacco", "facts"), "post": ("posts",)}[kind_of(p)]
     return None if set(need) & set(s.sources) else "source not chosen"
 
 
@@ -405,6 +430,15 @@ def _rule_comment_date(s, p):
     if not (lo or hi):
         return None
     return "date outside the period" if not ts or (lo and ts < lo) or (hi and ts >= hi) else None
+
+
+def _rule_post_date(s, p):
+    """A single post by its date; a platform card summarises the whole period, so not under a date filter."""
+    if not (s.f.get("date_from") or s.f.get("date_to")):
+        return None
+    if p["md"].get("category") != "post":
+        return "whole-period summary under a date filter"
+    return "date outside the period" if in_period(p["md"].get("date"), s.f.get("date_from"), s.f.get("date_to")) is not True else None
 
 
 def _rule_comment_card_date(s, p):
@@ -457,7 +491,9 @@ def _rule_point_type(s, p):
     if not want:
         return None
     kind, point = kind_of(p), p["md"].get("point_type")
-    evidence_want, social_want = want & EVIDENCE_POINTS, want & {"praised", "criticised", "posts_about", "theme"}
+    evidence_want, social_want = want & EVIDENCE_POINTS, want & SOCIAL_POINTS
+    if kind == "post":
+        return None if want & OWN_POINTS else "point type outside the scope"
     if kind == "evidence":
         return None if point in evidence_want else "point type outside the scope"
     if not social_want:
@@ -473,16 +509,17 @@ def _rule_point_type(s, p):
 
 
 # Every active scope part has an explicit rule for every material kind. NOT_APPLICABLE remains as a completeness assertion.
+KINDS = ("comment", "comment_card", "evidence", "post")
 RULES = {
-    "source":   {"comment": _rule_source,       "comment_card": _rule_source,   "evidence": _rule_source},
-    "members":  {"comment": _rule_members,      "comment_card": _rule_members,  "evidence": _rule_members},
-    "platform": {"comment": _rule_platform,     "comment_card": _rule_platform, "evidence": _rule_platform},
-    "period":   {"comment": _rule_comment_date, "comment_card": _rule_comment_card_date, "evidence": _rule_record_date},
-    "stance":   {"comment": _rule_stance,       "comment_card": _rule_stance,   "evidence": _rule_stance},
-    "tobacco_side": {k: _rule_evidence_value("tobacco_side", "tobacco side") for k in ("comment", "comment_card", "evidence")},
-    "strength": {k: _rule_evidence_value("strength", "evidence strength") for k in ("comment", "comment_card", "evidence")},
-    "evidence_types": {k: _rule_evidence_type for k in ("comment", "comment_card", "evidence")},
-    "point_type": {k: _rule_point_type for k in ("comment", "comment_card", "evidence")},
+    "source":   {k: _rule_source for k in KINDS},
+    "members":  {k: _rule_members for k in KINDS},
+    "platform": {k: _rule_platform for k in KINDS},
+    "period":   {"comment": _rule_comment_date, "comment_card": _rule_comment_card_date, "evidence": _rule_record_date, "post": _rule_post_date},
+    "stance":   {k: _rule_stance for k in KINDS},
+    "tobacco_side": {k: _rule_evidence_value("tobacco_side", "tobacco side") for k in KINDS},
+    "strength": {k: _rule_evidence_value("strength", "evidence strength") for k in KINDS},
+    "evidence_types": {k: _rule_evidence_type for k in KINDS},
+    "point_type": {k: _rule_point_type for k in KINDS},
 }
 NOT_APPLICABLE = {}
 # every filter -> the part of RULES that enforces it; None = it only narrows the search or defines a group, and must not hide a listed
@@ -505,6 +542,7 @@ RECORD_SECTIONS = {
     "comment_counts":   ("stance", "period", "evidence"),
     "mood":             ("stance", "period", "evidence"),
     "evidence_lines":   ("platform", "stance", "comment_point"),
+    "votes":            ("platform", "stance", "comment_point", "evidence"),   # roll-call votes: dated, no platform, no commenter stance
 }
 
 
@@ -585,6 +623,9 @@ def table_sql(target, f, order_by=None, measure=None):
         if "sentiment" in done and set(f.get("point_type") or []) <= {"theme", "praised", "criticised"} \
                 or not stance and set(f.get("point_type") or []) <= {"theme"}:
             done.add("point_type")
+    elif target == "votes":   # votes v JOIN members m: who as for members, the period on the vote's date
+        if period:
+            add("in_period(v.date, ?, ?) = 1", period, "date")
     elif target == "change":   # comment_days cd JOIN members m (retriever.change_table): who as for members, the platform on cd
         exists, vals = _evidence_exists(f, "m")
         if exists:
@@ -655,7 +696,7 @@ class Scope:
 
 def keep_items(f, items, parts=("platform", "period", "stance", "point_type")):
     """The same rules as the gate, at the fetch: items filtered after a search or a read by id, so a fetch keeps enough and the gate drops nothing."""
-    s = Scope(f, None, ["comments", "comment_cards", "tobacco", "facts"], {})
+    s = Scope(f, None, ["comments", "comment_cards", "tobacco", "facts", "posts"], {})
     return [p for p in items if not any(RULES[part][kind_of(p)](s, p) for part in parts if kind_of(p))]
 
 
@@ -765,7 +806,7 @@ def enforce(scope, res, store=None):
 PLATFORM_ORIGIN = {"panel": "your filter", "chip": "the member you opened", "question": "from the question",
                    "list": "from the list above", "conversation": "from this conversation", "chosen": "your choice"}
 POINT_LABELS = {"praised": "what they're praised for", "criticised": "what they're criticised for", "posts_about": "what they post about", "theme": "comment themes",
-                "evidence": "tobacco evidence", "plenary": "plenary speeches"}
+                "evidence": "tobacco evidence", "plenary": "plenary speeches", "own_posts": "their own posts"}
 
 
 def describe(scope, store, standalone):

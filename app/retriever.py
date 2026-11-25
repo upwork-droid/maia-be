@@ -11,16 +11,16 @@ import re
 import time
 
 from . import config, llm, prompts
-from .country import C, INST, WEB
+from .country import C, INST
 from .router import ALL_SOURCES, DEFAULT_SOURCES, NEEDS, TOBACCO_ORDER
 from .scope import (CROSS_PLATFORM_POINTS, FILTER_KEYS, PLATFORM_WORD, Scope, _and, _evidence_clause, _in, _ts, build_scope,  # noqa: F401
-                    card_where, comment_sentiments, comment_sql_filter, comment_where, describe, enforce, merge_filters,
+                    card_where, comment_sentiments, comment_sql_filter, comment_where, describe, enforce, merge_filters, post_where,
                     model_lines, on_platforms, who_member_ids, who_sql)
 from .scope import (PLATFORM_MEASURES, PLENARY_SUMMARY, STAT_EXPR, describes_group, evidence_asked, evidence_filter_on, evidence_stats,  # noqa: F401
-                    fetch_wider, filters_applied, in_period, keep_items, period_of, platform_rows, platforms_of, read_evidence,
+                    fetch_wider, filters_applied, in_period, keep_items, period_of, platform_rows, platforms_of, read_evidence, read_votes,
                     record_allows, stance_on, table_sql, table_target, theme_where, tobacco_filter_on, unapplied,
                     without_stance, asked_stances, with_period)
-from .shared import CARDS, COMMENTS, PLATFORM_NAMES, SENTIMENT_TO_STANCE
+from .shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, SENTIMENT_TO_STANCE
 
 
 def who(m):
@@ -28,7 +28,7 @@ def who(m):
     return f"{m['name_en']} ({m.get('member_state_name') or m.get('member_state') or '—'})"
 
 BRANCH_OF_SOURCE = {"tobacco": "public_record", "comment_cards": "commenters"}
-TEXT_SOURCES = ("tobacco", "comment_cards", "comments")
+TEXT_SOURCES = ("tobacco", "comment_cards", "comments", "posts")
 
 
 # ---------------------------------------------------------------- sources + filters
@@ -41,7 +41,7 @@ def effective_sources(requested, route):
         used = list(ALL_SOURCES)   # also for out_of_scope: the data decides (see retrieve)
         missing = []
     else:
-        used = [s for s in requested if s in ("tobacco", "comment_cards", "comments", "facts")]
+        used = [s for s in requested if s in ("tobacco", "comment_cards", "comments", "facts", "posts")]
         need = NEEDS.get(route["query_type"])
         missing = [need] if need and need not in used else []
         if route["query_type"] == "public_opinion" and not ({"comment_cards", "comments"} & set(used)):
@@ -75,6 +75,8 @@ def _query(store, coll, emb, where, n):
     out = []
     for i, doc, md, dist in zip(r["ids"][0], r["documents"][0], r["metadatas"][0], r["distances"][0]):
         out.append({"kind": "comment" if coll == COMMENTS else "card", "id": i, "text": doc, "md": md or {}, "distance": dist})
+    if coll == COMMENTS:   # specific comments first, as quotes (the tags order, never count: config.SPECIFIC_FIRST)
+        out.sort(key=lambda p: p["distance"] + (0 if p["md"].get("tag_kind") == "S" else config.SPECIFIC_FIRST))
     return out
 
 
@@ -232,7 +234,7 @@ def stakeholders(store, comments, cards):
     """The table under the answer, the ONLY place sources are listed (no inline citations): every member the comments, comment-card
     points and tobacco evidence come from, with the platforms and the evidence (linked to the original document); most-used member
     first; no counts, no stance. Built from the data, so it is complete and can't be misattributed."""
-    com, card, weight = collections.defaultdict(set), collections.defaultdict(set), collections.Counter()
+    com, card, own, weight = collections.defaultdict(set), collections.defaultdict(set), collections.defaultdict(set), collections.Counter()
     ev = collections.defaultdict(dict)   # member -> {label: url}
     for p in comments:
         mid = p["md"].get("member_id")
@@ -240,6 +242,10 @@ def stakeholders(store, comments, cards):
         weight[mid] += 1
     for p in cards:
         mid = p["md"].get("member_id")
+        if p["md"].get("source") == "own_posts":   # the MEP's own posts: a column of their own, never "comment card"
+            own[mid].add(p["md"].get("platform") or "")
+            weight[mid] += 1
+            continue
         if p["md"].get("source") == "public_record":   # tobacco evidence and plenary speeches: label + link to the document
             ev[mid].setdefault(_evidence_label(p["md"]), p["md"].get("source_url") or "")
             weight[mid] += 1
@@ -254,7 +260,7 @@ def stakeholders(store, comments, cards):
         m = store.by_id.get(mid)
         if m:
             rows.append({"member_id": mid, "member": m["name_en"], "member_ja": m.get("member_state_name") or "", "people_index": m.get("people_index"),
-                         "comments": order(com.get(mid, set())), "card": order(card.get(mid, set())),
+                         "comments": order(com.get(mid, set())), "card": order(card.get(mid, set())), "posts": order(own.get(mid, set())),
                          "evidence": [{"label": k, "url": v} for k, v in sorted(ev.get(mid, {}).items(), key=lambda kv: kv[0][-4:], reverse=True)]})
     return rows
 
@@ -517,6 +523,9 @@ TARGETS = {
     "themes": {"from": "themes t JOIN members m USING(member_id)", "group": {"sentiment": "t.sentiment", "platform": "t.platform"},
                "order": {"share": "t.share", "comments": "t.comments"}, "sum": "t.comments", "sum_name": "comments",
                "list": ["m.name_en", "m.party", "t.platform", "t.label", "t.stance", "ROUND(t.share*100) AS share_pct", "t.comments"]},
+    "votes": {"from": "votes v JOIN members m USING(member_id)", "group": {"position": "v.position", "file": "v.file"},
+              "order": {}, "sum": None, "default_order": "v.date DESC, m.people_index ASC",
+              "list": ["m.name_en", "m.party", "m.ep_group", "m.member_state_name AS member_state", "v.file", "v.date", "v.position"]},
     "member_platforms": {"from": "member_platforms mp JOIN members m USING(member_id)", "group": {"platform": "mp.platform"},
                          "order": {"comments": "mp.platform_comments"}, "sum": "mp.platform_comments", "sum_name": "comments",
                          "list": ["m.name_en", "m.party", "mp.platform", "mp.platform_comments"]},
@@ -596,7 +605,7 @@ def run_table(store, spec, f):
     # every filter is applied there, and recorded. measure: what a sum or a ranking is computed from (a count ignores its order_by)
     where, params, done = table_sql(target, f, ranked_by, measure=spec.get("order_by") if metric in ("sum", "list") else None)
     period = period_of(f)
-    dated = "date" in done and target == "evidence"   # the rows themselves have dates
+    dated = "date" in done and target in ("evidence", "votes")   # the rows themselves have dates
     with_stats, stats_params = evidence_stats(f)
 
     def q(sql, values=()):   # rankings count evidence under the same filters (the WITH clause), every query the same way
@@ -611,12 +620,12 @@ def run_table(store, spec, f):
 
     undated = 0
     if dated:   # (the period is always the last condition)
-        date_col = "e.date"
+        date_col = {"evidence": "e.date", "votes": "v.date"}[target]
         no_date = where[:-1] + [f"COALESCE({date_col}, '') = ''"]
         undated = q(f"SELECT COUNT(*) AS n FROM {t['from']} WHERE {' AND '.join(no_date)}", params[:-2])[0]["n"]
     sum_name = t.get("sum_name", "total")
     # exact totals with the same filters: the headline numbers the LLM must use (it never adds up rows itself)
-    noun = {"members": "members", "evidence": "records", "themes": "themes"}.get(target, "rows")
+    noun = {"members": "members", "evidence": "records", "themes": "themes", "votes": "votes"}.get(target, "rows")
     tot_cols = [f"COUNT(*) AS {noun}"] + (["COUNT(DISTINCT m.member_id) AS members"] if target != "members" else []) + \
                ([f"SUM({t['sum']}) AS {sum_name}"] if t["sum"] else [])
     totals = q(f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", params)[0]
@@ -667,7 +676,7 @@ def run_table(store, spec, f):
             sql = f"SELECT {', '.join(t['list'])} FROM {t['from']}{wsql} ORDER BY {t.get('default_order') or 'm.people_index ASC'}"
             rows = q(sql, params)
             total_rows = len(rows)
-        elif target == "evidence" and 0 < (totals.get("members") or 0) <= COUNT_LISTS_MAX:
+        elif target in ("evidence", "votes") and 0 < (totals.get("members") or 0) <= COUNT_LISTS_MAX:
             # the same for counts over records ("how many members met the industry": the distinct members)
             sql = (f"SELECT m.name_en, m.party, m.member_state_name AS member_state FROM {t['from']}{wsql} "
                    f"GROUP BY m.name_en, m.party, m.member_state_name, m.people_index ORDER BY m.people_index ASC")
@@ -752,6 +761,12 @@ def member_context(store, mid, with_evidence=False, skip_overview=False, skip_ev
                 lines.append("  Overall mood, " + reaction_line(r))
     elif not m.get("analysis_id"):
         lines.append("Comment analysis: this member's comments were not analysed (only " + str(INST["analysed_members"]) + " members were).")
+    votes = read_votes(store, f, mid)
+    if votes:
+        lines.append(f"Votes on tobacco files ({len(votes)}): " + "; ".join(f"{v['date']} {v['file']}: {v['position']}" for v in votes[:8])
+                     + (f"; … {len(votes) - 8} more" if len(votes) > 8 else ""))
+    elif record_allows(f, "votes") and m.get("member_state_name") not in INST["searched_countries"]:
+        lines.append("Votes on tobacco files: not collected for this member's country (only MEPs from the searched countries).")
     evidence_ids = []
     if with_evidence:
         rows = [e for e in read_evidence(store, f, [mid], by="date") if e["chroma_id"] not in skip_evidence]
@@ -1288,6 +1303,80 @@ TEXT = [
 ]
 
 
+# ---------------------------------------------------------------- background: the countries in question and checked notes (24 Nov)
+COUNTRIES_MAX = 3   # more countries than this: their facts would crowd out the material
+POLITICS = ("politics", "languages")
+TOBACCO_SECTIONS = ("laws", "tobacco_bodies", "tobacco_regions", "product_words")
+EU_TOBACCO = ("primacy", "tpd", "room_to_go_further", "tpd_revision", "excise", "nicotine_pouches", "snus")
+
+
+def background(ctx):
+    """The researched facts of the member states the question is about (the named MEPs' countries, or the member-state filter):
+    their politics always, their tobacco laws, bodies and regions when the question is about tobacco, and then also how EU law and
+    national law relate (the EU row). Plus the hand-written edge cases for the MEPs in scope or the question's words. Background
+    for the answer, never an MEP's position (prompts.SYSTEM)."""
+    st, f, route = ctx.store, ctx.f, ctx.route
+    states = list(f.get("member_state") or [])
+    for mid in ctx.named[:NAMED_MAX]:
+        name = (st.by_id.get(mid) or {}).get("member_state_name")
+        if name and name not in states:
+            states.append(name)
+    facts = []
+    if 0 < len(states) <= COUNTRIES_MAX:
+        sections = POLITICS + (TOBACCO_SECTIONS if route.get("about_tobacco") else ())
+        facts = st.q(f"SELECT * FROM country_facts WHERE country IN ({','.join('?' * len(states))}) "
+                     f"AND section IN ({','.join('?' * len(sections))}) ORDER BY country, section, field", states + list(sections))
+    if route.get("about_tobacco") and (facts or not states):
+        facts += st.q(f"SELECT * FROM country_facts WHERE code = 'EU' AND field IN ({','.join('?' * len(EU_TOBACCO))}) ORDER BY field",
+                      list(EU_TOBACCO))
+    question = (route.get("standalone_question") or "").lower()
+    ids = set(ctx.named) | (set(ctx.ids) if ctx.ids is not None and len(ctx.ids) <= 40 else set())
+    notes = [n for n in st.q("SELECT * FROM edge_cases")
+             if (n["member_id"] and n["member_id"] in ids) or any(t and t.lower() in question for t in n["match_terms"] or [])]
+    return facts, notes
+
+
+# ---------------------------------------------------------------- the MEPs' own posts (source "posts"; 24 Nov)
+OWN_POSTS_EACH = 4    # a named MEP: their posts closest to the question (their platform cards come whole)
+OWN_POSTS_K = 8       # nobody named: the posts closest to the question across the MEPs in scope
+OWN_POSTS_WORDS = 20  # a topic: posts that contain its words, at most this many
+
+
+def own_posts(ctx, emb):
+    """The MEPs' own posts and platform cards, the same way for every question type: a named MEP's platform cards whole (as their
+    member card is) and their posts closest to the question; otherwise the closest posts and cards in the scope, within the relevance
+    band and EXTRA_MAX_DISTANCE (most MEPs have no posts here: nothing near is better than filler); a topic adds the posts that
+    contain its words. What stays is decided by the gate's rules (scope.RULES, kind "post"): platform, period, point type, stance."""
+    st, f, route = ctx.store, ctx.f, ctx.route
+    if "posts" not in ctx.scope.sources or ctx.scope.ids == [] or PLATFORM_POSTS not in st.cols:
+        return []
+    out = []
+    named = ctx.named if 0 < len(ctx.named) <= NAMED_MAX else []
+    if named:
+        got = st.cols[PLATFORM_CARDS].get(where=post_where(f, named))
+        out += [{"kind": "card", "id": i, "text": d, "md": m, "distance": None} for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])]
+        for mid in named:
+            out += _query(st, PLATFORM_POSTS, emb, post_where(f, [mid]), OWN_POSTS_EACH)
+    else:
+        near = _query(st, PLATFORM_POSTS, emb, post_where(f, ctx.ids), OWN_POSTS_K) + \
+            _query(st, PLATFORM_CARDS, emb, post_where(f, ctx.ids), OWN_POSTS_K // 2)
+        out += [p for p in relevant(sorted(near, key=lambda p: p["distance"])) if p["distance"] <= config.EXTRA_MAX_DISTANCE]
+    words = route.get("topic_keywords") or []
+    if words:   # every post that names the topic (whole words; the database finds candidates, the regex keeps whole words)
+        rx = _kw_regex(words)
+        got = st.cols[PLATFORM_POSTS].get(where=post_where(f, named or ctx.ids), where_document={"$contains_any": words},
+                                          limit=5 * OWN_POSTS_WORDS)
+        hits = [{"kind": "card", "id": i, "text": d, "md": m, "distance": None}
+                for i, d, m in zip(got["ids"], got["documents"], got["metadatas"]) if rx.search(d or "")]
+        out += hits[:OWN_POSTS_WORDS]
+    seen, kept = set(), []
+    for p in keep_items(f, out):
+        if p["id"] not in seen:
+            seen.add(p["id"])
+            kept.append(p)
+    return kept
+
+
 # ---------------------------------------------------------------- main entry: scope -> strategies -> gate
 async def retrieve(store, route, user_filters, requested_sources, ignore=(), member_from=None):
     qt = route["query_type"]
@@ -1391,6 +1480,9 @@ async def retrieve(store, route, user_filters, requested_sources, ignore=(), mem
     cards, comments = await strategy(ctx, emb)
     # a point type picks the kinds of card a path may bring: one place, because whole-card and per-issue paths fetch by member or by id
     cards, comments = keep_items(ctx.f, cards, ("point_type",)), keep_items(ctx.f, comments, ("point_type",))
+    if qt not in ("count_rank", "change_over_time"):   # the MEPs' own posts: one step for every question type
+        have = {p["id"] for p in cards}
+        cards += [p for p in tag(own_posts(ctx, emb), "own posts") if p["id"] not in have]
     via = strategy.__name__.lstrip("_")
     tag(cards, via)
     tag(comments, via)
@@ -1437,6 +1529,8 @@ def _finish(ctx):
     store, res, scope = ctx.store, ctx.res, ctx.scope
     add_earlier_sources(ctx)
     res["scope_drops"] = enforce(scope, res, store)
+    if res.get("query_type") != "out_of_scope" and (res["passages"] or res["comments"] or res["members"] or res.get("table")):
+        res["country_facts"], res["notes"] = background(ctx)   # every path that found something: tables and records too
     res["filters_used"] = scope.f
     res["themes"] = theme_rows(store, [p["md"].get("theme_key") for p in res["comments"] + res["passages"]])
     if "stakeholders" not in res:

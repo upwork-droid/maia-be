@@ -1,0 +1,204 @@
+"""The whole retrieval pipeline on the local 5-MEP sample, for every question type: route -> scope -> strategies -> gate ->
+the answer model's context. No paid calls: the routes are written here (the router is an AI call), the question vector is a
+stored one, and the AI relevance check is off. Checks that each type runs on Postgres, that the gate drops nothing (a drop
+means a path did not apply the scope), and that the context is EU (no Japan-only wording).
+
+  ../.venv/bin/python -m pytest tests/test_pipeline.py -q      (needs maia-db/local_db.sh start + the sample loaded)
+"""
+import asyncio
+import os
+import re
+
+import psycopg
+import pytest
+
+URL = os.environ.setdefault("MAIA_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia")
+os.environ.setdefault("OPENAI_API_KEY", "not-used")
+os.environ["TOPIC_JUDGE"] = "0"   # the relevance check is an AI call
+try:
+    psycopg.connect(URL, connect_timeout=2).close()
+except psycopg.OperationalError:
+    pytest.skip("the local maia-db isn't running (maia-db/local_db.sh start)", allow_module_level=True)
+
+from app import prompts, retriever as R, router, store as ST   # noqa: E402
+from app import config   # noqa: E402
+
+config.TOPIC_JUDGE = False   # (also when another test file loaded the settings first)
+
+JAPAN = re.compile(r"[぀-ヿ一-鿿]|\bJapan(?! Tobacco)|\bDiet\b|\bLDP\b|prefecture|Yahoo|¥|\byen\b|caucus", re.I)
+
+
+@pytest.fixture(scope="module")
+def st():
+    s = ST.Store()
+    row = s.pool.rows("SELECT embedding::text AS v FROM api.cards_search WHERE embedding IS NOT NULL LIMIT 1")[0]
+    vec = [float(x) for x in row["v"].strip("[]").split(",")]
+
+    async def stored_vector(text):   # the question's vector: a stored one, no embedding call
+        return vec
+    s.embed_query = stored_vector
+    return s
+
+
+def route(st, query_type, **fields):
+    r = {**router.empty_route("q"), "query_type": query_type, "by": "test", **fields}
+    r["suggested_sources"] = r.get("suggested_sources") or router.DEFAULT_SOURCES.get(query_type, [])
+    r["table"] = router.table_from_route(r.get("table"))
+    return r
+
+
+def run(st, r, filters=None):
+    res = asyncio.run(R.retrieve(st, r, filters or {}, "auto"))
+    context, sources = prompts.build_context(res, {m["member_id"]: m["people_index"] for m in st.members})
+    return res, context
+
+
+def big(st):
+    return max(st.members, key=lambda m: m.get("comments_total") or 0)
+
+
+CASES = {
+    "overview": lambda st: route(st, "overview", member_ids=[big(st)["member_id"]]),
+    "member_facts": lambda st: route(st, "member_facts", member_ids=[big(st)["member_id"]], sql_mode="member"),
+    "public_opinion, critical": lambda st: route(st, "public_opinion", member_ids=[big(st)["member_id"]], sentiment=["critical"]),
+    "public_opinion, LinkedIn": lambda st: route(st, "public_opinion", member_ids=[big(st)["member_id"]], platform=["LinkedIn"]),
+    "comment_examples": lambda st: route(st, "comment_examples", member_ids=[big(st)["member_id"]]),
+    "tobacco_position": lambda st: route(st, "tobacco_position", member_ids=[m["member_id"] for m in st.members], about_tobacco=True),
+    "count by member state": lambda st: route(st, "count_rank", sql_mode="table",
+                                              table={"target": "members", "metric": "count", "group_by": "member_state"}),
+    "ranking by tobacco ties + evidence": lambda st: route(st, "count_rank", sql_mode="table", about_tobacco=True, explain_listed_members=True,
+                                                           table={"target": "members", "metric": "list", "rank_by": "tie_score",
+                                                                  "direction": "highest_first", "limit": 5}),
+    "most Instagram posts": lambda st: route(st, "count_rank", sql_mode="table", platform=["Instagram"],
+                                             table={"target": "members", "metric": "list", "rank_by": "posts", "direction": "highest_first"}),
+    "topic search": lambda st: route(st, "topic_search", topic_keywords=["defence", "Ukraine", "war"]),
+    "compare": lambda st: route(st, "compare", member_ids=[m["member_id"] for m in st.members[:2]]),
+    "change over time": lambda st: route(st, "change_over_time", change={"measures": ["sentiment", "activity"], "a_from": None,
+                                                                         "a_to": None, "b_from": None, "b_to": None, "direction": None}),
+    "member state filter, opinion": lambda st: route(st, "public_opinion", member_state=[big(st)["member_state_name"]]),
+}
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_question_types(st, name):
+    res, context = run(st, CASES[name](st))
+    assert not res.get("scope_drops"), res.get("scope_drops")   # the gate dropped nothing: every path applied the scope
+    assert res.get("table") or res["passages"] or res["comments"] or res["members"], "nothing retrieved"
+    assert context.strip()
+    hit = JAPAN.search(context)
+    assert not hit, f"Japan-only wording in the context: {context[max(0, hit.start() - 80): hit.end() + 80]!r}"
+
+
+def test_platform_filter_holds(st):
+    res, _ = run(st, CASES["public_opinion, LinkedIn"](st))
+    plats = {p["md"].get("platform") for p in res["passages"] + res["comments"]} - {None}
+    assert plats <= {"LinkedIn"}, plats
+
+
+def test_stance_filter_holds(st):
+    res, _ = run(st, CASES["public_opinion, critical"](st))
+    assert {p["md"].get("sentiment") for p in res["comments"]} <= {"criticised", "mixed"}
+
+
+# ---------------------------------------------------------------- the MEPs' own posts (source "posts")
+def linkedin_mep(st):
+    mid = st.q("SELECT member_id FROM platform_posts_search GROUP BY member_id ORDER BY count(*) DESC LIMIT 1")[0]["member_id"]
+    return str(mid)
+
+
+def own(items):
+    return [p for p in items if p["md"].get("source") == "own_posts"]
+
+
+def test_every_item_is_named(st):
+    for name in ("overview", "public_opinion, critical", "topic search"):
+        res, _ = run(st, CASES[name](st))
+        for p in res["passages"] + res["comments"]:
+            assert p["md"].get("name_en"), (name, p["id"])
+
+
+def test_named_mep_gets_their_posts(st):
+    mid = linkedin_mep(st)
+    res, context = run(st, route(st, "overview", member_ids=[mid]))
+    posts = own(res["passages"])
+    assert {p["md"]["category"] for p in posts} >= {"post", "posts_about", "who_engages"}
+    assert all(p["md"]["member_id"] == mid for p in posts) and "own_posts" in context
+    assert not res.get("scope_drops")
+    rows = {r["member_id"]: r for r in res["stakeholders"]}
+    assert rows[mid]["posts"] == "LinkedIn"   # their own column in the sources table
+
+
+def test_own_posts_rules(st):
+    mid = linkedin_mep(st)
+    assert not own(run(st, route(st, "overview", member_ids=[mid], sentiment=["critical"]))[0]["passages"])   # a stance is the commenters'
+    assert not own(run(st, route(st, "overview", member_ids=[mid], platform=["X"]))[0]["passages"])           # another platform
+    res, _ = run(st, route(st, "overview", member_ids=[mid], date_from="2026-03-01", date_to="2026-06-30"))
+    posts = own(res["passages"])
+    assert posts and all(p["md"]["category"] == "post" and "2026-03-01" <= p["md"]["date"] <= "2026-06-30" for p in posts)
+    only, _ = run(st, route(st, "overview", member_ids=[mid], point_type=["own_posts"]))
+    assert only["passages"] and all(p["md"].get("source") == "own_posts" for p in only["passages"]) and not only["comments"]
+
+
+def test_topic_words_find_posts(st):
+    mid = linkedin_mep(st)
+    word = st.q("SELECT document FROM platform_posts_search WHERE member_id = ? AND document ILIKE '%defen%' LIMIT 1", [int(mid)])
+    if not word:
+        pytest.skip("no post on defence in the sample")
+    res, _ = run(st, route(st, "topic_search", topic_keywords=["defence", "defense"]))
+    hits = [p for p in own(res["passages"]) if p["md"]["category"] == "post"]
+    assert hits and all(re.search(r"defen[cs]e", p["text"], re.I) for p in hits if p.get("via") == "own posts" and p["distance"] is None)
+
+
+# ---------------------------------------------------------------- votes, country background, checked notes (step 4)
+ADMIN = os.environ.get("MAIA_ADMIN_URL", "postgresql://postgres:maia-local@localhost:5433/maia")   # local only: a test note
+
+
+def test_votes_table(st):
+    f = R.build_scope(st, route(st, "count_rank"), {}, ["facts"]).f
+    t = R.run_table(st, {"target": "votes", "metric": "count", "group_by": "position"}, f)
+    assert {r["position"]: r["n"] for r in t["rows"]} == {r["position"]: r["n"] for r in st.q("SELECT position, count(*) AS n FROM votes GROUP BY 1")}
+    refused = R.run_table(st, {"target": "votes", "metric": "count"}, R.build_scope(st, route(st, "count_rank", platform=["X"]), {}, ["facts"]).f)
+    assert "platform" in refused["not_applied"]   # a vote has no platform: the table is refused, never shown unfiltered
+
+
+def test_votes_in_the_record(st):
+    voter = st.q("SELECT member_id FROM votes GROUP BY member_id ORDER BY count(*) DESC LIMIT 1")[0]["member_id"]
+    assert "Votes on tobacco files (" in R.member_context(st, voter, f={})["text"]
+    other = next(m for m in st.members if m["member_state_name"] not in R.INST["searched_countries"])
+    assert "not collected for this member's country" in R.member_context(st, other["member_id"], f={})["text"]
+
+
+def test_country_background(st):
+    m = big(st)
+    res, context = run(st, route(st, "overview", member_ids=[m["member_id"]]))
+    assert res["country_facts"] and {f["section"] for f in res["country_facts"]} <= {"politics", "languages"}   # not about tobacco
+    assert "[C] Country background" in context and m["member_state_name"] in context
+    res, context = run(st, route(st, "tobacco_position", member_ids=[m["member_id"]], about_tobacco=True))
+    sections = {f["section"] for f in res["country_facts"]}
+    assert "laws" in sections and any(f["code"] == "EU" for f in res["country_facts"])   # tobacco: the laws and EU vs national law
+    _, sources = prompts.build_context(res, {})
+    assert any(s["kind"] == "country" and s["source_url"] for s in sources)
+
+
+def test_checked_notes(st):
+    m = big(st)
+    with psycopg.connect(ADMIN, autocommit=True) as conn:
+        conn.execute("INSERT INTO edge_cases (case_id, mep_id, applies_to, match_terms, note) VALUES "
+                     "('test-note', NULL, 'topic', ARRAY['snus'], 'TEST NOTE: snus is legal only in Sweden.')")
+    try:
+        res, context = run(st, route(st, "topic_search", standalone_question="What do MEPs say about snus?", topic_keywords=["snus"]))
+        assert "TEST NOTE" in context
+        res, context = run(st, route(st, "overview", member_ids=[m["member_id"]]))
+        assert "TEST NOTE" not in context   # not its words, not its MEP
+    finally:
+        with psycopg.connect(ADMIN, autocommit=True) as conn:
+            conn.execute("DELETE FROM edge_cases WHERE case_id = 'test-note'")
+
+
+def test_specific_comments_first(st):
+    _, vec = None, None
+    row = st.pool.rows("SELECT embedding::text AS v FROM api.comments_search WHERE tag_kind = 'P' LIMIT 1")[0]
+    vec = [float(x) for x in row["v"].strip("[]").split(",")]
+    got = R._query(st, R.COMMENTS, vec, {"member_id": {"$in": [m["member_id"] for m in st.members]}}, 30)
+    keys = [p["distance"] + (0 if p["md"].get("tag_kind") == "S" else R.config.SPECIFIC_FIRST) for p in got]
+    assert keys == sorted(keys) and {p["md"].get("tag_kind") for p in got} & {"S"}

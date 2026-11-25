@@ -31,6 +31,9 @@ EXTRA_MAX_DISTANCE = float(os.environ.get("EXTRA_MAX_DISTANCE", "0.55"))
 # few false hits; 0.55 adds more noise than topic. The answer model gets up to TOPIC_MAX_COMMENTS of them (exact counts for all).
 TOPIC_MAX_DISTANCE = float(os.environ.get("TOPIC_MAX_DISTANCE", "0.45"))
 TOPIC_SIM_N = int(os.environ.get("TOPIC_SIM_N", "400"))
+# comment tags (S specific, P short support, C short criticism, O other): ORDERING only, never counted. A specific comment goes
+# ahead of a short generic one ("Bravo!", "Resign!") unless the generic one is at least this much closer to the question
+SPECIFIC_FIRST = float(os.environ.get("SPECIFIC_FIRST", "0.03"))
 TOPIC_MAX_COMMENTS = int(os.environ.get("TOPIC_MAX_COMMENTS", "300"))
 TOPIC_COMMENT_CHARS = 700
 # relevance check: the router model reads every topic candidate and keeps only those really about the topic (drops cheers / emoji,

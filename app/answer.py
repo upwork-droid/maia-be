@@ -60,7 +60,7 @@ def fixed_reply(route, res):
                 return (f"This covers {names}. Their social-media comments were not analysed (the comment analysis covers {INST['analysed_members']} of "
                         f"the {INST['members']} members), so there is nothing on what commenters say about this. "
                         + (f"Choose \"Member cards\" or \"All\" under \"Search in\" for what the data does hold "
-                           f"on them." if other else "You can still ask about their tobacco evidence, Diet speeches or profile."))
+                           f"on them." if other else "You can still ask about their tobacco evidence, plenary speeches or profile."))
             if res.get("overview"):
                 return f"Nothing in the comments or comment cards on the posts of {names} is about this topic."
             return f"This is about {names}, but nothing in the selected sources matches the question. Try more sources or fewer filters."

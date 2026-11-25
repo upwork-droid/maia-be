@@ -41,7 +41,7 @@ PLATFORM_CARDS = "platform_cards"   # MAIA: per-platform cards (LinkedIn first)
 PLATFORM_POSTS = "platform_posts"   # MAIA: single posts (LinkedIn first)
 
 # the four "Search in" sources of the chat panel
-SOURCES = ("tobacco", "comment_cards", "comments", "facts")
+SOURCES = ("tobacco", "comment_cards", "comments", "facts", "posts")   # posts: the MEPs' own posts (LinkedIn now)
 
 # card category -> the two branches of the cards collection (plan 1.2.1)
 POINT_TYPE = {

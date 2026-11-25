@@ -265,9 +265,22 @@ class Collection:
         return {"ids": [[self._id(r) for r in rows]], "documents": [[r["document"] for r in rows]],
                 "metadatas": [[self._md(r) for r in rows]], "distances": [[float(r["distance"]) for r in rows]]}
 
-    def get(self, ids=None, where=None, include=None, limit=None, offset=None, **_):
+    @staticmethod
+    def document_sql(where_document):
+        """Chroma's where_document: {"$contains": "x"}, or {"$contains_any": [...]} (any of the phrases, case ignored)."""
+        if not where_document:
+            return "TRUE", []
+        if "$contains" in where_document:
+            return "document ILIKE %s", [f"%{where_document['$contains']}%"]
+        if "$contains_any" in where_document:
+            return "document ILIKE ANY(%s)", [[f"%{x}%" for x in where_document["$contains_any"]]]
+        raise ValueError(f"where_document {list(where_document)} is not supported")
+
+    def get(self, ids=None, where=None, include=None, limit=None, offset=None, where_document=None, **_):
         """Items by id and / or filter (in the order of `ids` when given)."""
         w, params = self.where_sql(where)
+        d, dp = self.document_sql(where_document)
+        w, params = f"({w}) AND {d}", params + dp
         if ids is not None:
             if not ids:
                 return {"ids": [], "documents": [], "metadatas": []}

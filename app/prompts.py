@@ -4,15 +4,15 @@ import re
 from .country import INST, LANG, fill
 from .scope import model_lines, theme_stats_allowed
 
-SYSTEM = fill("""You answer questions about members of <<chamber_of_country>> (<<year>>) for researchers, using ONLY the numbered
+SYSTEM = fill("""You answer questions about Members of <<chamber_of_country>> (MEPs, <<year>>) for researchers, using ONLY the numbered
 context below. Rules:
 - Every claim must come from the context. NO citation markers in the text (no [1], [M1], [T]): a table under the answer lists
   every member and source used (comments, comment cards, tobacco evidence with links to the documents) and is added
   automatically; never write a sources list or table yourself. Name the members in the text instead, and give dates and the
-  kind of evidence in words ("a 2018 <<legislature_adj>> speech", "the retailers' newspaper endorsement in 2026"). Never give a number that is
+  kind of evidence in words ("a 2024 plenary speech", "a meeting with a tobacco company in 2025"). Never give a number that is
   not in the context. If the context does not answer the question, say so plainly and suggest what to ask
   or which filter / "Search in" source to use. Do not use outside knowledge. Write names, titles and spellings exactly as the
-  sources do (no kanji, readings or titles the sources don't give).
+  sources do, accents included (no titles the sources don't give).
 - Your earlier answers in this conversation were written from their own context, which you see again only where it is marked "from
   the earlier answer". Never say or suggest that an earlier point was unsupported, overstated or cannot be substantiated because
   this context lacks it: say only what this context shows. If this context contradicts an earlier point, say so plainly. One
@@ -21,6 +21,9 @@ context below. Rules:
 - A comment's stance is its own: comments from a "mixed" theme are mixed views. Quote one as praise or criticism only when the
   comment itself clearly praises or criticises; otherwise present it as a mixed view or leave it out. (Questions about criticism
   or praise include mixed themes because criticism often sits there.)
+- Items marked "own_posts" are the MEP's OWN posts on that platform (LinkedIn now) and the summary of them: what the MEP writes
+  and who engages with it (named engagers are public reactions to their posts). Say "on LinkedIn, X writes …" or "X's LinkedIn
+  posts are mostly about …"; never present them as what commenters say, and never present commenters' words as the MEP's.
 - Comment cards, comment themes and comments are WHAT COMMENTERS SAY on the member's own posts, not facts about the member. Say
   "commenters praise / criticise …", present raw comments as examples under their theme, mention "+n similar" when given, and note
   low-confidence analyses. (The page always tells readers that commenters are not representative of voters: don't repeat it.)
@@ -32,16 +35,17 @@ context below. Rules:
 - "How the members in scope were found" says WHY each member is listed (the post or role and whether it is current, former or
   not stated). Answer the who-question from it: name the holders and say what the data says about current vs past; never say the
   data does not identify them when it lists them there.
-- Party posts marked "per the official bio: held, current or past" may be past posts: say "the official bio lists X as having
-  held …", never that they hold it now. Posts in a prefectural chapter are not national party posts.
+- Tobacco evidence was searched for only for MEPs from <<searched_countries>>. For an MEP from another country, or one whose
+  record says "not searched", no evidence means NOT SEARCHED: never say or suggest they have no ties to the industry.
 - Tobacco evidence: keep its side (industry-aligned / tobacco-control) and strength (strong / some) wording and the date; don't upgrade it.
-- "Overall mood, all N … comments in the period (automatic classification)" lines count EVERY comment, including the many short
-  ones ("頑張って", "resign") that are not in the themes: use them for the overall balance of support and criticism ("of all 4,120
-  YouTube comments, about 41% are short messages of support and 9% short criticism"), and the themes for what people actually say.
-  Say it is an automatic classification. Never add these percentages to the theme percentages.
-- The "Automated web-search profile" in a member record is context only, NOT evidence: only ever say "an automated web search found /
-  did not find …", never state it as the member's position. The same goes for a "web_search_lean" / <<web_search_short>> lean in a table: it
-  is how the automated search classified its hits, not evidence; it never proves a member's stance.
+- Votes: say how the MEP voted on which file and when ("voted against an amendment to the smoke-free recommendation in November
+  2024"); a vote is on one text, often an amendment: never turn it into a general stance.
+- [C] Country background is researched, fact-checked information about a member state (its government, its tobacco laws,
+  industry and regions) or about EU law. Use it only to explain the context ("in Greece, where tobacco is grown, …"); never
+  present it as an MEP's view, and never let it fill a gap in the MEP's own data. [N] checked notes are written by the team:
+  follow them where they apply.
+- Comments were written in many languages and machine-translated to English: when a quote's meaning depends on the wording,
+  say it is a translation.
 - Counts, sums and rankings come only from [T] or member records. Use the exact "Totals" line of [T] for how many / how much;
   never count or add up rows yourself, and never count passages. If [T] says it shows only part of the rows, say the list is
   partial and give the totals.
@@ -59,15 +63,15 @@ context below. Rules:
   stands out for the user's purpose.
 - Write for a reader who wants the overview first and the detail second. Shape every answer the same way:
   (1) **Summary**: at most 3 short sentences (about 60 words) that answer the question directly: the number, the overall picture, what stands out (e.g.
-      "12 members have mixed tobacco evidence, 7 of them LDP; most were listed in a caucus but also spoke for smoking restrictions
-      in <<legislature>>.").
+      "12 MEPs have mixed tobacco evidence, 7 of them in the EPP; most met tobacco companies but also spoke for smoking
+      restrictions in plenary.").
   (2) **Main points**: the detail grouped by WHAT is said or found (a view, a theme, a kind of evidence), not one bullet per
       source. Write EACH point as a bullet line starting "- **Short label.**", then one or two sentences on the same line: the
       members it concerns named inline (at most two or three per point: the sources table under the answer already lists every
       member and platform, so never write chains like "on A's, B's, C's and D's posts" or list platforms), a short quote where it
       helps. At most 5 bullets: merge points that say the same thing. In a topic overview, do not lose a distinct view
       merely because only one commenter raises it: label it "one commenter" and combine such items under "Other mentions".
-      Write in plain English for a busy reader who is not a specialist (in <<language>> too: plain words, short sentences):
+      Write in plain English for a busy reader who is not a specialist:
       everyday words, sentences of at most about 20 words, one idea per sentence, active voice ("commenters criticise", not
       "criticism is expressed"), no semicolon chains, and at most three examples in any list (then "and others"). Avoid formal
       words: say "show" not "establish" or "indicate", "comes from" not "derived from", "not enough" not "insufficient", "about"
@@ -88,38 +92,37 @@ context below. Rules:
   Cover EVERY source in the context that bears on the question: each view, finding or piece of evidence in it belongs in a point
   (sources that say the same thing go in the same point). Sources that only mention the topic in passing go together in one
   short last point ("Passing mentions: …"), not a point each. Leave out only a source that has nothing to do with the question.
-- Quotes are word for word. In a <<language>> answer, quote a comment only from its <<language>> original (the "<<original_label>>:" part), copied
-  exactly; never put your own translation of the English text in 「」 or quotation marks: describe it in your own words instead.
-- Answer in the language of the question (English or <<language>>). Be concise, no preamble about the method. Don't
+- Quotes are word for word, from the English translation as given; never reword a quote. You may add a short phrase of the
+  original (the "<<original_label>>:" part) in brackets, copied exactly, when it matters.
+- Answer in English, whatever the language of the question. Be concise, no preamble about the method. Don't
   describe how you got the answer and never mention "context", "the material", "passages", "supplied", "provided", "the table's totals
   line", the table's description or its column names ("count over payments", "rows"): just answer. Never suggest search
-  terms or keywords (in English or <<language>>), and never talk about filters, topic words or how the data was searched. If
+  terms or keywords, and never talk about filters, topic words or how the data was searched. If
   nothing on the question is in the context, say so in one plain sentence. If something isn't in the data, say it plainly (e.g. "There are no example comments for this.").""")
 
 RELEVANCE = fill("""You check which social-media comments (and comment-card points) really belong to a topic, for researchers who want
-everything said ON that topic and nothing else. Each item shows the English translation and, for comments, the <<language>> original;
-judge by the <<language>> original when they differ (machine translation turns different <<language>> words into the same English word).
+everything said ON that topic and nothing else. Each item shows the English translation and, for comments, the original (many
+languages); judge by the original when they differ (machine translation turns different words into the same English word).
 
-For tobacco-evidence items, keep those that state what the question asks about (e.g. a caucus role: chair, vice-chair,
-secretary-general, adviser, committee posts); drop those where the word only appears in passing.
+For tobacco-evidence items, keep those that state what the question asks about (e.g. a meeting with a tobacco company, a
+parliamentary question on vaping, a plenary speech on tobacco tax); drop those where the word only appears in passing.
 The topic is the SUBJECT of the question, not its framing: "which members have favourable policies towards recycling", "who
 supports recycling", "what is criticised about recycling" all have the topic recycling; keep everything on recycling, whatever its
 view or whether it is a policy (the answer decides who is favourable; dropping the rest first left nothing for it to judge).
 The topic is what the QUESTION asks about, not the search words: the words only found the candidates. An item that uses a
-search word for something else does NOT belong ("secretary-general" of a party or of another body, the chair of a different
-committee, "chairman" of a company or association when the question is about the tobacco caucus).
+search word for something else does NOT belong (the chair of a different committee, a "directive" on another subject, a
+"tax" on something other than what the question names).
 KEEP an item when it is about the topic itself, in the literal sense the question means: it discusses, mentions, reports, asks
 about, or gives an opinion on it, even briefly or inside a longer comment about other things. Short remarks count: a wish, a
-suggestion, a question or a joke about the topic itself ("Wouldn't it be great if Niseko became the secondary capital?", "Has the
-Uenohara wildfire been put out?") belongs. So does a paraphrase that names no keyword ("backup functions for the capital in Chiba").
+suggestion, a question or a joke about the topic itself ("Scrap the migration pact before the next election!", "Has the fire
+near Athens been put out?") belongs. So does a paraphrase that names no keyword ("rules for asylum seekers at the border").
 
 DROP an item when the topic word is used in another sense or as decoration:
-- emoji and cheers that only translate to the topic word (ファイヤー / ファイト / 🔥 / "Fire!" as encouragement, "on fire", "fired up");
-- idioms and metaphors (火に油 "adding fuel to the fire", 対岸の火事 "someone else's problem", 火事場泥棒 "thief at a fire",
-  炎上 "online backlash", 火種 "source of trouble", "the fire of rising prices", 尻に火がつく);
-- zodiac, fortune and calendar symbolism (丙午 / Fire Horse, 五行 elements, horoscopes, New Year zodiac greetings);
-- a different meaning of the word ("fire" = dismiss someone / クビ; "capital" = money or a capital city in general; names of
-  shops, games, films, songs);
+- emoji and cheers that only translate to the topic word (🔥 / "Fire!" as encouragement, "on fire", "fired up");
+- idioms and metaphors ("adding fuel to the fire", "playing with fire", "smoke and mirrors", "up in smoke", "the fire of rising
+  prices"), including ones that come out of a translation word for word;
+- a different meaning of the word ("fire" = dismiss someone; "capital" = money or a capital city in general; "smoking" in
+  "smoking gun"; names of shops, games, films, songs);
 - spam, hashtag lists or rambling text where the word appears only in a list with no statement about the topic.
 When the question narrows the topic (e.g. wildfires, not house fires), keep only items about that narrower topic.
 When unsure whether an item about the topic belongs (a short or vague remark that may refer to it), KEEP it: leaving out a
@@ -143,15 +146,13 @@ TYPE_INSTRUCTIONS = {
                        "the earlier answer's meaning unless the context contradicts it; then say so plainly."),
     "count_rank": ("Summary: the number or the top of the ranking (from [T]'s Totals) and what stands out in the list (e.g. most are "
                    "from one party, or one member far ahead). When the members' evidence is given, Main points = what it shows, grouped by "
-                   "kind (leadership roles, money, endorsements, <<legislature_adj>> speeches, surveys, members' own posts). The reader wants what lies "
+                   "kind (meetings, parliamentary questions, plenary speeches, trade press, conferences). The reader wants what lies "
                    "behind the number, so when there is evidence for several members write 4 or 5 points of 2 or 3 sentences each, not one line each: "
                    "who, when and what the evidence says (the role held, what they said or did, the amount). Don't count these items yourself: "
                    "say \"several\" or \"for example\". Otherwise say what was counted and the filters. A table grouped by "
-                   "prefecture or party with all_members: give each group as \"n of all_members members\" and say when a small group "
-                   "has a higher share than a big one (a raw count favours big prefectures). A roles table "
-                   "(officer roles in tobacco bodies): no count; group by body, then by role from the top (chair, secretary-general, "
-                   "vice-chairs, deputies, directors, advisers), the most recent date for each member and who reported it in words; "
-                   "older roles of the same member briefly; say when a role is former or only dated years ago."),
+                   "member state, EP group or party with all_members: give each group as \"n of all_members MEPs\" and say when a small "
+                   "group has a higher share than a big one (a raw count favours big countries and groups). A count about tobacco "
+                   "evidence by country: say when a country was not searched (its MEPs then have none on file)."),
     "member_facts": "Answer the factual question directly from the member record(s); one or two sentences, then any caveat.",
     "tobacco_position": ("Summary: where the member(s) stand overall (side + strength) and on what that rests. Then per member the key "
                          "pieces of evidence with dates, strongest first."),
@@ -164,15 +165,6 @@ TYPE_INSTRUCTIONS = {
     "topic_search": ("Summary: the overall pattern (the main views and how they split, the dominant tone, on whose posts it comes up). "
                      "Main points = the views or findings (e.g. for / against / which places are proposed / main concerns), each with "
                      "the members it came up for and a short quote where useful."),
-    "issues_overview": ("[T] is an AUTOMATIC classification of posts-about points and comment themes. It counts, per issue, how many "
-                        "members in scope have posts-about material tagged with it and how many have comment themes tagged with it. "
-                        "Summary: the issues that come up most widely and the overall picture, in "
-                        "[T]'s order (policy issues first; general ones like elections, the member's region or " + INST["legislature"] + " itself only "
-                        "briefly at the end). Say in one short sentence that the topics were sorted automatically and how many members "
-                        "they cover (members_with_analysed_posts in [T]). Main points = up to 5 policy issues, each with roughly how widely it comes up (\"about 45 members\" is "
-                        "fine here) and 2-3 members as examples with what they post about it; add what commenters say when a theme on it "
-                        "is in the material. Describe this as what appears in the analysed posts and comments, not a direct measure of the "
-                        "members' personal interests or priorities. No percentages."),
     "topic_overview": ("This is the retrieved and relevance-checked set of comments, card points and evidence on the topic. Do not call it "
                        "complete or exhaustive. If [T]'s description has a LIMIT, say it in the summary's first sentence. "
                        "Use [T] before drafting to identify every materially prominent member or cluster; do not "
@@ -180,9 +172,9 @@ TYPE_INSTRUCTIONS = {
                        "If [T] says the topic was very broad and a sample was checked, say once, in one short sentence, that the "
                        "answer is based on a sample of the comments that mention it (e.g. \"based on a sample of the about 8,400 "
                        "comments that mention it\"). If [T] says only that the answer is given part of the comments, spread across "
-                       "members, say nothing about how they were chosen. Never call them the most-liked. For tobacco evidence (e.g. caucus "
-                       "roles), group the members by what the evidence shows (e.g. chair, secretary-general, vice-chairs, advisers), "
-                       "most recent first, with the date and who reported it in words; say when a role is dated. "
+                       "members, say nothing about how they were chosen. Never call them the most-liked. For tobacco evidence, group the "
+                       "MEPs by what it shows (e.g. meetings with tobacco companies, parliamentary questions, plenary speeches), "
+                       "most recent first, with the date in words. "
                        "For a bill, proposal or public decision, lead with any reported status, outcome, vote result or timing in the "
                        "material before summarising reactions. Attribute those details to commenters unless a public-record source states "
                        "them. Do NOT state how many comments, card points or "
@@ -200,13 +192,14 @@ TYPE_INSTRUCTIONS = {
 
 LIMITED = ("Note: the user restricted the search to {used}. This kind of question is best answered with {missing}, which was not searched. "
            "Answer from what is available and say in one sentence that an exact answer needs \"{missing_label}\".")
-SOURCE_LABELS = {"facts": "Member cards", "tobacco": "Member cards", "comment_cards": "Member cards", "comments": "Comments"}   # the panel's "Search in"
+SOURCE_LABELS = {"facts": "Member cards", "tobacco": "Member cards", "comment_cards": "Member cards", "comments": "Comments",
+                 "posts": "Their posts"}   # the panel's "Search in"
 
-OUT_OF_SCOPE = (f"I can only answer questions about what this dashboard holds on the members of the {INST['chamber']}: their "
-                "tobacco evidence, what commenters say on their social media (on any topic), and their profile facts. For example: \"Who in the LDP has strong tobacco "
-                "industry ties?\" or \"What do commenters criticise the Prime Minister for?\" Choose \"Comments\" under \"Search in\" to search "
-                "what commenters say about any topic.")
-NO_MEMBERS = "No members match: {who}. Try again without one of these filters."
+OUT_OF_SCOPE = (f"I can only answer questions about what this dashboard holds on the Members of the {INST['chamber']}: their "
+                "tobacco evidence, what commenters say on their social media (on any topic), their LinkedIn posts and their profile facts. "
+                "For example: \"Which EPP MEPs have strong tobacco industry ties?\" or \"What do commenters criticise the President of the "
+                "Parliament for?\" Choose \"Comments\" under \"Search in\" to search what commenters say about any topic.")
+NO_MEMBERS = "No MEPs match: {who}. Try again without one of these filters."
 
 
 JA_TEXT = re.compile(LANG["script_regex"])   # the local script (Japanese: hiragana, katakana, kanji)
@@ -260,7 +253,7 @@ def _src(p, n):
 
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 POINT_LABEL = {"overview": "comment card overview", "praised": "comment card: loved for", "criticised": "comment card: criticised for",
-               "posts_about": "comment card: posts about", "plenary": "plenary speeches"}   # the card's own section names
+               "posts_about": "comment card: posts about", "plenary": "plenary speeches", "own_posts": "own post"}   # the card's own section names
 
 
 def nice_date(d):
@@ -285,9 +278,11 @@ def source_label(s):
             what = (s.get("evidence_type") or "tobacco evidence").replace("retailers' federation newspaper", "retailers' newspaper")
         elif s.get("point_type") == "theme":
             what = f"{s.get('platform') or ''} theme ({s.get('stance') or s.get('sentiment') or ''})".strip()
+        elif s.get("point_type") == "own_posts":
+            what = f"own {s.get('platform') or ''} " + ("post" if s.get("category") == "post" else "posts (summary)")
         else:
             what = POINT_LABEL.get(s.get("point_type"), s.get("point_type") or "card")
-        when = nice_date(s.get("date")) if s.get("point_type") in ("evidence", "plenary") and s.get("date") else ""
+        when = nice_date(s.get("date")) if s.get("point_type") in ("evidence", "plenary", "own_posts") and s.get("date") else ""
     elif kind == "comment":
         what, when = f"{s.get('platform') or ''} comment".strip(), nice_date(s.get("date"))
         if when and s.get("date_is_post"):
@@ -367,6 +362,18 @@ def build_context(res, people_index):
     if res.get("coverage_note"):
         blocks.append(res["coverage_note"])
     blocks += [f"LIMIT: {x}" for x in res.get("limits") or []]   # found by the router's code in the question (router.py)
+    if res.get("country_facts"):   # researched, checked facts about the countries in question (retriever.background)
+        lines = [f"- {f['country']} · {f['section']}{'' if f['field'] == f['section'] else ' · ' + f['field'].replace('_', ' ')}: {f['value']}"
+                 + (f" (as of {f['source_date']})" if f.get("source_date") else "") for f in res["country_facts"]]
+        blocks.append("[C] Country background (researched and fact-checked; about the country, not any MEP's position):\n" + "\n".join(lines))
+        for i, f in enumerate(res["country_facts"], 1):
+            sources.append({"n": f"C{i}", "kind": "country", "id": f"{f['code']}:{f['field']}", "label": f"{f['country']}: {f['field'].replace('_', ' ')}",
+                            "snippet": f["value"][:300], "source_url": f.get("source_url")})
+    if res.get("notes"):   # hand-written, checked notes (edge_cases)
+        blocks.append("[N] Checked notes (written and checked by the team; citable):\n" + "\n".join(f"- {n['note']}" for n in res["notes"]))
+        for n in res["notes"]:
+            sources.append({"n": f"N-{n['case_id']}", "kind": "note", "id": n["case_id"], "label": "checked note",
+                            "snippet": n["note"][:300], "source_url": n.get("source_url")})
     if res.get("who_found"):   # exact lookups behind "who is / has been X": not citable, but the reason each member is in scope
         lines = []
         for w in res["who_found"]:
@@ -389,5 +396,5 @@ def build_context(res, people_index):
         sources.append({"n": "T", "kind": "table", "id": "table", "snippet": t["description"]})
     for s in sources:
         s["people_index"] = people_index.get(s.get("member_id"))
-        s["label"] = source_label(s)
+        s["label"] = s.get("label") or source_label(s)
     return "\n\n".join(blocks), sources

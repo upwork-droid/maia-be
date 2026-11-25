@@ -1,0 +1,87 @@
+{
+  "about": "Everything about the European Parliament MAIA needs that is not data: the institution's names, its vocabulary and its language rules (app/country.py reads it; MAIA_COUNTRY=eu, the default). Written 24 Nov 2026 from KAI's jp.json, with the EU's values. The questions and answers are in English; the comments were written in many languages and machine-translated to English, so topic words list English variants first and the main original-language terms after.",
+  "code": "eu",
+  "institution": {
+    "country": "the EU",
+    "country_adj": "European",
+    "chamber": "European Parliament",
+    "chamber_of_country": "the European Parliament",
+    "legislature": "the European Parliament",
+    "legislature_adj": "plenary",
+    "members": 719,
+    "year": 2026,
+    "last_election": "2024-06-09",
+    "analysed_members": 684,
+    "searched_members": 373,
+    "searched_countries": ["Germany", "Italy", "France", "Spain", "Poland", "Romania", "Czechia", "Greece", "Portugal", "Sweden", "Hungary", "Lithuania"]
+  },
+  "language": {
+    "name": "the original languages (German, French, Italian, Spanish, Polish, Romanian and others)",
+    "original_label": "Original",
+    "script_regex": "(?!)",
+    "name_honorifics": ["(?!)"],
+    "honorific_suffix_regex": "^(?:mr|ms|mrs|dr|prof|mep)\\.?\\s+",
+    "role_prefix_regex": "(?!)",
+    "point_back_words": [],
+    "list_words": [],
+    "position_words": [],
+    "except_words": [],
+    "own_group_words": ["MEPs", "MEP"],
+    "own_words_words": ["MEPs said", "MEPs say", "MEPs stated", "the MEPs themselves"],
+    "speech_words": ["in plenary", "plenary debate", "plenary speech", "plenary speeches", "Strasbourg debate"],
+    "commenter_words": ["commenters", "comments"],
+    "since_election_words": ["since the 2024 election", "since the European election", "this term", "the current term"],
+    "before_words": [],
+    "up_words": [],
+    "down_words": [],
+    "support_words": [],
+    "criticism_words": [],
+    "own_posts_words": [],
+    "advice_words": [],
+    "task_words": [],
+    "superlative_words": [],
+    "favourable_words": ["pro-industry", "industry-friendly", "harm-reduction friendly"],
+    "against_words": ["pro-health", "tobacco control", "anti-smoking"]
+  },
+  "parties": {
+    "aliases": {
+      "European People's Party (EPP)": ["epp", "european people's party", "ppe"],
+      "Progressive Alliance of Socialists and Democrats (S&D)": ["s&d", "s and d", "socialists and democrats", "socialists"],
+      "Patriots for Europe (PfE)": ["pfe", "patriots for europe", "patriots"],
+      "European Conservatives and Reformists (ECR)": ["ecr", "european conservatives and reformists", "conservatives and reformists"],
+      "Renew Europe": ["renew", "renew europe"],
+      "Greens/European Free Alliance (Greens/EFA)": ["greens", "greens/efa", "european free alliance", "efa"],
+      "The Left in the European Parliament (GUE/NGL)": ["the left", "gue/ngl", "gue", "left group"],
+      "Non-attached Members (NI)": ["non-attached", "non-inscrits", "ni"],
+      "Europe of Sovereign Nations (ESN)": ["esn", "europe of sovereign nations", "sovereign nations"]
+    },
+    "post_titles_local_to_en": {},
+    "post_titles_en_to_local": {},
+    "name_prefix_regex": "(?!)",
+    "generic_body_words": ["group", "party"]
+  },
+  "tobacco": {
+    "evidence_labels": [
+      ["Meeting: tobacco company", "Meeting: tobacco company"],
+      ["Meeting: tobacco/nicotine trade association", "Meeting: trade association"],
+      ["Meeting: tobacco retailers association", "Meeting: retailers"],
+      ["Meeting: front group", "Meeting: front group"],
+      ["Meeting: lobbying firm", "Meeting: lobbying firm"],
+      ["Meeting: health / tobacco-control group", "Meeting: health group"],
+      ["Question", "Parliamentary question"],
+      ["Plenary speech", "Plenary speech"],
+      ["Plenary speeches", "Plenary speeches"],
+      ["Trade press", "Trade press"],
+      ["Industry conference", "Industry conference"]
+    ],
+    "topic_families": [
+      ["heated tobacco", "heat-not-burn", "heated tobacco products", "IQOS", "glo", "Ploom", "lil", "Tabakerhitzer", "tabac chauffé", "tabacco riscaldato", "tabaco calentado", "podgrzewany tytoń", "non-combustible"],
+      ["e-cigarette", "e-cigarettes", "electronic cigarette", "vape", "vapes", "vaping", "vaper", "disposable vape", "puff bar", "E-Zigarette", "cigarette électronique", "vapoteuse", "sigaretta elettronica", "cigarrillo electrónico", "e-papieros", "JUUL"],
+      ["nicotine pouch", "nicotine pouches", "nicotine sachet", "ZYN", "VELO", "Nikotinbeutel", "sachet de nicotine", "bustine di nicotina", "bolsas de nicotina", "saszetki nikotynowe"],
+      ["snus", "oral tobacco", "snuff"],
+      ["harm reduction", "reduced-risk", "less harmful alternatives", "smoke-free products", "Schadensminderung", "réduction des risques", "riduzione del danno", "reducción de daños"],
+      ["Tobacco Products Directive", "TPD", "tobacco directive", "TPD revision"],
+      ["tobacco excise", "tobacco tax", "Tobacco Excise Directive", "TED", "excise duties"]
+    ]
+  }
+}

@@ -35,15 +35,31 @@ Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: 
      Yahoo web search (no EU MEP has one), political-fund payments, party roles and tobacco-body roles, issue tags.
      The panel's request (`main.py` Filters) takes `party`, `ep_group`, `member_state`, `tobacco_searched`.
      Tests: `tests/test_eu_filters.py` (9, every number checked against a direct count).
-   - 3c, next: `app/country/eu.json` and the router's and answer's instructions rewritten for the EU (they still describe
-     Japan: the schema and the code are EU already).
-4. New strategies: still to do (votes, platform cards and posts, country context, edge cases; tags as filters only).
+   - 3c, done (24 Nov): `app/country/eu.json` (the default; `MAIA_COUNTRY`), the router's instructions rewritten for the EU
+     (MEPs, EP groups and national parties, member states, EP posts and committees, the 16 EU evidence types, the tobacco
+     categories, "not searched" is never "no ties", topic words in English + the main original languages, EU worked
+     examples), the answer and relevance instructions (answers in English; Japanese-only rules and examples gone).
+     `tests/test_pipeline.py`: every question type end to end on the sample (route -> scope -> strategies -> gate ->
+     context), no paid calls: the gate drops nothing and no Japan-only wording reaches the answer model.
+     Not yet tried with the real router and answer models (OpenAI, paid): after step 4.
+4. New strategies (done, 24–25 Nov; maia-db 012–013):
+   - the MEPs' own posts: a new source "posts" (LinkedIn cards and single posts, point type `own_posts`, their own rules in
+     `scope.RULES`: platform and period apply, a commenter stance or a tobacco filter leaves them out). One step for every
+     question type (`retriever.own_posts`): a named MEP's platform cards whole + their posts closest to the question; otherwise
+     the closest in scope; a topic adds the posts that contain its words. Their own column in the sources table.
+   - votes on tobacco files: a table target (`votes`, group by position or file) and a line in the member record ("not
+     collected" for MEPs outside the searched countries).
+   - country background: the settled facts of the countries in question (politics; laws, industry, regions and EU vs national
+     law when about tobacco), as a marked [C] block with sources, never an MEP's position (`retriever.background`).
+   - checked notes (`edge_cases`): shown when their MEP is in scope or their words are in the question.
+   - comment tags: ordering only (specific comments first as quotes, `SPECIFIC_FIRST`), never counted.
+   - every searchable item now carries the MEP's name.
 5. KAI's offline tests (`tests/test_offline.py`) still build SQLite + Chroma: to be ported to the EU sample.
 
 ## Tests
 
 ```
 cd maia-api
-../.venv/bin/python -m pytest tests/test_store.py tests/test_eu_filters.py -q   # needs maia-db/local_db.sh start + the sample loaded
+../.venv/bin/python -m pytest tests/test_store.py tests/test_eu_filters.py tests/test_pipeline.py -q   # needs maia-db/local_db.sh start + the sample loaded
 ../.venv/bin/python tests/test_auth.py                 # login, offline
 ```

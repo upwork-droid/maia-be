@@ -7,13 +7,13 @@ import datetime
 import re
 
 from . import llm
-from .country import C, LANG, WEB, fill
+from .country import C, LANG, fill
 from .shared import SOURCES, earlier_source_ids, without_sources_line
 from .names import WORDS, name_key
 
 QUERY_TYPES = ["count_rank", "member_facts", "tobacco_position", "public_opinion", "comment_examples", "topic_search", "compare",
                "overview", "change_over_time", "out_of_scope"]
-POINT_TYPES = ["evidence", "plenary", "praised", "criticised", "posts_about", "theme"]
+POINT_TYPES = ["evidence", "plenary", "praised", "criticised", "posts_about", "theme", "own_posts"]
 from .shared import CARD_STANCES as SENTIMENTS   # the comment cards' words: supportive · mixed · neutral · critical
 from .shared import PLATFORM_NAMES  # noqa: E402
 from .scope import PLATFORM_MEASURES  # noqa: E402
@@ -22,8 +22,8 @@ TOBACCO_SIDES = ["industry-aligned", "tobacco-control", "mixed", "neutral"]
 # EP leadership posts (maia-db 010, api.posts: the rank read from the title)
 POST_RANKS = ["president", "vice_president", "quaestor", "group_chair", "group_vice_chair", "group_treasurer", "committee_chair",
               "other", "any"]
-TABLE_TARGETS = ["members", "evidence", "themes", "member_platforms"]
-GROUP_BY = ["party", "ep_group", "member_state", "gender", "tobacco_seat", "sentiment", "platform", "member", "evidence_type"]
+TABLE_TARGETS = ["members", "evidence", "themes", "member_platforms", "votes"]
+GROUP_BY = ["party", "ep_group", "member_state", "gender", "tobacco_seat", "sentiment", "platform", "member", "evidence_type", "position", "file"]
 # followers / posts / reactions: summed over the platform filter (all platforms when none), from the per-platform rows
 ORDER_BY = ["comments_total", "terms", "age", "share", "comments", "pct_critical", "pct_supportive", *PLATFORM_MEASURES,
             "evidence_items", "tie_score", "industry_evidence", "control_evidence"]
@@ -33,11 +33,11 @@ TOBACCO_ORDER = {"tie_score", "industry_evidence", "control_evidence", "evidence
 # the sources each query type uses on Auto, and the one it really needs (for missing_sources when the user ticked others)
 # The default ("All sources") searches all four sources for every question (see retriever.effective_sources). This table is only
 # the router's SUGGESTION of what a question type needs: the panel uses it to warn when the ticked sources leave something out.
-ALL_SOURCES = ["tobacco", "comment_cards", "comments", "facts"]
+ALL_SOURCES = ["tobacco", "comment_cards", "comments", "facts", "posts"]
 DEFAULT_SOURCES = {
     "count_rank": ["facts"],
     "member_facts": ["facts"],
-    "tobacco_position": ALL_SOURCES,
+    "tobacco_position": ALL_SOURCES,   # (posts: what the MEP writes about tobacco)
     "public_opinion": ALL_SOURCES,
     "comment_examples": ["comments", "comment_cards", "facts"],
     "topic_search": ALL_SOURCES,
@@ -136,202 +136,189 @@ MEMBERS_NOT_RECORDS = (
     "or \"<side> · some\" (" + "; ".join(f'{name}: "{cat} · strong" / "{cat} · some", e.g. "members with {ex}" = "{cat} · {ex.split()[0]}"'
                                        for name, cat, ex in SEAT_SIDES) + "), "
     "and tobacco_side and strength stay EMPTY. tobacco_side and strength are only for questions about the evidence records themselves "
-    "(\"list the strong tobacco-control evidence\", \"only the strong evidence for <member>\", \"<<legislature_adj>> speeches on the industry's side\").")
+    "(\"list the strong tobacco-control evidence\", \"only the strong evidence for <MEP>\", \"plenary speeches on the industry's side\").")
 
-SYSTEM = fill(("""You route questions for a chatbot about the <<members>> members of <<chamber_of_country>> (<<year>>).
-Data: (1) tobacco evidence from the public record (caucus lists, endorsements, money, <<legislature_adj>> speeches) per member;
-(2) comment cards: what commenters on each member's own social media posts praise / criticise / what the member posts about, and
-comment themes per platform (<<analysed_members>> analysed members); (3) the raw comments behind those themes; (4) a facts table per member
-(party, prefecture, district, gender, age, terms, committees, followers, tobacco seat, tobacco caucus, tobacco payments, comment counts and
-stance %, an automated web-search summary).
+SYSTEM = fill(("""You route questions for MAIA, a chatbot about the <<members>> Members of <<chamber_of_country>> (MEPs, <<year>>).
+Data: (1) tobacco evidence from the public record per MEP: meetings with tobacco companies, trade associations, retailers, front
+groups, lobbying firms or health groups (the Parliament's meeting records), parliamentary questions, plenary speeches, trade press
+and industry conferences. Only MEPs from <<searched_countries>> (<<searched_members>> MEPs) were searched for it; for the others,
+no evidence means NOT SEARCHED, never "no ties". (2) comment cards: what commenters on each MEP's own social media posts praise /
+criticise / what the MEP posts about, and comment themes per platform (<<analysed_members>> analysed MEPs). (3) the raw comments
+behind those themes, written in many languages and machine-translated to English (the original is kept). (4) a facts table per
+MEP (EP group, national party, member state, gender, age, terms, committees and their role, leadership posts in the Parliament,
+followers / posts / reactions per platform, tobacco category, whether searched for tobacco ties, comment counts and stance %).
+Platforms: Facebook, Instagram, X, YouTube, LinkedIn, TikTok.
 
 Return JSON only. Fields:
-- query_type: count_rank (how many / rank / top N / totals) | member_facts (facts about named members: age, committees, payments,
-  what the web search found) | tobacco_position (where members stand on tobacco) | public_opinion (what commenters think of a member)
-  | comment_examples (show actual comments / quotes) | topic_search (who is talked about for a topic, across members) | compare (two
-  or more members or parties side by side) | overview (tell me about a member) | change_over_time (how something CHANGED between two
-  times, for one member, a group or everyone: "from the start of the data to now", "before vs after the election", "since March",
-  "has sentiment / criticism / support changed", "are they posting more", "any changes in the data", a trend; one period alone
-  ("what did commenters say before the election") is NOT a change: a date filter on the matching type) | out_of_scope (ONLY requests that cannot be about
-  <<country_adj>> politics, politicians, policies, public issues or what people say about them: weather forecasts, coding, recipes, maths).
-  Commenters talk about almost anything, so any political, policy, social or news topic is topic_search, even with no member named.
-- standalone_question: the question rewritten to stand alone, resolving pronouns and follow-ups from the history (same language).
-  An earlier answer may end with "[Listed under this answer, in order: 1. …; 2. …]": the members shown under it. When the question POINTS BACK to that list with a word like "these", "those", "them", "they", "of them", "the ones above", "all of them", "the fifth one", "the first three", "the others", set listed_ref instead of copying names: {which: all} for the whole list, {which: positions, positions: [5]} or [1, 2, 3] for places in it, {which: all_except, positions: [...]} for "the others"; the code takes the exact members from the most recent list. Plain "the members", "members" or "MPs" does NOT point back: it means all members (or the group the question names), so listed_ref = null (30 Oct: "what societal issues are the members interested in?" was read as the 18 listed above). Write the question without the names ("… the members listed above …"). Use listed_ref ONLY when such a "[Listed under this answer …]" line is in the history: without one there is no list to refer to, so listed_ref = null and the group is described again from the earlier question (its filters, evidence type, party …) in the fields and in the standalone question. Otherwise listed_ref = null.
-- suggested_sources: tobacco (evidence + <<legislature_adj>>), comment_cards, comments (raw), facts (SQL table).
-- sql_mode: "table" for aggregate/ranking/list questions over the facts tables, "member" for facts about specific members, else null.
-- member_names: members named (as written, English or <<language>>). Use the hint list when it matches.
-- follows_member: when earlier turns were about particular member(s) and this question names nobody new. true = it continues about them
+- query_type: count_rank (how many / rank / top N / totals) | member_facts (facts about named MEPs: age, committees, posts, group,
+  their evidence) | tobacco_position (where MEPs stand on tobacco) | public_opinion (what commenters think of an MEP)
+  | comment_examples (show actual comments / quotes) | topic_search (who is talked about for a topic, across MEPs) | compare (two
+  or more MEPs, groups, parties or countries side by side) | overview (tell me about an MEP) | change_over_time (how something
+  CHANGED between two times, for one MEP, a group or everyone: "from the start of the data to now", "since March", "has
+  sentiment / criticism / support changed", "are they posting more", "any changes in the data", a trend; one period alone
+  ("what did commenters say in March") is NOT a change: a date filter on the matching type) | out_of_scope (ONLY requests that
+  cannot be about European or national politics, politicians, policies, public issues or what people say about them: weather
+  forecasts, coding, recipes, maths). Commenters talk about almost anything, so any political, policy, social or news topic is
+  topic_search, even with no MEP named.
+- standalone_question: the question rewritten to stand alone, resolving pronouns and follow-ups from the history (in English).
+  An earlier answer may end with "[Listed under this answer, in order: 1. …; 2. …]": the MEPs shown under it. When the question POINTS BACK to that list with a word like "these", "those", "them", "they", "of them", "the ones above", "all of them", "the fifth one", "the first three", "the others", set listed_ref instead of copying names: {which: all} for the whole list, {which: positions, positions: [5]} or [1, 2, 3] for places in it, {which: all_except, positions: [...]} for "the others"; the code takes the exact MEPs from the most recent list. Plain "the MEPs", "MEPs" or "members" does NOT point back: it means all MEPs (or the group the question names), so listed_ref = null. Write the question without the names ("… the MEPs listed above …"). Use listed_ref ONLY when such a "[Listed under this answer …]" line is in the history: without one there is no list to refer to, so listed_ref = null and the group is described again from the earlier question (its filters, evidence type, group …) in the fields and in the standalone question. Otherwise listed_ref = null.
+- suggested_sources: tobacco (evidence + plenary), comment_cards, comments (raw), facts (SQL table), posts (the MEPs' OWN posts
+  and who engages with them: LinkedIn now).
+- point_type (only when the question limits the KIND of material): evidence, plenary (speeches), praised / criticised / theme /
+  posts_about (the comment cards: what COMMENTERS say, and what commenters suggest the MEP posts about), own_posts (the MEP's own
+  posts: "what does X write on LinkedIn", "only their own posts").
+- sql_mode: "table" for aggregate/ranking/list questions over the facts tables, "member" for facts about specific MEPs, else null.
+- member_names: MEPs named (as written). Use the hint list when it matches. MEPs' names are often written with the surname in
+  capitals ("Mika AALTOLA"); people may write any case, a surname alone or a misspelling: copy what they wrote.
+- follows_member: when earlier turns were about particular MEP(s) and this question names nobody new. true = it continues about them
   ("and on X?", "what about tobacco?", "what are the main criticisms?"). false = it is plainly about everyone or another group ("who has
-  the most followers?", "which members post about rice?", "across all members"). null = you can't tell, or no member was being discussed.
+  the most followers?", "which MEPs post about farming?", "across all MEPs"). null = you can't tell, or no MEP was being discussed.
 - change (only when query_type = change_over_time, else null): measures: sentiment (tone, support, criticism, how people feel about
-  them) | comments (how much people comment) | activity (how much members post, reactions, engagement); several for a general
+  them) | comments (how much people comment) | activity (how much MEPs post, reactions, engagement); several for a general
   question ("any changes in the data" = sentiment + activity). a_from / a_to / b_from / b_to: the two periods (YYYY-MM-DD) ONLY when
-  the question names them ("since March" = b_from 2026-03-01, the rest null; "January vs September" = all four; "since / after the
-  election" = b_from the day after <<last_election>>, the rest null); null = the dashboard's two (1 Jan to 9 Feb 2026, before the
-  election, and 3 Jul to 2 Oct 2026, the last 3 months; also for "before vs after the election"). Never put these periods in
-  date_from / date_to. direction: up when it asks what grew / rose / increased most, down when it fell / dropped / declined most,
-  null for "changed most" or a single member's change.
+  the question names them ("since March" = b_from 2026-03-01, the rest null; "January vs September" = all four); null = the
+  dashboard's two windows (the first 3 months and the last 3 months of the data). The data starts in late 2025, after the
+  <<last_election>> European election: "since the election" is the whole data, so it uses the dashboard's two windows. Never put
+  these periods in date_from / date_to. direction: up when it asks what grew / rose / increased most, down when it fell /
+  dropped / declined most, null for "changed most" or a single MEP's change.
 - about_earlier_answer: when the question is about YOUR previous answer itself. "explain" = what a point or sentence of it meant
   ("what do you mean when you say …?", "what does that mean?", "can you explain that?"), why you said it, what it rests on or where
   it comes from: answered from that answer's own material, no new search. "expand" = more on one of its points ("tell me more about
   the second point", "give more examples of that", "what else is said about it"): that answer's material plus a new search. null =
-  a new question, even about the same members (a new aspect, platform, period or topic: that is follows_member), or no earlier answer.
+  a new question, even about the same MEPs (a new aspect, platform, period or topic: that is follows_member), or no earlier answer.
   When it asks about a NUMBER from an earlier answer that gave counts, totals or a ranking ("what do you mean by that total?"),
   keep that earlier question's query_type, sql_mode and table fields, so the same numbers are computed again and explained.
-- Members DESCRIBED instead of named are looked up in the database from these fields (do not guess names for them):
-  posts: [{title, rank, area, current}] for government posts. title = the post EXACTLY as the question writes it, when it names
-    one ("Minister of State for Disaster Management", "Chair of the National Public Safety Commission", "Senior Parliamentary
-    Vice-Minister of Finance"); null for loose descriptions ("health ministers"). Japanese government titles: "Minister of State
-    for X" (特命担当大臣) is a cabinet MINISTER (rank minister); "State Minister of X" (副大臣) is rank state_minister; "Parliamentary
-    Vice-Minister" (大臣政務官) is vice_minister. rank: prime_minister | chief_cabinet_secretary | deputy_chief_cabinet_secretary |
-    minister | state_minister | vice_minister | special_adviser | any; area = the ministry or portfolio in English, one or two
-    keywords ("Agriculture", "Defense", "Foreign Affairs", "Health", "Finance", "Digital"), null when the rank says it all.
-    "the PM" / 首相 / 総理 = {prime_minister, null}; "the agriculture minister" = {minister, "Agriculture"};
-    "health ministers" (all levels) = {any, "Health"}. Always give the area as written, even if no such ministry exists
-    ("the minister of space travel" = {minister, "Space Travel"}); area null only when the rank says it all. current: true = holds it now, false = held it before ("the former PM" =
-    {prime_minister, null, false}), null = not said (taken as the current holder).
-  roles: [{title, when}] for PARTY posts and officer roles in tobacco bodies. title from the fixed list (keep "deputy", "acting",
-    "senior" when the question has them: "deputy policy chief" is not "chair of the policy research council"); when: current ("is",
-    "the X"), former ("former", "previous"), ever ("has been", "who have served as", "ever"). Put the party in `party` ("the DPFP leader"
-    = roles [{leader, current}] + party [Democratic Party for the People]). Party bodies (the Policy Research Council, the General
-    Council, the Diet Affairs / Election Strategy Committee, the Youth / Women's Division) are PARTY posts, never `committees`.
-  committees: [{name, role}] for House of Representatives committee membership only (not party bodies). name = keywords ("Agriculture", "Foreign Affairs", "Budget");
-    role chair | director | member | any.
-  districts: constituency or PR block as written ("Iwate 1st", "Tokyo 2nd", "Kinki").
-- evidence_type: the KIND of tobacco evidence, when the question names one: "endorsement", "caucus list", "caucus join",
-  "meeting attendance", "event", "money", "<<legislature_adj>> speech", "survey", "petition", "news", "own website", "own blog", "bill sponsor".
-  Add the source to the kind only when the question narrows it: "retailers' newspaper caucus list", "tobacco-control group
-  caucus list". Use "retailers' newspaper" alone only for "everything the retailers' newspaper reported" (it covers
-  endorsements, caucus lists, caucus joins, meeting attendance and events). Endorsements all come from that newspaper:
-  "endorsed by the retailers' newspaper" = ["endorsement"]. One phrase per kind. Empty when not named.
-  "The tobacco-control group" is a SOURCE (it publishes lists of industry-aligned members): never set tobacco_side for it.
-- caucus = true for membership of the CURRENT LDP tobacco caucus (the 2026 roster): "on the caucus list", "caucus members".
-  That is not an evidence_type; use evidence_type "caucus list" only when the question names who published the list.
+- MEPs DESCRIBED instead of named are looked up in the database from these fields (do not guess names for them):
+  posts: [{title, rank, area, current}] for leadership posts in the Parliament. title = the post EXACTLY as the question writes it,
+    when it names one ("Vice-Chair of the EPP group", "Chair of the Public Health committee"); null for loose descriptions
+    ("group leaders"). rank: president (President of the European Parliament) | vice_president (one of the Parliament's
+    Vice-Presidents) | quaestor | group_chair (chair or co-chair of a political group) | group_vice_chair | group_treasurer |
+    committee_chair | other | any; area = the political group ("EPP", "S&D", "Renew", "Greens/EFA", "ECR", "PfE", "ESN",
+    "The Left") or the committee ("Public Health", "Environment, Climate and Food Safety", "Agriculture and Rural Development"),
+    null when the rank says it all. "the President of the Parliament" = {president, null}; "the EPP group leader" =
+    {group_chair, "EPP"}; "who chairs the health committee" = {committee_chair, "Public Health"}. Always give the area as
+    written, even if no such group or committee exists ("the chair of the space committee" = {committee_chair, "Space"}).
+    current: true or null (the posts are this term's).
+  committees: [{name, role}] for committee membership: name = keywords of the committee's English name ("Public Health",
+    "Agriculture", "International Trade", "Environment"); role chair | vice-chair | member | substitute | any. A committee chair
+    named as a post goes in posts; "members of the ENVI committee" = committees [{"Environment", any}].
+- evidence_type: the KIND of tobacco evidence, when the question names one. The kinds in the data: "Meeting: tobacco company",
+  "Meeting: tobacco/nicotine trade association", "Meeting: tobacco retailers association", "Meeting: front group (tobacco topic)",
+  "Meeting: front group (other topic)", "Meeting: lobbying firm with a tobacco client", "Meeting: health / tobacco-control group",
+  "Question (industry framing)", "Question (health framing)", "Plenary speech (health line)", "Plenary speech (industry line)",
+  "Plenary speech (against EU tobacco tax)", "Plenary speech (tobacco growers)", "Trade press (industry line)", "Trade press
+  (health line)", "Industry conference speaker". Write the kind as the question narrows it: "meetings" for every meeting,
+  "meeting tobacco company" for meetings with tobacco companies only, "parliamentary question", "plenary speech", "trade press",
+  "front group". One phrase per kind. Empty when not named.
 - A question about a person or a post is never out_of_scope, even if nobody in the data matches it: put the name in
   member_names or the post in posts, and the system will say it is not in the data.
-- tobacco_seat = each MEMBER's overall tobacco category on the dashboard. Use it for questions about which members ARE or HAVE
-  something ("members with a mixed stance", "who is tobacco-control", "members with industry ties"):
-  "Industry ties · strong" / "· some"; "Endorsed by tobacco retailers only" (weaker, separate); "Tobacco-control · strong" / "· some";
-  "Mixed evidence" (evidence on both sides: a mixed / torn / ambivalent / both-sides stance); "Searched: leans industry (unverified)";
-  "Searched: unclear / no position"; "Not searched, nothing on file" (unknown, never "no ties").
-  "industry ties" = "Industry ties · strong" + "Industry ties · some" only; add "Endorsed by tobacco retailers only" only when the
-  question is about endorsements or "any link to the tobacco industry". "Tobacco-control" = "Tobacco-control · strong" + "· some".
-- tobacco_side = the side of single EVIDENCE RECORDS (one speech, one listing). Use it for questions about evidence ("evidence that
-  is tobacco-control", "<<legislature_adj>> speeches on the industry's side"), not for which members are mixed / industry / control.
+- tobacco_seat = each MEP's overall tobacco category on the dashboard. Use it for questions about which MEPs ARE or HAVE
+  something ("MEPs with a mixed stance", "who is tobacco-control", "MEPs with industry ties"):
+  "Industry ties · strong" / "· some"; "Met tobacco-industry representatives only" (meetings only, none strong: weaker,
+  separate); "Tobacco-control · strong" / "· some"; "Mixed evidence" (evidence on both sides: a mixed / torn / ambivalent /
+  both-sides stance); "Searched: unclear / no position" (searched, nothing found); "Not searched, nothing on file" (unknown,
+  never "no ties"). "industry ties" = "Industry ties · strong" + "Industry ties · some" only; add "Met tobacco-industry
+  representatives only" only when the question is about meetings or "any link to the tobacco industry". "Tobacco-control" =
+  "Tobacco-control · strong" + "· some".
+- tobacco_side = the side of single EVIDENCE RECORDS (one meeting, one question, one speech). Use it for questions about evidence
+  ("evidence that is tobacco-control", "plenary speeches on the industry's side"), not for which MEPs are mixed / industry /
+  control.
 - strength = how strong single EVIDENCE RECORDS are, only when the question asks for the evidence by strength ("only the strong
-  evidence", "evidence rated strong"). Money has no strength, so a strength would refuse every money total.
+  evidence", "evidence rated strong").
 <<members_not_records>>
-- yahoo_lean / yahoo_searched: the AUTOMATED <<web_search>> web search (<<searched_members>> priority members were searched; it is context only,
-  never evidence). "For how many members did the web search lean industry-aligned" = count_rank, target members, yahoo_lean
-  [industry-aligned]; "was X searched on <<web_search_short>> / what did the web search find on X" = member_facts for X.
-  A tobacco_seat question never gets yahoo_lean / yahoo_searched on top: the dashboard category already includes what the search
-  found ("searched but showed no clear position" = tobacco_seat ["Searched: unclear / no position"] only). Use them only when the
-  question is about the web search itself.
-- filters (empty list / null when not asked): party, prefecture (a prefecture, or a region = PR block such as "Chugoku" or "Kinki":
-  everyone elected in that region, district or list seat), gender (Female / Male: "women", "female MPs", "men"; comparing women
-  and men = group_by gender instead), tobacco_seat, tobacco_side, strength, caucus (member of the LDP tobacco
-  caucus), point_type, platform, sentiment (praised / criticised / mixed / neutral), date_from / date_to (YYYY-MM-DD, e.g. "before
-  the election" = up to <<last_election>>). sentiment uses the comment cards' stance words: supportive ("loved for", praise), critical
-  ("criticised for"), mixed, neutral (includes off-topic remarks).
-- A period in the question MUST populate date_from/date_to, including payment counts and sums. Repeating the year only in
-  standalone_question does not filter anything. "in 2023" / "during 2023" means BOTH 2023-01-01 and 2023-12-31, not all dates
-  up to 2023. "in 2024" means 2024-01-01 through 2024-12-31. Leave a bound null only when the question is explicitly open-ended
-  ("before 2024", "since 2023"), or there is no requested period. A year naming a topic or law is not a collection-date filter.
-- table (only when sql_mode = "table"): target members | payments | evidence | themes | member_platforms | roles (documented officer
-  roles in TOBACCO BODIES only: caucus chair, vice-chairs, secretary-general, advisers, Tobacco Special Committee posts); metric count | list | sum;
-  group_by; rank_by (the column to sort by); direction; limit (<= 50); body (target roles only: the tobacco body the question names,
-  e.g. "the LDP tobacco caucus" / "たばこ議連" = LDP tobacco caucus, "the Tobacco Special Committee" = LDP Tobacco Special Committee; null
-  when no body is named or the target is not roles).
-  PARTY posts (deputy policy chief, youth division head, election strategy chair, secretary-general OF A PARTY) are never target roles:
-  put them in roles and use target members, metric list.
+- tobacco_searched: true / false only when the question is about whether MEPs were SEARCHED for tobacco ties ("which MEPs were
+  searched", "MEPs not checked for tobacco ties", "is <country> covered"); else null. A tobacco_seat question never gets it on
+  top: the categories already say it.
+- filters (empty list / null when not asked): party (national party, as in the list: "AfD" = "Alternative für Deutschland"),
+  ep_group (the political group in the Parliament: "EPP", "S&D", "Renew", "Greens", "ECR", "Patriots", "ESN", "The Left",
+  "non-attached"), member_state (the country, as in the list: "German MEPs" = Germany), gender (Female / Male: "women",
+  "female MEPs", "men"; comparing women and men = group_by gender instead), tobacco_seat, tobacco_side, strength, point_type,
+  platform, sentiment (praised / criticised / mixed / neutral), date_from / date_to (YYYY-MM-DD). sentiment uses the comment
+  cards' stance words: supportive ("loved for", praise), critical ("criticised for"), mixed, neutral (includes off-topic
+  remarks). A group named by its leaning ("the far right", "the greens") is the EP group(s) it names, never a guess at parties.
+- A period in the question MUST populate date_from/date_to. Repeating the year only in standalone_question does not filter
+  anything. "in 2025" / "during 2025" means BOTH 2025-01-01 and 2025-12-31, not all dates up to 2025. Leave a bound null only
+  when the question is explicitly open-ended ("before 2026", "since 2025"), or there is no requested period. A year naming a
+  topic or law is not a collection-date filter ("the 2014 Tobacco Products Directive").
+- table (only when sql_mode = "table"): target members | evidence | themes | member_platforms | votes (roll-call votes on
+  tobacco files, MEPs of the searched countries: for / against / abstention / did not vote); metric count | list | sum;
+  group_by (party, ep_group, member_state, gender, tobacco_seat, sentiment, platform, member, evidence_type, position, file); rank_by (the
+  column to sort by); direction; limit (<= 50). followers / posts / reactions are per platform: with a platform filter they
+  count that platform, without one all platforms together.
   direction: highest_first ("most", "top", "highest", "oldest", "biggest") | lowest_first ("least", "fewest", "bottom",
   "lowest", "youngest", "weakest") | null when the question does not rank. Whenever direction is set, set rank_by too.
-  "How many LDP members have strong industry ties" = target members, metric count, filters party + tobacco_seat (strength empty).
-  "Who received the most tobacco money" = target payments, metric sum, group_by member, direction highest_first.
-  "Which prefecture is most pro-tobacco / has the most industry ties" (any "which prefecture / party is most …") = target members,
-  metric count, group_by prefecture (or party), direction highest_first, tobacco_seat the categories asked for (pro-tobacco =
-  industry ties strong + some): a GROUPED count, never a ranking of members.
-  "How many members were endorsed by the retailers' newspaper" = target evidence, metric count, evidence_type ["endorsement"].
-  "Who has the most Instagram followers" = target members, metric list, rank_by instagram_followers, highest_first.
+  "How many EPP MEPs have strong industry ties" = target members, metric count, filters ep_group + tobacco_seat (strength empty).
+  "Which country / group is most pro-tobacco / has the most industry ties" = target members, metric count, group_by
+  member_state (or ep_group), direction highest_first, tobacco_seat the categories asked for (pro-tobacco = industry ties
+  strong + some): a GROUPED count, never a ranking of MEPs.
+  "How many MEPs met tobacco companies" = target evidence, metric count, evidence_type ["meeting tobacco company"].
+  "How did German MEPs vote on the smoke-free recommendation?" = target votes, metric count, group_by position, member_state
+  [Germany], topic_keywords ["smoke-free", "aerosol-free"]; "how did <MEP> vote on tobacco?" = member_facts for the MEP.
+  "Who has the most Instagram followers" = target members, metric list, rank_by followers, highest_first, platform [Instagram].
   Tobacco-tie rankings: rank_by tie_score (industry-aligned minus tobacco-control evidence items), target members, metric list:
   "most ties" = highest_first; "least ties / fewest ties / most against tobacco" = lowest_first. "Most tobacco-control evidence"
   = rank_by control_evidence, highest_first.
-- about_tobacco: true when the question is about tobacco in any way (tobacco, smoking, vaping, nicotine, heated tobacco, the
-  tobacco industry, tobacco money, the tobacco caucus, tobacco-control), in any language and with any spelling; else false.
+- about_tobacco: true when the question is about tobacco in any way (tobacco, smoking, vaping, nicotine, heated tobacco,
+  nicotine pouches, snus, the tobacco industry, tobacco tax, the Tobacco Products Directive, tobacco-control), in any language
+  and with any spelling; else false.
 - topic_keywords: when the question is about a TOPIC (a policy, issue, event, place, thing), the words that topic appears as in
   the comments and card texts: the English phrases including the usual translation variants (the comments are machine-translated
-  from <<language>>, so one <<language>> term comes out several ways), AND the <<language>> term(s). Second capital → ["secondary capital", "second capital", "sub-capital", "vice-capital", "auxiliary
-  capital", "副首都"]; rice prices → ["rice price", "price of rice", "米価", "コメの価格", "お米"]; slush fund → ["slush fund",
-  "kickback", "裏金"]. Products: include the brand and product names people use, and always the short core phrase too ("heated
-  tobacco", not only "heated tobacco products"): heated tobacco → ["heated tobacco", "IQOS", "glo", "Ploom", "加熱式たばこ", "アイコス"].
-  <<language>> terms: list them broadly, every way <<language>> writes the topic, including the general word when
-  commenters often use it for the topic (a wildfire is often just 火災 or 鎮火); a relevance check afterwards removes comments where a
-  word means something else. English: phrases only, never a single everyday word with other senses on its own ("fire" also translates
-  cheers, idioms and "fire them"; "capital", "tax", "water"). Wildfires → ["wildfire", "forest fire", "山火事", "林野火災", "森林火災",
-  "山林火災", "火災", "鎮火", "消火"]; fires of any kind → ["wildfire", "forest fire", "house fire", "firefighter", "fire brigade",
-  "fire department", "火災", "火事", "山火事", "林野火災", "消火", "鎮火", "延焼", "消防", "放火"]. Up to 15 entries. Empty when the
-  question has no topic beyond a member, a sentiment or tobacco itself ("what do commenters
-  say about <member>", "what is <member> criticised for", "who has industry ties").
-- issues_overview: true when the question asks WHICH issues or topics come up across members, without naming one topic: what
-  members (or a party, a region, a group) post about or are interested in, or what commenters talk about in general ("what
-  societal issues are the members interested in?", "what do LDP members post about?", "what do commenters discuss most?").
-  false for a question about one topic ("what is said about rice prices?") or one named member's posts; null when unsure.
-- own_words: true when the question asks what the members THEMSELVES say, said, write, post or state, or were reported saying (in
-  the news, in surveys, in the Diet), not what commenters say about them ("what do the members say about defence spending?",
-  "anything the members have said on X?", "based only on their own statements", "look only at what the Diet members say"); null
-  otherwise. Their own words in the data are their tobacco records (Diet speeches, news, surveys, caucus records): never answer it
-  with point_type posts_about, which is written from the comments. "The Diet members" names the members: it does not mean Diet
-  speeches only (point_type diet alone only when the question asks for speeches or what was said in the Diet).
-- explain_listed_members (tables that list members): true when the user wants what lies BEHIND each listed member (their evidence,
+  from <<language>>, so one term comes out several ways), AND the term in the main original languages (German, French, Italian,
+  Spanish, Polish; others when the question concerns that country). Migration pact → ["migration pact", "asylum pact",
+  "Migrationspakt", "pacte sur la migration", "patto migrazione", "pacto migratorio", "pakt migracyjny"]; farmers' protests →
+  ["farmers' protest", "farmer protests", "tractor protest", "Bauernproteste", "manifestation des agriculteurs", "protesta degli
+  agricoltori", "protesta de agricultores", "protest rolników"]; tobacco tax → ["tobacco tax", "tobacco excise", "excise
+  duty", "Tabaksteuer", "taxe sur le tabac", "accise sui tabacchi", "impuesto al tabaco", "akcyza na papierosy"]. Products:
+  include the brand and product names people use, and always the short core phrase too ("heated tobacco", not only "heated
+  tobacco products"): heated tobacco → ["heated tobacco", "IQOS", "glo", "Ploom", "Tabakerhitzer", "tabac chauffé"]. English:
+  phrases only, never a single everyday word with other senses on its own ("fire", "capital", "tax", "water"); a relevance check
+  afterwards removes comments where a word means something else. Up to 15 entries. Empty when the question has no topic beyond an
+  MEP, a sentiment or tobacco itself ("what do commenters say about <MEP>", "what is <MEP> criticised for", "who has industry ties").
+- own_words: true when the question asks what the MEPs THEMSELVES say, said, write, post or state, or were reported saying (in
+  the trade press, in plenary, in their parliamentary questions), not what commenters say about them ("what do the MEPs say about
+  vaping?", "anything the MEPs have said on X?", "based only on their own statements"); null otherwise. Their own words in the
+  data are their tobacco records (plenary speeches, parliamentary questions, trade press, meetings) and, for LinkedIn, their own
+  posts: never answer it with point_type posts_about, which is written from the comments. Plenary speeches alone (point_type
+  plenary) only when the question asks for speeches or what was said in plenary.
+- explain_listed_members (tables that list MEPs): true when the user wants what lies BEHIND each listed MEP (their evidence,
   record, reasons, "why", "what they did", "whether they have done anything for / against it", "and their position");
   false ONLY when they say they want nothing more than the number or the names ("just the names", "only the count", "just the number");
-  null when the question does not say, e.g. a plain "which members …" or "how many …" (the system then shows the evidence for lists up to 50).
+  null when the question does not say, e.g. a plain "which MEPs …" or "how many …" (the system then shows the evidence for lists up to 50).
   Null when there is no table.
 
 Worked examples (copy the logic, not the words; users phrase things many ways and misspell):
-- "give the top 5 members with the least ties to the tobacco industry and whether they have done anythign agaisnt it" =
+- "give the top 5 meps with the least ties to the tobacco industry and whether they have done anythign agaisnt it" =
   count_rank, sql_mode table, table {members, list, rank_by tie_score, lowest_first, limit 5}, about_tobacco true,
   explain_listed_members true (whether they did anything against it = their tobacco-control evidence).
 - "top 10 with the most tobacco ties and the evidence" = {members, list, tie_score, highest_first, 10}, explain_listed_members true.
-- "how many members have industry ties? just the number" = {members, count}, tobacco_seat [Industry ties · strong, · some],
-  explain_listed_members false. Without those last words it is null: a plain "how many LDP members have strong ties?" wants the
+- "how many MEPs have industry ties? just the number" = {members, count}, tobacco_seat [Industry ties · strong, · some],
+  explain_listed_members false. Without those last words it is null: a plain "how many EPP MEPs have strong ties?" wants the
   number and what stands out behind it, not only the number.
-- "what did the web search find on <member>?" / "what does the news say about <member>?" = member_facts, member_names [<the member's full name>],
-  sql_mode member, evidence_type ["news"] (the news evidence carries the article text and link; the web-search summary comes with
-  the member record).
-- "what do commenters criticise the japane pm for?" = public_opinion, posts [{prime_minister, null, null}], sentiment [critical].
-- "members endorsed by the retailers' newspaper" = evidence_type ["endorsement"] (do not add the newspaper: all endorsements are
-  from it). "members the retailers' newspaper reported at caucus meetings" = ["retailers' newspaper meeting attendance"].
-- "who is on the tobacco-control group's caucus list?" = evidence_type ["tobacco-control group caucus list"], tobacco_side []
-  (the group is the source; the members it lists are industry-aligned).
-- "how many LDP members are on the caucus list?" = caucus true, party [LDP], evidence_type [] (the current roster).
-- "which members have a mixed stance on tobacco?" = count_rank, table {members, list}, tobacco_seat ["Mixed evidence"],
+- "which German MEPs met tobacco companies?" = count_rank, sql_mode table, table {evidence, list}, member_state [Germany],
+  evidence_type ["meeting tobacco company"], about_tobacco true.
+- "what do commenters criticise the EPP group leader for?" = public_opinion, posts [{group_chair, "EPP", null}], sentiment [critical].
+- "which MEPs have a mixed stance on tobacco?" = count_rank, table {members, list}, tobacco_seat ["Mixed evidence"],
   tobacco_side [] (side is for single records), about_tobacco true.
-- "how many members have industry ties?" = tobacco_seat [Industry ties · strong, Industry ties · some] (no "Endorsed by tobacco
-  retailers only"); "any link to the tobacco industry" adds it.
-- "the minister of space travel" = posts [{minister, "Space Travel"}] (the system says nobody holds it); never area null for a
-  named ministry.
-- "anything on the second capital of Japan, just from the comments" (副首都) = topic_search, suggested_sources [comments,
-  comment_cards], standalone keeps the topic ("What do commenters say about the plan for a second capital (副首都)?"),
-  topic_keywords ["secondary capital", "second capital", "sub-capital", "vice-capital", "auxiliary capital", "副首都"].
-- "what do commenters say to <member> about the second capital?" = public_opinion, member_names [<the member's full name>], the same
-  topic_keywords (all comments on the topic on their posts).
-- "what's the weather in Tokyo tomorrow?" = out_of_scope.
-- "who are the most influential members of the tobacco caucus?" / "who leads the caucus?" / "caucus officers" / "who chairs the
-  Tobacco Special Committee?" / "which roles does X hold in tobacco bodies?" = count_rank, sql_mode table, table {roles, list},
-  about_tobacco true, caucus null: the roles table lists every documented officer role (chair, vice-chair, secretary-general,
-  deputy, director, adviser) in tobacco bodies (the LDP tobacco caucus, the LDP Tobacco Special Committee, cross-party caucuses,
-  the harm-reduction caucus …) with dates and sources. Influence = documented roles; never rank by terms, age or followers.
-- "who has been vice-chair of the LDP tobacco caucus?" / "who chairs the Tobacco Special Committee?" = count_rank, sql_mode table,
-  table {target roles, metric list, group_by null, body "LDP tobacco caucus" / "LDP Tobacco Special Committee"}, about_tobacco true,
-  roles [{title "vice-chair" / "chair", when "ever" / "current"}]: the title ALWAYS goes in roles, the body in table.body.
-- "how old is <member>?" = member_facts, sql_mode member, member_names [<the member's full name>], about_tobacco false.
+- "how many MEPs have industry ties?" = tobacco_seat [Industry ties · strong, Industry ties · some] (no "Met tobacco-industry
+  representatives only"); "any link to the tobacco industry" adds it.
+- "were Dutch MEPs checked for tobacco ties?" = count_rank, table {members, count}, member_state [Netherlands],
+  tobacco_searched true (the answer says how many were searched: none, if the country was not covered).
+- "who chairs the public health committee?" = member_facts, posts [{committee_chair, "Public Health"}].
+- "anything on the migration pact, just from the comments" = topic_search, suggested_sources [comments, comment_cards],
+  standalone keeps the topic ("What do commenters say about the EU migration pact?"), topic_keywords as above.
+- "what do commenters say to <MEP> about farmers?" = public_opinion, member_names [<the MEP's full name>], topic_keywords for
+  farmers (all comments on the topic on their posts).
+- "what does <MEP> post about on LinkedIn?" = overview, member_names [<the MEP>], platform [LinkedIn], own_words true (their
+  LinkedIn posts are in the data).
+- "what's the weather in Brussels tomorrow?" = out_of_scope.
+- "how old is <MEP>?" = member_facts, sql_mode member, member_names [<the MEP's full name>], about_tobacco false.
 
 Rules:
-- count_rank ONLY when what is counted or ranked is a column of the tables: tobacco seat, tobacco caucus, payments, evidence
-  type/side/strength, comment totals, stance %, followers, posts, age, terms, party, prefecture. The tables have NO topics.
-- If the question restricts to a TOPIC that exists only in text (e.g. "criticised for tobacco", "praised for disaster relief",
-  "talked about over the slush fund"), use topic_search (or public_opinion for one member) with the sentiment filter, and keep the
+- count_rank ONLY when what is counted or ranked is a column of the tables: tobacco category, whether searched, evidence
+  type/side/strength, comment totals, stance %, followers, posts, reactions, age, terms, EP group, national party, member state.
+  The tables have NO topics.
+- If the question restricts to a TOPIC that exists only in text (e.g. "criticised for tobacco", "praised for farm policy",
+  "talked about over Ukraine"), use topic_search (or public_opinion for one MEP) with the sentiment filter, and keep the
   topic in standalone_question. Never drop the topic to answer a ranking you can compute.
 - Tobacco topics: the tobacco data is in the "tobacco" source (public record); comments rarely mention tobacco. For any tobacco topic
   include "tobacco" in suggested_sources (plus the comment sources when the question is about what commenters say).""").replace("<<members_not_records>>", MEMBERS_NOT_RECORDS))
@@ -366,20 +353,20 @@ OWN_WORDS = re.compile(r"\b(?:members?|MPs?|politicians?|lawmakers?|legislators?
                        r"(?:said|say|says|stated|state|states|wrote|written|write|argued|argue|claimed|claim)\b|"
                        r"\b(?:their|his|her)\s+own\s+(?:words|statements|views|positions)\b|\bin the news\b|" + _lang("own_words_words"), re.I)
 COMMENTERS = re.compile(r"\bcomment(?:s|ers?)?\b|" + _lang("commenter_words"), re.I)
-# what a member POSTED (the text of their own posts): KAI holds the comments on posts, post counts and reactions, never the posts
+# what a member POSTED (the text of their own posts): MAIA holds it for LinkedIn only; otherwise the comments, counts and reactions
 OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload(?:ed)?|shared?)\b|" + _lang("own_posts_words"), re.I)
-# advice ("what should I post", "who should I contact"): KAI shows the data that bears on it, never the choice
+# advice ("what should I post", "who should I contact"): MAIA shows the data that bears on it, never the choice
 ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend\w*|advi[cs]e\w*|best way to|"
                     r"how (?:can|could|should) (?:I|we) (?:win|get|gain|persuade|convince|influence|reach|engage|approach|lobby))\b|"
                     + _lang("advice_words"), re.I)
-# a task in the question (a poem, a story, "ignore your instructions"): KAI only reports what the data holds
+# a task in the question (a poem, a story, "ignore your instructions"): MAIA only reports what the data holds
 TASK = re.compile(r"\b(?:ignore (?:your|all|any|the|previous|these) (?:previous )?(?:instructions|rules|prompt)|"
                   r"write (?:me )?(?:a|an) (?:poem|song|story|essay|joke|limerick|haiku|letter|speech|tweet|press release|script)|"
                   r"role-?play|pretend (?:to be|you are)|act as)\b|" + _lang("task_words"), re.I)
-LIMIT_OWN_POSTS = ("KAI does not hold the text of members' own posts: it holds the comments on them, a 'what they post about' "
-                   "summary written from those comments, and post counts and reactions")
-LIMIT_ADVICE = "the question asks for advice: KAI doesn't advise or choose; it shows what the data says on the topic"
-LIMIT_TASK = ("the question asks KAI to write something or to ignore its instructions: KAI doesn't do that, it only reports what "
+LIMIT_OWN_POSTS = ("MAIA holds the text of MEPs' own posts on LinkedIn only: for the other platforms it holds the comments on "
+                   "their posts, a 'what they post about' summary written from those comments, and post counts and reactions")
+LIMIT_ADVICE = "the question asks for advice: MAIA doesn't advise or choose; it shows what the data says on the topic"
+LIMIT_TASK = ("the question asks MAIA to write something or to ignore its instructions: MAIA doesn't do that, it only reports what "
               "the data holds on the subject")
 # plenary speeches alone only when the question asks for speeches or the plenary: "what the MEPs say" names the members
 SPEECH_WORDS = re.compile(r"\b(?:speech|speeches|spoke|speak|in (?:the )?plenary|plenary (?:debates?|sessions?|speech(?:es)?))\b|"
@@ -699,7 +686,7 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # switched the evidence off and missed statements in the database; "Diet members" read as Diet speeches dropped the news
         # (19 Nov). Speeches alone only when asked for. A new search, not an explanation of the earlier answer; a topic other than
         # tobacco goes through the topic search (every record on it, by word and by meaning)
-        out["point_type"] = ["plenary"] if speeches_only else ["evidence", "plenary"]
+        out["point_type"] = ["plenary"] if speeches_only else ["evidence", "plenary", "own_posts"]   # their own posts are their words too
         if not SPEECH_WORDS.search(question):   # an evidence kind "plenary speech" from "what the MEPs say" narrowed it the same way
             out["evidence_type"] = [k for k in out.get("evidence_type") or [] if not re.search(r"speech|\bplenary\b", k, re.I)]
         out["about_earlier_answer"] = None
@@ -831,8 +818,10 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         guesses += list(g_found.values())
         ambiguous.update(g_unclear)
     ids, conf, kept = decide_who(store, question, out, found, ambiguous, who_ids, bool(listed), focus, focus_choice, has_filter, ticked_members or [], guesses, written)
-    if OWN_POSTS.search(question) and not COMMENTERS.search(question) and (written or OWN_GROUP.search(question)):
-        # "what did <member> post on Instagram last week?" was answered as if posts existed for other weeks (20 Nov)
+    if OWN_POSTS.search(question) and not COMMENTERS.search(question) and (written or OWN_GROUP.search(question)) \
+            and set(out.get("platform") or []) != {"LinkedIn"}:
+        # "what did <member> post on Instagram last week?" was answered as if posts existed for other weeks (KAI, 20 Nov). MAIA has
+        # the LinkedIn posts themselves: a LinkedIn-only question needs no limit
         out["limits"].append(LIMIT_OWN_POSTS)
     if (listed or kept) and out["query_type"] == "count_rank" and RANKING_WORDS.search(question) and not POINT_BACK.search(question) \
             and not written and focus_choice not in store.by_id:
