@@ -24,7 +24,7 @@ from .shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_PO
 
 
 def who(m):
-    """'Mika AALTOLA (Finland)': how a member is named in the material (KAI: the Japanese name in brackets)."""
+    """'Erika MUSTERFRAU (Austria)': how a member is named in the material (KAI: the Japanese name in brackets)."""
     return f"{m['name_en']} ({m.get('member_state_name') or m.get('member_state') or '—'})"
 
 BRANCH_OF_SOURCE = {"tobacco": "public_record", "comment_cards": "commenters"}
@@ -1316,6 +1316,8 @@ def background(ctx):
     national law relate (the EU row). Plus the hand-written edge cases for the MEPs in scope or the question's words. Background
     for the answer, never an MEP's position (prompts.SYSTEM)."""
     st, f, route = ctx.store, ctx.f, ctx.route
+    if "facts" not in ctx.scope.sources:   # "Search in" is a hard limit: the background is part of Member facts
+        return [], []
     states = list(f.get("member_state") or [])
     for mid in ctx.named[:NAMED_MAX]:
         name = (st.by_id.get(mid) or {}).get("member_state_name")

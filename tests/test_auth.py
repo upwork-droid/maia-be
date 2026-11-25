@@ -1,6 +1,6 @@
 """Offline test of the Auth0 login (app/auth.py): no Auth0 tenant, no network, nothing deployed.
 
-  cd 6_chatbot && .venv/bin/python tests/test_auth.py
+  cd maia-api && ../.venv/bin/python tests/test_auth.py
 
 Auth0 is played by a local RSA key (the tenant's signing key) and a fake token endpoint, so the whole login runs as in production:
 /auth/login -> (Auth0) -> /auth/callback -> session cookie -> /auth/check (what nginx asks) -> /api/me -> /auth/logout. Also checked:
@@ -47,7 +47,7 @@ def set_env(**over):
             os.environ[k] = v
 
 
-def id_token(nonce, roles=("kai-user",), key=KEY, aud=CLIENT, iss=f"https://{DOMAIN}/", exp=3600, alg="RS256", **extra):
+def id_token(nonce, roles=("eu-user",), key=KEY, aud=CLIENT, iss=f"https://{DOMAIN}/", exp=3600, alg="RS256", **extra):
     now = int(time.time())
     claims = {"sub": "auth0|abc", "email": "Person@Example.com", "name": "A Person", "aud": aud, "iss": iss, "iat": now,
               "exp": now + exp, "nonce": nonce, auth.DEFAULT_ROLES_CLAIM: list(roles), **extra}
@@ -82,7 +82,7 @@ def start_login(c, next="/"):
     return r, q["state"][0], q["nonce"][0]
 
 
-def login(c, roles=("kai-user",), **tok):
+def login(c, roles=("eu-user",), **tok):
     _, state, nonce = start_login(c)
     FakeAuth0.token = id_token(tok.pop("nonce", nonce), roles=roles, **tok)
     return c.get("/auth/callback", params={"code": "the-code", "state": state})
@@ -94,7 +94,7 @@ s = "k" * 40
 v = auth.sign({"k": "s", "exp": time.time() + 60, "sub": "u"}, s)
 check("signed cookie reads back", (auth.unsign(v, s, "s") or {}).get("sub") == "u")
 body, sig = v.rsplit(".", 1)
-forged = "v1." + auth._b64(json.dumps({"k": "s", "exp": time.time() + 60, "sub": "admin", "roles": ["kai-admin"]}).encode()) + "." + sig
+forged = "v1." + auth._b64(json.dumps({"k": "s", "exp": time.time() + 60, "sub": "admin", "roles": ["eu-admin"]}).encode()) + "." + sig
 check("changed payload with the old signature: rejected", auth.unsign(forged, s, "s") is None)
 check("another secret: rejected", auth.unsign(v, "z" * 40, "s") is None)
 check("login-in-progress cookie can't be used as a session", auth.unsign(auth.sign({"k": "l", "exp": time.time() + 60}, s), s, "s") is None)
@@ -129,10 +129,10 @@ check("session cookie ends when the browser closes (no Max-Age / Expires)", sc.s
       and "expires" not in sc, sc)
 r = c.get("/auth/check")
 check("check (what nginx asks): 204 + who it is", r.status_code == 204 and r.headers.get("x-auth-user") == "person@example.com"
-      and r.headers.get("x-auth-roles") == "kai-user", (r.status_code, dict(r.headers)))
+      and r.headers.get("x-auth-roles") == "eu-user", (r.status_code, dict(r.headers)))
 me = c.get("/api/me").json()
 check("/api/me: name, email, roles, not admin", me == {"login": "auth0", "email": "person@example.com", "name": "A Person",
-                                                     "roles": ["kai-user"], "is_admin": False}, me)
+                                                     "roles": ["eu-user"], "is_admin": False}, me)
 r = c.get("/auth/logout")
 lo = urlparse(r.headers["location"])
 check("logout: cookie cleared and the Auth0 session ended, back to the dashboard",
@@ -142,8 +142,8 @@ check("logout: cookie cleared and the Auth0 session ended, back to the dashboard
 check("after logout: check says 401", c.get("/auth/check").status_code == 401)
 
 c = client()
-r = login(c, roles=("kai-admin", "admin"))
-check("admin: only the dashboard roles are kept, is_admin true", c.get("/api/me").json().get("roles") == ["kai-admin"]
+r = login(c, roles=("eu-admin", "admin"))
+check("admin: only the dashboard roles are kept, is_admin true", c.get("/api/me").json().get("roles") == ["eu-admin"]
       and c.get("/api/me").json().get("is_admin") is True)
 
 # ---------------------------------------------------------------- what must NOT get in
@@ -164,7 +164,7 @@ for name, tok in (("signed by another key", {"key": OTHER}), ("for another app (
 c = client()
 _, state, nonce = start_login(c)
 FakeAuth0.token = jwt.encode({"sub": "x", "aud": CLIENT, "iss": f"https://{DOMAIN}/", "iat": int(time.time()), "exp": int(time.time()) + 60,
-                              "nonce": nonce, auth.DEFAULT_ROLES_CLAIM: ["kai-admin"]}, "s3cret", algorithm="HS256")
+                              "nonce": nonce, auth.DEFAULT_ROLES_CLAIM: ["eu-admin"]}, "s3cret", algorithm="HS256")
 r = c.get("/auth/callback", params={"code": "c", "state": state})
 check("HS256 token (signed with the client secret, not the tenant key): 401", r.status_code == 401)
 FakeAuth0.token = jwt.encode({"sub": "x", "aud": CLIENT, "iss": f"https://{DOMAIN}/", "nonce": nonce}, None, algorithm="none")
@@ -181,10 +181,10 @@ check("Auth0 error (e.g. blocked user): 401 page with the reason", r.status_code
 r = client().get("/auth/login", params={"next": "//evil.com"})
 check("open redirect: next=//evil.com is stored as /", (auth.unsign(r.cookies.get("__session"), ENV["SESSION_SECRET"], "l") or {}).get("next") == "/")
 c = client()
-c.cookies.set("__session", auth.sign({"k": "s", "exp": time.time() + 60, "sub": "x", "email": "", "roles": ["kai-admin"]}, "y" * 48))
+c.cookies.set("__session", auth.sign({"k": "s", "exp": time.time() + 60, "sub": "x", "email": "", "roles": ["eu-admin"]}, "y" * 48))
 check("session cookie signed with another secret: 401", c.get("/auth/check").status_code == 401)
 c = client()
-c.cookies.set("__session", auth.sign({"k": "s", "exp": time.time() - 5, "sub": "x", "email": "", "roles": ["kai-user"]}, ENV["SESSION_SECRET"]))
+c.cookies.set("__session", auth.sign({"k": "s", "exp": time.time() - 5, "sub": "x", "email": "", "roles": ["eu-user"]}, ENV["SESSION_SECRET"]))
 check("expired session: 401", c.get("/auth/check").status_code == 401 and c.get("/api/me").status_code == 401)
 
 # ---------------------------------------------------------------- behind Firebase / Cloud Run

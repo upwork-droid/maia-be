@@ -368,12 +368,12 @@ def build_context(res, people_index):
         blocks.append("[C] Country background (researched and fact-checked; about the country, not any MEP's position):\n" + "\n".join(lines))
         for i, f in enumerate(res["country_facts"], 1):
             sources.append({"n": f"C{i}", "kind": "country", "id": f"{f['code']}:{f['field']}", "label": f"{f['country']}: {f['field'].replace('_', ' ')}",
-                            "snippet": f["value"][:300], "source_url": f.get("source_url")})
+                            "snippet": f["value"][:300], "source_url": f.get("source_url"), "via": "country background", "earlier": False})
     if res.get("notes"):   # hand-written, checked notes (edge_cases)
         blocks.append("[N] Checked notes (written and checked by the team; citable):\n" + "\n".join(f"- {n['note']}" for n in res["notes"]))
         for n in res["notes"]:
             sources.append({"n": f"N-{n['case_id']}", "kind": "note", "id": n["case_id"], "label": "checked note",
-                            "snippet": n["note"][:300], "source_url": n.get("source_url")})
+                            "snippet": n["note"][:300], "source_url": n.get("source_url"), "via": "checked note", "earlier": False})
     if res.get("who_found"):   # exact lookups behind "who is / has been X": not citable, but the reason each member is in scope
         lines = []
         for w in res["who_found"]:

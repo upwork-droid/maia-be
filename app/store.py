@@ -301,6 +301,10 @@ class Collection:
     def count(self):
         return self.pool.rows(f"SELECT count(*) AS n FROM api.{self.view}")[0]["n"]
 
+    def peek(self, limit=10):
+        """Chroma's peek: the first few items (the API's start-up warm-up uses it)."""
+        return self.get(limit=limit)
+
 
 # collection name -> its view, the column(s) that make an item's id, and whether to search through the coarse binary index
 SEARCH = {
@@ -312,7 +316,7 @@ SEARCH = {
 
 
 def name_parts(name):
-    """'Esther HERRANZ GARCÍA' -> ('Esther', 'HERRANZ GARCÍA'): the Parliament writes surnames in capitals; else the last word."""
+    """'Erika MUSTER FRAU' -> ('Erika', 'MUSTER FRAU'): the Parliament writes surnames in capitals; else the last word."""
     words = (name or "").split()
     caps = 0
     while caps < len(words) and words[len(words) - 1 - caps].upper() == words[len(words) - 1 - caps] \

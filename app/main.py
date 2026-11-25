@@ -41,7 +41,7 @@ async def lifespan(app):
             col.query(query_embeddings=[[0.0] * (EMBED_DIMS - 1) + [1.0]], n_results=1)
         except Exception as e:   # noqa: BLE001
             log.warning("warm-up failed: %s", e)
-    log.info("ready: %s | data %s | embeddings %s | chat %r", store.counts(), config.DATA, EMBED_MODEL, config.CHAT_MODEL)
+    log.info("ready: %s | maia-db | embeddings %s | chat %r", store.counts(), EMBED_MODEL, config.CHAT_MODEL)
     STATE["usage"] = usage_store.get().check(require_mount=os.environ.get("USAGE_REQUIRE_MOUNT") == "1")
     (log.info if STATE["usage"]["ok"] else log.error)("question log: %s", STATE["usage"])
     log.info("login: %s", ("Auth0 " + auth.settings().domain + (" NOT READY: missing " + ", ".join(auth.problems()) if auth.problems() else ""))
@@ -115,7 +115,7 @@ SOURCE_READING = ("via", "earlier")   # where each source came from (prompts.sou
 
 
 def is_admin(request):
-    """kai-admin. The roles come from the login check (nginx sets X-Auth-Roles after /auth/check; the browser can't)."""
+    """eu-admin. The roles come from the login check (nginx sets X-Auth-Roles after /auth/check; the browser can't)."""
     return auth.ADMIN_ROLE in {r.strip() for r in (request.headers.get("x-auth-roles") or "").split(",")}
 
 
@@ -392,7 +392,7 @@ async def _admin_rows(request, kind, limit, format, cols, fill=None):
         for r in rows:
             w.writerow([_csv_cell(r.get(c)) for c in cols])
         return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f"attachment; filename=kai_{kind}.csv"})
+                        headers={"Content-Disposition": f"attachment; filename=maia_{kind}.csv"})
     return {kind: rows}
 
 

@@ -169,7 +169,7 @@ Return JSON only. Fields:
   posts: "what does X write on LinkedIn", "only their own posts").
 - sql_mode: "table" for aggregate/ranking/list questions over the facts tables, "member" for facts about specific MEPs, else null.
 - member_names: MEPs named (as written). Use the hint list when it matches. MEPs' names are often written with the surname in
-  capitals ("Mika AALTOLA"); people may write any case, a surname alone or a misspelling: copy what they wrote.
+  capitals ("Erika MUSTERFRAU"); people may write any case, a surname alone or a misspelling: copy what they wrote.
 - follows_member: when earlier turns were about particular MEP(s) and this question names nobody new. true = it continues about them
   ("and on X?", "what about tobacco?", "what are the main criticisms?"). false = it is plainly about everyone or another group ("who has
   the most followers?", "which MEPs post about farming?", "across all MEPs"). null = you can't tell, or no MEP was being discussed.
@@ -324,32 +324,38 @@ Rules:
   include "tobacco" in suggested_sources (plus the comment sources when the question is about what commenters say).""").replace("<<members_not_records>>", MEMBERS_NOT_RECORDS))
 
 
+# the question's language's words (country file), as one regex alternative. An empty list must match nothing: an empty
+# alternative matches EVERY question (MAIA, 25 Nov: every question read as pointing back at a list)
+_lang = lambda key: "|".join(map(re.escape, LANG.get(key) or [])) or "(?!)"   # noqa: E731
+
+
 # a question can refer to the list on screen only with a word that points back; without one, a list reference from the router is
 # ignored ("what societal issues are THE members interested in?" was read as the 18 listed above, 3 of 3 times, 30 Oct)
 POINT_BACK = re.compile(r"\b(these|those|them|they|their|theirs|above|listed|the others|the rest|both|each of|all of|ones?|"
                         r"first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))\b|"
-                        + "|".join(map(re.escape, LANG["point_back_words"])), re.I)
+                        + _lang("point_back_words"), re.I)
 POINT_TO_LIST = re.compile(r"\b(these|those)\s+(members?|people|politicians|ones|names)\b|"
                            r"\b(which|who|how many|any|all|some|each|one|two|three|most|none)\s+(of|among|from)\s+them\b|"
                            r"\b(which|who|how many|any|all|some|each|most|none)\s+(of|among|from)\s+(these|those)"
                            r"(?=\s*(?:[?,.]|$)|\s+(?:are|were|is|was|have|has|do|does|did|can|could|would|will|should)\b)|"
-                           r"\b(listed|mentioned)\s+above\b|" + "|".join(map(re.escape, LANG["list_words"])), re.I)
+                           r"\b(listed|mentioned)\s+above\b|" + _lang("list_words"), re.I)
 POSITION_WORDS = re.compile(r"\b(\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|top|bottom)\b|"
-                            + "|".join(map(re.escape, LANG["position_words"])), re.I)
+                            + _lang("position_words"), re.I)
 EXCEPT_WORDS = re.compile(r"\b(except|other than|apart from|but not|besides|excluding|the others|the rest|remaining)\b|"
-                          + "|".join(map(re.escape, LANG["except_words"])), re.I)
+                          + _lang("except_words"), re.I)
 # a question that says who it is about, by its own group ("the members", "all MPs") or by a member's name ("what about X?"), is
 # about them, not the list on screen (30 Oct: "what societal issues are the members interested in?" was read as the 18 listed above).
 # A follow-up that says neither ("how many are from Chugoku?") stays on the list when the reading says so (11 Nov: requiring a
 # pointing word dropped the list and counted all 27 in Chugoku).
-OWN_GROUP = re.compile(r"\b(members?|MPs?|politicians?|lawmakers?|legislators?|everyone|everybody)\b|"
-                       + "|".join(map(re.escape, LANG["own_group_words"])), re.I)
+# "member state(s)" is a country, never the group (MAIA, 25 Nov: "how many MEPs per member state" read as "the members state …")
+MEMBER = r"members?(?!\s+states?\b)"
+OWN_GROUP = re.compile(r"\b(" + MEMBER + r"|MEPs?|MPs?|politicians?|lawmakers?|legislators?|everyone|everybody)\b|"
+                       + _lang("own_group_words"), re.I)
 LISTED = "[Listed under this answer, in order:"   # the panel appends this to each answer in the history (tail.html)
 # Readings made by code, whatever the AI returned (19 Nov: each came out differently in one run of two). Words of the question's
 # language come from the country file.
-_lang = lambda key: "|".join(map(re.escape, LANG.get(key) or [])) or "(?!)"   # noqa: E731
 # what members themselves said: a group noun + a saying verb, "their own words", "in the news"; never a question about commenters
-OWN_WORDS = re.compile(r"\b(?:members?|MPs?|politicians?|lawmakers?|legislators?)\s+(?:themselves\s+)?(?:have\s+|has\s+|had\s+|did\s+|do\s+)?"
+OWN_WORDS = re.compile(r"\b(?:" + MEMBER + r"|MEPs?|MPs?|politicians?|lawmakers?|legislators?)\s+(?:themselves\s+)?(?:have\s+|has\s+|had\s+|did\s+|do\s+)?"
                        r"(?:said|say|says|stated|state|states|wrote|written|write|argued|argue|claimed|claim)\b|"
                        r"\b(?:their|his|her)\s+own\s+(?:words|statements|views|positions)\b|\bin the news\b|" + _lang("own_words_words"), re.I)
 COMMENTERS = re.compile(r"\bcomment(?:s|ers?)?\b|" + _lang("commenter_words"), re.I)
@@ -525,7 +531,7 @@ POINTS_AT_MEMBER = re.compile(r"\b(that|him|her|his|she|he|the same)\b", re.I)
 # a word that points back at the members being discussed: with one new name in a comparison it means "X and them" ("How does X
 # compare with them?" compared X with nobody, 19 Nov)
 POINTS_AT_GROUP = re.compile(r"\b(them|they|their|those|these|both|the others|the rest)\b|"
-                             + "|".join(map(re.escape, LANG["point_back_words"])), re.I)
+                             + _lang("point_back_words"), re.I)
 
 
 CLEARED_NOTE = ("The user has just cleared these filters: {}. Earlier turns no longer apply to them: don't carry them over, and leave them out of "

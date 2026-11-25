@@ -55,8 +55,8 @@ def test_names(st):
     m = st.members[0]
     given, surname = S.name_parts(m["name_en"])
     assert surname and surname == surname.upper()
-    assert S.name_parts("Esther HERRANZ GARCÍA") == ("Esther", "HERRANZ GARCÍA")
-    assert S.name_parts("Mika AALTOLA") == ("Mika", "AALTOLA")
+    assert S.name_parts("Erika MUSTER FRAU") == ("Erika", "MUSTER FRAU")   # (invented names: none of an MEP in tests or code)
+    assert S.name_parts("Jan MUSTERMANN") == ("Jan", "MUSTERMANN")
     found, unclear = st.resolve_map([m["name_en"], m["name_en"].lower()])
     assert set(found.values()) == {m["member_id"]} and not unclear
     found, _ = st.resolve_map([surname.title()])

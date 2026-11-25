@@ -37,9 +37,9 @@ router = APIRouter()
 
 COOKIE = "__session"          # Firebase Hosting strips every other cookie
 LOGIN_SECONDS = 600           # time allowed between /auth/login and the callback
-DEFAULT_ROLES_CLAIM = "https://kai/roles"
-DEFAULT_ALLOWED_ROLES = "kai-admin,kai-user"
-ADMIN_ROLE = "kai-admin"
+DEFAULT_ROLES_CLAIM = "https://eu-dashboard/roles"   # the EU dashboard's Auth0 app (hosting/auth0/provision.py)
+DEFAULT_ALLOWED_ROLES = "eu-admin,eu-user"
+ADMIN_ROLE = "eu-admin"
 HTTP_TRANSPORT = None         # tests put an httpx.MockTransport here (no network)
 _JWKS = {}                    # domain -> jwt.PyJWKClient (keeps the tenant's signing keys between logins)
 

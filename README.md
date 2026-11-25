@@ -54,12 +54,21 @@ Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: 
    - checked notes (`edge_cases`): shown when their MEP is in scope or their words are in the question.
    - comment tags: ordering only (specific comments first as quotes, `SPECIFIC_FIRST`), never counted.
    - every searchable item now carries the MEP's name.
-5. KAI's offline tests (`tests/test_offline.py`) still build SQLite + Chroma: to be ported to the EU sample.
+5. KAI's offline tests, ported (done, 25 Nov): `tests/test_offline.py`, 35 tests in KAI's families on the sample, no paid
+   calls (the router, embedding, answer, fact check and relevance check are stubs). Every number is checked against the data
+   (a direct count in maia-db, or the dashboard's people.json), never written into the test. Includes the no-leak matrix
+   (every path x every kind of who x every filter, ~400 combinations, and what the answer model finally reads) and the
+   dashboard as ground truth. KAI's own file is kept in `tests/kai_reference/` (not run). What the port found and fixed:
+   an empty word list in eu.json matched every question (all read as pointing back at a list); "member state" read as
+   "the members state …" (own words); the API crashed at start-up (a removed setting); the login expected KAI's roles; the
+   country background ignored "Search in"; "only their own posts" still attached tobacco evidence; MEP names in code examples.
 
 ## Tests
 
 ```
 cd maia-api
-../.venv/bin/python -m pytest tests/test_store.py tests/test_eu_filters.py tests/test_pipeline.py -q   # needs maia-db/local_db.sh start + the sample loaded
+../.venv/bin/python -m pytest tests/test_store.py tests/test_eu_filters.py tests/test_pipeline.py tests/test_offline.py -q
 ../.venv/bin/python tests/test_auth.py                 # login, offline
 ```
+The first line needs maia-db/local_db.sh start and the 5-MEP sample loaded (maia-ingest --members 256810,256807,256869,197475,257081
+--embed stub). About 3 minutes, mostly the no-leak matrix.

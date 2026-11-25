@@ -533,16 +533,17 @@ FILTER_PART = {"party": "members", "ep_group": "members", "member_state": "membe
 # ---------------------------------------------------------------- member records and tables: what each filter allows
 # section of a member record -> the kinds of filter it can't satisfy, so it is left out. Who someone is holds under every filter. Where a
 # section has dates or platforms, the record also narrows it (evidence by date, per-platform lines by platform).
+# "own_posts_only" ("only their own posts"): the record keeps who they are and their platform figures, nothing else
 RECORD_SECTIONS = {
     "identity":         (),
     "not_analysed":     (),
-    "tobacco_summary":  ("platform", "stance", "period", "evidence", "comment_point"),   # all-time totals of all evidence
+    "tobacco_summary":  ("platform", "stance", "period", "evidence", "comment_point", "own_posts_only"),   # all-time totals of all evidence
     "followers":        ("stance", "period", "evidence"),
-    "comment_overview": ("platform", "stance", "period", "evidence"),                    # all platforms, all stances, the whole period
-    "comment_counts":   ("stance", "period", "evidence"),
-    "mood":             ("stance", "period", "evidence"),
-    "evidence_lines":   ("platform", "stance", "comment_point"),
-    "votes":            ("platform", "stance", "comment_point", "evidence"),   # roll-call votes: dated, no platform, no commenter stance
+    "comment_overview": ("platform", "stance", "period", "evidence", "own_posts_only"),   # all platforms, all stances, the whole period
+    "comment_counts":   ("stance", "period", "evidence", "own_posts_only"),
+    "mood":             ("stance", "period", "evidence", "own_posts_only"),
+    "evidence_lines":   ("platform", "stance", "comment_point", "own_posts_only"),
+    "votes":            ("platform", "stance", "comment_point", "evidence", "own_posts_only"),   # roll-call votes: dated, no platform, no commenter stance
 }
 
 
