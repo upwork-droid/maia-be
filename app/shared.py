@@ -12,7 +12,7 @@ _APP = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_dotenv():
-    """maia-api/.env (KEY=value lines) -> os.environ. For the API keys the .env wins over the shell (e.g. an older
+    """maia-be/.env (KEY=value lines) -> os.environ. For the API keys the .env wins over the shell (e.g. an older
     OPENAI_API_KEY exported in ~/.zshrc); other settings can still be overridden on the command line (CHAT_MODEL=... ).
     There is no .env in the container: Cloud Run's env vars apply there."""
     p = os.path.join(os.path.dirname(_APP), ".env")
@@ -38,6 +38,9 @@ EMBED_DIMS = 1024
 CARDS = "cards"
 COMMENTS = "comments"
 PLATFORM_CARDS = "platform_cards"   # MAIA: per-platform cards (LinkedIn first)
+# the platforms whose post TEXTS MAIA holds (platform_posts / platform_cards; maia-ingest OWN_POSTS): one list for every rule and text
+OWN_POST_PLATFORMS = ("LinkedIn", "X")
+OWN_POST_WORDS = " and ".join(OWN_POST_PLATFORMS)   # "LinkedIn and X"
 PLATFORM_POSTS = "platform_posts"   # MAIA: single posts (LinkedIn first)
 
 # the four "Search in" sources of the chat panel

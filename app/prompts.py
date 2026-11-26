@@ -3,6 +3,7 @@ import re
 
 from .country import INST, LANG, fill
 from .scope import model_lines, theme_stats_allowed
+from .shared import OWN_POST_WORDS
 
 SYSTEM = fill("""You answer questions about Members of <<chamber_of_country>> (MEPs, <<year>>) for researchers, using ONLY the numbered
 context below. Rules:
@@ -21,7 +22,7 @@ context below. Rules:
 - A comment's stance is its own: comments from a "mixed" theme are mixed views. Quote one as praise or criticism only when the
   comment itself clearly praises or criticises; otherwise present it as a mixed view or leave it out. (Questions about criticism
   or praise include mixed themes because criticism often sits there.)
-- Items marked "own_posts" are the MEP's OWN posts on that platform (LinkedIn now) and the summary of them: what the MEP writes
+- Items marked "own_posts" are the MEP's OWN posts on that platform (<<own_post_platforms>>) and the summary of them: what the MEP writes
   and who engages with it (named engagers are public reactions to their posts). Say "on LinkedIn, X writes …" or "X's LinkedIn
   posts are mostly about …"; never present them as what commenters say, and never present commenters' words as the MEP's.
 - Comment cards, comment themes and comments are WHAT COMMENTERS SAY on the member's own posts, not facts about the member. Say
@@ -196,7 +197,7 @@ SOURCE_LABELS = {"facts": "Member cards", "tobacco": "Member cards", "comment_ca
                  "posts": "Their posts"}   # the panel's "Search in"
 
 OUT_OF_SCOPE = (f"I can only answer questions about what this dashboard holds on the Members of the {INST['chamber']}: their "
-                "tobacco evidence, what commenters say on their social media (on any topic), their LinkedIn posts and their profile facts. "
+                f"tobacco evidence, what commenters say on their social media (on any topic), their {OWN_POST_WORDS} posts and their profile facts. "
                 "For example: \"Which EPP MEPs have strong tobacco industry ties?\" or \"What do commenters criticise the President of the "
                 "Parliament for?\" Choose \"Comments\" under \"Search in\" to search what commenters say about any topic.")
 NO_MEMBERS = "No MEPs match: {who}. Try again without one of these filters."

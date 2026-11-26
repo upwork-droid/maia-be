@@ -1,6 +1,6 @@
 """Offline test of the Auth0 login (app/auth.py): no Auth0 tenant, no network, nothing deployed.
 
-  cd maia-api && ../.venv/bin/python tests/test_auth.py
+  cd maia-be && ../.venv/bin/python tests/test_auth.py
 
 Auth0 is played by a local RSA key (the tenant's signing key) and a fake token endpoint, so the whole login runs as in production:
 /auth/login -> (Auth0) -> /auth/callback -> session cookie -> /auth/check (what nginx asks) -> /api/me -> /auth/logout. Also checked:

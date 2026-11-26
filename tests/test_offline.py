@@ -1,7 +1,7 @@
 """Offline test of the whole MAIA backend: no OpenAI calls, no credits, nothing deployed. KAI's tests/test_offline.py, ported to
 the EU (KAI's own file: tests/kai_reference/, for reference only).
 
-  cd maia-api && ../.venv/bin/python -m pytest tests/test_offline.py -q      (needs maia-db/local_db.sh start + the sample loaded)
+  cd maia-be && ../.venv/bin/python -m pytest tests/test_offline.py -q      (needs maia-db/local_db.sh start + the sample loaded)
 
 It runs against the local 5-MEP sample in maia-db (maia-ingest --embed stub: repeatable fake vectors, so search ranking is random:
 this tests the logic, not answer quality). The OpenAI calls (question embedding, router, answer, fact check, relevance check) are
@@ -29,8 +29,9 @@ import psycopg
 import pytest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-URL = os.environ.setdefault("MAIA_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia")
-ADMIN = os.environ.get("MAIA_ADMIN_URL", "postgresql://postgres:maia-local@localhost:5433/maia")   # local only: test rows
+# the tests' own database (maia-db: bash local_db.sh test-db), never the real data: set here, whatever MAIA_DATABASE_URL says
+URL = os.environ["MAIA_DATABASE_URL"] = os.environ.get("MAIA_TEST_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia_test")
+ADMIN = os.environ.get("MAIA_ADMIN_URL", "postgresql://postgres:maia-local@localhost:5433/maia_test")   # local only: test rows
 SOURCE = os.path.expanduser(os.environ.get("MAIA_SOURCE", "~/Desktop/November 2026/EU_TPD_dashboard"))
 TMP = tempfile.mkdtemp(prefix="maia-offline-")
 os.environ.update({"CHAT_MODEL": "stub-model", "OPENAI_CHAT_MODEL": "stub-model", "RATE_LIMIT_PER_MIN": "1000",
@@ -40,7 +41,7 @@ os.environ.pop("SERVE_SITE", None)
 try:
     psycopg.connect(URL, connect_timeout=2).close()
 except psycopg.OperationalError:
-    pytest.skip("the local maia-db isn't running (maia-db/local_db.sh start)", allow_module_level=True)
+    pytest.skip("the tests' database isn't there (maia-db: bash local_db.sh start && bash local_db.sh test-db)", allow_module_level=True)
 
 from fastapi.testclient import TestClient   # noqa: E402
 
@@ -91,14 +92,22 @@ async def stub_verify(text, msgs):
     return {"checked": True, "unsupported": [], "ms": 1}
 
 
+TEST_SETTINGS = {"CHAT_MODEL": "stub-model", "ROUTER_MODEL": "stub-model", "RATE_LIMIT_PER_MIN": 1000, "TOPIC_JUDGE": True}
+
+
 @pytest.fixture(scope="module")
 def c():
     saved = (router.llm_route, ST.Store.embed_query, answer.stream, R.judge_topic, verify.check, usage_store._store)
+    saved_cfg = {k: getattr(config, k) for k in TEST_SETTINGS}
     router.llm_route, ST.Store.embed_query, answer.stream, R.judge_topic, verify.check = stub_llm_route, stub_embed, stub_stream, stub_judge, stub_verify
     usage_store._store = None
+    for k, v in TEST_SETTINGS.items():   # set here: another test file may have loaded the settings before this file set the environment
+        setattr(config, k, v)
     with TestClient(main.app, headers=ADMIN_H) as client:
         yield client
     router.llm_route, ST.Store.embed_query, answer.stream, R.judge_topic, verify.check, usage_store._store = saved
+    for k, v in saved_cfg.items():
+        setattr(config, k, v)
 
 
 @pytest.fixture(scope="module")
@@ -741,3 +750,11 @@ def test_no_member_names_in_the_code():
         text = open(fp, encoding="utf-8").read()
         hits += [f"{os.path.basename(fp)}: {n}" for n in names if n in text]
     assert not hits, hits[:5]
+
+
+def test_own_post_platforms_said_the_same_everywhere():
+    """The platforms whose post texts MAIA holds: one list (shared.py), the same in the instructions, the limit and the replies."""
+    from app import country, shared
+    assert country.TOKENS["own_post_platforms"] == shared.OWN_POST_WORDS
+    assert shared.OWN_POST_WORDS in prompts.OUT_OF_SCOPE and "{" not in prompts.OUT_OF_SCOPE
+    assert shared.OWN_POST_WORDS in router.SYSTEM and shared.OWN_POST_WORDS in prompts.SYSTEM and shared.OWN_POST_WORDS in router.LIMIT_OWN_POSTS

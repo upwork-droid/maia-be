@@ -2,20 +2,21 @@
 local_db.sh, 5 MEPs loaded by maia-ingest); skipped when it isn't running. No OpenAI calls: query vectors are taken from
 the stored ones.
 
-  MAIA_DATABASE_URL=postgresql://maia_read:local-read@localhost:5433/maia ../.venv/bin/python -m pytest tests/test_store.py
+  ../.venv/bin/python -m pytest tests/test_store.py      (maia-db: bash local_db.sh test-db first)
 """
 import os
 
 import psycopg
 import pytest
 
-URL = os.environ.setdefault("MAIA_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia")
+# the tests' own database (maia-db: bash local_db.sh test-db), never the real data: set here, whatever MAIA_DATABASE_URL says
+URL = os.environ["MAIA_DATABASE_URL"] = os.environ.get("MAIA_TEST_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia_test")
 os.environ.setdefault("OPENAI_API_KEY", "not-used")   # the embedder is built but never called here
 
 try:
     psycopg.connect(URL, connect_timeout=2).close()
 except psycopg.OperationalError:
-    pytest.skip("the local maia-db isn't running (maia-db/local_db.sh start)", allow_module_level=True)
+    pytest.skip("the tests' database isn't there (maia-db: bash local_db.sh start && bash local_db.sh test-db)", allow_module_level=True)
 
 from app import store as S   # noqa: E402
 from app.shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_POSTS   # noqa: E402

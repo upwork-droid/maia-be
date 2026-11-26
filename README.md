@@ -1,4 +1,4 @@
-# maia-api
+# maia-be
 
 MAIA's question-answering service: a copy of KAI's `6_chatbot/app` (commit 13aa1cf, see `ORIGIN.txt`), moved from SQLite +
 Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: it connects as `maia_read`.
@@ -66,7 +66,7 @@ Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: 
 ## Tests
 
 ```
-cd maia-api
+cd maia-be
 ../.venv/bin/python -m pytest tests/test_store.py tests/test_eu_filters.py tests/test_pipeline.py tests/test_offline.py -q
 ../.venv/bin/python tests/test_auth.py                 # login, offline
 ```

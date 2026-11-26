@@ -1,12 +1,12 @@
-"""Runtime settings, all from environment variables (Cloud Run: --set-env-vars / --set-secrets; locally: maia-api/.env)."""
+"""Runtime settings, all from environment variables (Cloud Run: --set-env-vars / --set-secrets; locally: maia-be/.env)."""
 import os
 
-from . import shared  # noqa: F401  (loads maia-api/.env)
+from . import shared  # noqa: F401  (loads maia-be/.env)
 
 # where the question log is kept when USAGE_DIR isn't set (Cloud Run: USAGE_DIR = the private bucket's folder)
 DATA = os.environ.get("MAIA_DATA") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 
-# maia-db, read only: maia_read's connection (Cloud Run: a secret; locally: maia-api/.env), e.g.
+# maia-db, read only: maia_read's connection (Cloud Run: a secret; locally: maia-be/.env), e.g.
 # postgresql://maia_read:...@localhost:5433/maia. The API reads the views in schema api (maia-db migration 008).
 DATABASE_URL = os.environ.get("MAIA_DATABASE_URL", "")
 # vector search: candidates the index looks at (and, for comments without a member filter, re-ranked exactly) per query

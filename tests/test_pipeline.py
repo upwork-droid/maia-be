@@ -12,13 +12,14 @@ import re
 import psycopg
 import pytest
 
-URL = os.environ.setdefault("MAIA_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia")
+# the tests' own database (maia-db: bash local_db.sh test-db), never the real data: set here, whatever MAIA_DATABASE_URL says
+URL = os.environ["MAIA_DATABASE_URL"] = os.environ.get("MAIA_TEST_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia_test")
 os.environ.setdefault("OPENAI_API_KEY", "not-used")
 os.environ["TOPIC_JUDGE"] = "0"   # the relevance check is an AI call
 try:
     psycopg.connect(URL, connect_timeout=2).close()
 except psycopg.OperationalError:
-    pytest.skip("the local maia-db isn't running (maia-db/local_db.sh start)", allow_module_level=True)
+    pytest.skip("the tests' database isn't there (maia-db: bash local_db.sh start && bash local_db.sh test-db)", allow_module_level=True)
 
 from app import prompts, retriever as R, router, store as ST   # noqa: E402
 from app import config   # noqa: E402
@@ -125,13 +126,17 @@ def test_named_mep_gets_their_posts(st):
     assert all(p["md"]["member_id"] == mid for p in posts) and "own_posts" in context
     assert not res.get("scope_drops")
     rows = {r["member_id"]: r for r in res["stakeholders"]}
-    assert rows[mid]["posts"] == "LinkedIn"   # their own column in the sources table
+    have = set(st.q("SELECT DISTINCT platform AS p FROM platform_posts_search WHERE member_id = ?", [int(mid)]) and
+               [r["p"] for r in st.q("SELECT DISTINCT platform AS p FROM platform_posts_search WHERE member_id = ?", [int(mid)])])
+    assert set(rows[mid]["posts"].split(", ")) <= have and rows[mid]["posts"]   # their own column in the sources table
 
 
 def test_own_posts_rules(st):
     mid = linkedin_mep(st)
     assert not own(run(st, route(st, "overview", member_ids=[mid], sentiment=["critical"]))[0]["passages"])   # a stance is the commenters'
-    assert not own(run(st, route(st, "overview", member_ids=[mid], platform=["X"]))[0]["passages"])           # another platform
+    assert not own(run(st, route(st, "overview", member_ids=[mid], platform=["Instagram"]))[0]["passages"])   # a platform without own posts
+    xonly = own(run(st, route(st, "overview", member_ids=[mid], platform=["X"]))[0]["passages"])
+    assert all(p["md"]["platform"] == "X" for p in xonly)                                                       # one platform: only its posts
     res, _ = run(st, route(st, "overview", member_ids=[mid], date_from="2026-03-01", date_to="2026-06-30"))
     posts = own(res["passages"])
     assert posts and all(p["md"]["category"] == "post" and "2026-03-01" <= p["md"]["date"] <= "2026-06-30" for p in posts)
@@ -150,7 +155,7 @@ def test_topic_words_find_posts(st):
 
 
 # ---------------------------------------------------------------- votes, country background, checked notes (step 4)
-ADMIN = os.environ.get("MAIA_ADMIN_URL", "postgresql://postgres:maia-local@localhost:5433/maia")   # local only: a test note
+ADMIN = os.environ.get("MAIA_ADMIN_URL", "postgresql://postgres:maia-local@localhost:5433/maia_test")   # local only: a test note
 
 
 def test_votes_table(st):

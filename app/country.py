@@ -16,6 +16,7 @@ TOKENS = {
     "members": str(INST["members"]), "analysed_members": str(INST["analysed_members"]), "year": str(INST["year"]), "last_election": INST["last_election"],
     "language": LANG["name"], "original_label": LANG["original_label"],
     "searched_members": str(INST["searched_members"]), "searched_countries": ", ".join(INST["searched_countries"]),
+    "own_post_platforms": "LinkedIn and X",   # (shared.OWN_POST_WORDS; country.py can't import shared: shared imports this file)
 }
 _TOKEN = re.compile(r"<<(\w+)>>")
 

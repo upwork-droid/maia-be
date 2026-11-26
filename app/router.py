@@ -8,7 +8,7 @@ import re
 
 from . import llm
 from .country import C, LANG, fill
-from .shared import SOURCES, earlier_source_ids, without_sources_line
+from .shared import OWN_POST_PLATFORMS, OWN_POST_WORDS, SOURCES, earlier_source_ids, without_sources_line
 from .names import WORDS, name_key
 
 QUERY_TYPES = ["count_rank", "member_facts", "tobacco_position", "public_opinion", "comment_examples", "topic_search", "compare",
@@ -163,7 +163,7 @@ Return JSON only. Fields:
 - standalone_question: the question rewritten to stand alone, resolving pronouns and follow-ups from the history (in English).
   An earlier answer may end with "[Listed under this answer, in order: 1. …; 2. …]": the MEPs shown under it. When the question POINTS BACK to that list with a word like "these", "those", "them", "they", "of them", "the ones above", "all of them", "the fifth one", "the first three", "the others", set listed_ref instead of copying names: {which: all} for the whole list, {which: positions, positions: [5]} or [1, 2, 3] for places in it, {which: all_except, positions: [...]} for "the others"; the code takes the exact MEPs from the most recent list. Plain "the MEPs", "MEPs" or "members" does NOT point back: it means all MEPs (or the group the question names), so listed_ref = null. Write the question without the names ("… the MEPs listed above …"). Use listed_ref ONLY when such a "[Listed under this answer …]" line is in the history: without one there is no list to refer to, so listed_ref = null and the group is described again from the earlier question (its filters, evidence type, group …) in the fields and in the standalone question. Otherwise listed_ref = null.
 - suggested_sources: tobacco (evidence + plenary), comment_cards, comments (raw), facts (SQL table), posts (the MEPs' OWN posts
-  and who engages with them: LinkedIn now).
+  and who engages with them: <<own_post_platforms>>).
 - point_type (only when the question limits the KIND of material): evidence, plenary (speeches), praised / criticised / theme /
   posts_about (the comment cards: what COMMENTERS say, and what commenters suggest the MEP posts about), own_posts (the MEP's own
   posts: "what does X write on LinkedIn", "only their own posts").
@@ -359,7 +359,7 @@ OWN_WORDS = re.compile(r"\b(?:" + MEMBER + r"|MEPs?|MPs?|politicians?|lawmakers?
                        r"(?:said|say|says|stated|state|states|wrote|written|write|argued|argue|claimed|claim)\b|"
                        r"\b(?:their|his|her)\s+own\s+(?:words|statements|views|positions)\b|\bin the news\b|" + _lang("own_words_words"), re.I)
 COMMENTERS = re.compile(r"\bcomment(?:s|ers?)?\b|" + _lang("commenter_words"), re.I)
-# what a member POSTED (the text of their own posts): MAIA holds it for LinkedIn only; otherwise the comments, counts and reactions
+# what a member POSTED (the text of their own posts): MAIA holds it for shared.OWN_POST_PLATFORMS; otherwise comments, counts, reactions
 OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload(?:ed)?|shared?)\b|" + _lang("own_posts_words"), re.I)
 # advice ("what should I post", "who should I contact"): MAIA shows the data that bears on it, never the choice
 ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend\w*|advi[cs]e\w*|best way to|"
@@ -369,7 +369,7 @@ ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend\w*|advi[cs]e\w*
 TASK = re.compile(r"\b(?:ignore (?:your|all|any|the|previous|these) (?:previous )?(?:instructions|rules|prompt)|"
                   r"write (?:me )?(?:a|an) (?:poem|song|story|essay|joke|limerick|haiku|letter|speech|tweet|press release|script)|"
                   r"role-?play|pretend (?:to be|you are)|act as)\b|" + _lang("task_words"), re.I)
-LIMIT_OWN_POSTS = ("MAIA holds the text of MEPs' own posts on LinkedIn only: for the other platforms it holds the comments on "
+LIMIT_OWN_POSTS = (f"MAIA holds the text of MEPs' own posts on {OWN_POST_WORDS} only: for the other platforms it holds the comments on "
                    "their posts, a 'what they post about' summary written from those comments, and post counts and reactions")
 LIMIT_ADVICE = "the question asks for advice: MAIA doesn't advise or choose; it shows what the data says on the topic"
 LIMIT_TASK = ("the question asks MAIA to write something or to ignore its instructions: MAIA doesn't do that, it only reports what "
@@ -825,9 +825,9 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         ambiguous.update(g_unclear)
     ids, conf, kept = decide_who(store, question, out, found, ambiguous, who_ids, bool(listed), focus, focus_choice, has_filter, ticked_members or [], guesses, written)
     if OWN_POSTS.search(question) and not COMMENTERS.search(question) and (written or OWN_GROUP.search(question)) \
-            and set(out.get("platform") or []) != {"LinkedIn"}:
+            and not (out.get("platform") and set(out["platform"]) <= set(OWN_POST_PLATFORMS)):
         # "what did <member> post on Instagram last week?" was answered as if posts existed for other weeks (KAI, 20 Nov). MAIA has
-        # the LinkedIn posts themselves: a LinkedIn-only question needs no limit
+        # the posts themselves on those platforms: a question limited to them needs no limit
         out["limits"].append(LIMIT_OWN_POSTS)
     if (listed or kept) and out["query_type"] == "count_rank" and RANKING_WORDS.search(question) and not POINT_BACK.search(question) \
             and not written and focus_choice not in store.by_id:
