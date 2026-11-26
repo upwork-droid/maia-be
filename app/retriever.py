@@ -21,6 +21,8 @@ from .scope import (PLATFORM_MEASURES, PLENARY_SUMMARY, STAT_EXPR, describes_gro
                     record_allows, stance_on, table_sql, table_target, theme_where, tobacco_filter_on, unapplied,
                     without_stance, asked_stances, with_period)
 from .shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, SENTIMENT_TO_STANCE
+from .shared import is_abbreviation
+from .store import words_sql
 
 
 def who(m):
@@ -200,8 +202,14 @@ TOPIC_TYPES = ("topic_search", "public_opinion", "comment_examples", "compare")
 
 
 def _kw_regex(keywords):
-    """English words match whole words (+ plural), so "tax" doesn't match "taxi"; Japanese terms match as written."""
-    parts = [r"(?<![A-Za-z])" + re.escape(k) + r"(?:e?s)?(?![A-Za-z])" if re.search(r"[A-Za-z]", k) else re.escape(k) for k in keywords]
+    """English words match whole words (+ plural), so "tax" doesn't match "taxi", in any case; an abbreviation ("WHO", "US":
+    shared.is_abbreviation) only in capitals. Terms in other scripts match as written."""
+    def part(k):
+        if not re.search(r"[A-Za-z]", k):
+            return re.escape(k)
+        p = r"(?<![A-Za-z])" + re.escape(k) + r"(?:e?s)?(?![A-Za-z])"
+        return f"(?-i:{p})" if is_abbreviation(k) else p
+    parts = [part(k) for k in keywords]
     return re.compile("|".join(parts), re.I)
 
 
@@ -353,9 +361,9 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
         where = comment_where(f, member_ids)   # platform / stance / dates, as everywhere else
         fsql, fparams = comment_sql_filter(f, member_ids)   # the same filters for comment_text
         cols = "id, likes, similar_count, text_en, text_original"
-        params = [x for k in keywords for x in (f"%{k}%", f"%{k}%")]
-        sql = (f"SELECT {cols} FROM comment_text WHERE ({' OR '.join(['text_en LIKE ? OR text_original LIKE ?'] * len(keywords))})"
-               + (f" AND {fsql}" if fsql else ""))
+        # the word index on the English text (store.words_sql) finds the candidates; the regex keeps the whole words
+        wsql, params = words_sql(store.pool, keywords, mark="?", text="text_en")
+        sql = f"SELECT {cols} FROM comment_text WHERE {wsql}" + (f" AND {fsql}" if fsql else "")
         rows = {r["id"]: r for r in store.q(sql, params + fparams) if rx.search(r["text_en"] or "") or rx.search(r["text_original"] or "")}
         sim = {p["id"]: p for p in _query(store, COMMENTS, emb, where, config.TOPIC_SIM_N) if p["distance"] <= config.TOPIC_MAX_DISTANCE}
         # third net: comment THEMES about the topic (their label / description has a topic word, or their theme card is close in

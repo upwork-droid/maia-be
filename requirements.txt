@@ -6,3 +6,4 @@ uvicorn[standard]==0.54.0
 pydantic==2.14.1
 numpy==2.4.6
 PyJWT[crypto]==2.15.1   # Auth0 login: checks the ID token's RS256 signature (app/auth.py)
+httpx==0.28.1           # the Auth0 login (app/auth.py): token exchange, signing keys

@@ -1,0 +1,2 @@
+# Local tools only (the inspector), never in the container: ../.venv/bin/pip install -r requirements-dev.txt
+streamlit==1.66.0

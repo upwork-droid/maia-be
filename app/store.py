@@ -20,7 +20,7 @@ from . import config
 from .country import C, LANG
 from .names import NameIndex, clean_name, name_key
 from .shared import (CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, PARTY_TITLE_EN, PLATFORM_CARDS, PLATFORM_POSTS, Embedder,
-                     normalise_name)
+                     is_abbreviation, normalise_name)
 
 # party titles as the router words them -> the Japanese titles as printed (exact match: 幹事長 is not 副幹事長 or 幹事長代理)
 GENERIC_NAME_WORDS = {"committee", "committees", "special", "standing", "house", "council"}
@@ -79,6 +79,41 @@ def pg_sql(sql):
     """KAI's SQLite SQL -> Postgres: ? placeholders -> %s (a literal % doubled), LIKE -> ILIKE (SQLite's LIKE ignores case,
     Postgres' doesn't). The rest is common SQL; round(float, n) and in_period() are in schema api (migration 008)."""
     return _LIKE.sub("ILIKE", sql.replace("%", "%%").replace("?", "%s"))
+
+
+def words_sql(pool, words, mark="%s", text="document"):
+    """The rows whose text names any of the words or phrases -> (SQL, params), `mark` the placeholder ("?" for SQL that goes
+    through pg_sql). Searched in the tsv column (migrations 005 / 006 / 016: each text's words cut to their roots, "committees"
+    -> "committe", with a GIN index), so 12M comments aren't read one by one. Each word also matches with -s / -es on the end,
+    as _kw_regex (retriever) does, which then keeps the whole words; so this finds at least what reading the text would. A word
+    the index leaves out (stop words only: "who", "us") is looked for in the text itself: slow on comments, but nothing lost;
+    an abbreviation (shared.is_abbreviation: "WHO", "US") only in capitals."""
+    words = [w for w in dict.fromkeys((w or "").strip() for w in words) if w]
+    if not words:
+        return "FALSE", []
+    unsearchable = {r["w"] for r in pool.rows("SELECT w FROM unnest(%s::text[]) w "
+                                              "WHERE numnode(phraseto_tsquery('english', w)) = 0", [words])}
+    query = lambda ws: "(" + " || ".join([f"phraseto_tsquery('english', {mark})"] * (3 * len(ws))) + ")"   # noqa: E731
+    forms = lambda ws: [w + end for w in ws for end in ("", "s", "es")]                                    # noqa: E731
+    capitals = lambda w: f"(^|[^A-Za-z]){w}(e?s)?([^A-Za-z]|$)"                                            # noqa: E731
+    parts, params = [], []
+    plain = [w for w in words if w not in unsearchable and not is_abbreviation(w)]
+    if plain:
+        parts.append(f"tsv @@ {query(plain)}")
+        params += forms(plain)
+    for w in words:
+        if is_abbreviation(w):   # case kept: "WHO", not every "who"; the index (when it has the word) narrows first
+            if w in unsearchable:
+                parts.append(f"{text} ~ {mark}")
+                params.append(capitals(w))
+            else:
+                parts.append(f"(tsv @@ {query([w])} AND {text} ~ {mark})")
+                params += forms([w]) + [capitals(w)]
+    rest = [w for w in words if w in unsearchable and not is_abbreviation(w)]
+    if rest:
+        parts.append(f"{text} ILIKE ANY({mark})")
+        params.append([f"%{w}%" for w in rest])
+    return "(" + " OR ".join(parts) + ")", params
 
 
 class Pool:
@@ -164,7 +199,7 @@ class Collection:
         self.types = {r["name"]: r["type"] for r in info}
         if self.types.get("embedding") != f"halfvec({EMBED_DIMS})":
             raise RuntimeError(f"api.{view}.embedding is {self.types.get('embedding')}, but questions use {EMBED_MODEL}/{EMBED_DIMS}")
-        self.fields = [c for c in self.types if c not in ("document", "embedding", "meta")]
+        self.fields = [c for c in self.types if c not in ("document", "embedding", "meta", "tsv")]
         self.has_meta = "meta" in self.types
         self.select = ", ".join([f'"{c}"' for c in self.fields] + (["meta"] if self.has_meta else []) + ["document"])
         run = pool.rows("SELECT value FROM api.build_info WHERE key = 'run_id'")
@@ -265,15 +300,15 @@ class Collection:
         return {"ids": [[self._id(r) for r in rows]], "documents": [[r["document"] for r in rows]],
                 "metadatas": [[self._md(r) for r in rows]], "distances": [[float(r["distance"]) for r in rows]]}
 
-    @staticmethod
-    def document_sql(where_document):
-        """Chroma's where_document: {"$contains": "x"}, or {"$contains_any": [...]} (any of the phrases, case ignored)."""
+    def document_sql(self, where_document):
+        """Chroma's where_document: {"$contains": "x"}, or {"$contains_any": [...]} (any of the words / phrases), through the
+        word index (words_sql)."""
         if not where_document:
             return "TRUE", []
         if "$contains" in where_document:
-            return "document ILIKE %s", [f"%{where_document['$contains']}%"]
+            return words_sql(self.pool, [where_document["$contains"]])
         if "$contains_any" in where_document:
-            return "document ILIKE ANY(%s)", [[f"%{x}%" for x in where_document["$contains_any"]]]
+            return words_sql(self.pool, where_document["$contains_any"])
         raise ValueError(f"where_document {list(where_document)} is not supported")
 
     def get(self, ids=None, where=None, include=None, limit=None, offset=None, where_document=None, **_):

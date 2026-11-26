@@ -43,6 +43,11 @@ OWN_POST_PLATFORMS = ("LinkedIn", "X")
 OWN_POST_WORDS = " and ".join(OWN_POST_PLATFORMS)   # "LinkedIn and X"
 PLATFORM_POSTS = "platform_posts"   # MAIA: single posts (LinkedIn first)
 
+# A keyword written in capitals, 2-5 letters (WHO, US, CAP, NATO, EU), is an abbreviation: it matches only in capitals, or "WHO"
+# would bring every "who" (62,651 of 0.8M comments against 1,134 "WHO"). Costs the few lower-case spellings ("Nato": 4%, "eu": 1%).
+def is_abbreviation(word):
+    return bool(re.fullmatch(r"[A-Z]{2,5}", word or ""))
+
 # the four "Search in" sources of the chat panel
 SOURCES = ("tobacco", "comment_cards", "comments", "facts", "posts")   # posts: the MEPs' own posts (LinkedIn now)
 

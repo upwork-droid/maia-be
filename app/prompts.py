@@ -236,7 +236,8 @@ def _src(p, n):
         base.update({"category": md.get("category"), "point_type": md.get("point_type"), "branch": md.get("source"),
                      "platform": md.get("platform"), "theme": md.get("theme"), "sentiment": md.get("sentiment"),
                      "tobacco_side": md.get("tobacco_side"), "stance": md.get("stance"), "strength": md.get("strength"), "evidence_type": md.get("evidence_type"),
-                     "date": md.get("date"), "source_url": md.get("source_url"), "low_confidence": md.get("low_confidence")})
+                     "date": md.get("date"), "source_url": md.get("source_url"), "low_confidence": md.get("low_confidence"),
+                     "post_url": md.get("post_url")})   # an MEP's own post: the link to it
         doc = p["text"] or ""
         base["snippet"] = (doc.split("|", 2)[-1].strip() if doc.count("|") >= 2 else doc)[:600]
     elif p["kind"] == "comment":
@@ -305,7 +306,7 @@ def label_citations(text, sources):
     return re.sub(r"(\[[^\[\]]+\])(?:\s*\1)+", r"\1", out)   # "[A][A]" -> "[A]"
 
 
-_BLOCK_MARK = re.compile(r"\[(?:T|M?\d+)\]")
+_BLOCK_MARK = re.compile(r"\[(?:T|C|N|M?\d+)\]")   # every block mark of the context ([C] country, [N] notes too)
 
 
 def _as_data(text):

@@ -31,6 +31,8 @@ STATE = {}
 
 @asynccontextmanager
 async def lifespan(app):
+    if os.environ.get("MAIA_REQUIRE_LOGIN") == "1" and len(auth.settings().session_secret) < 32:   # set by deploy_cloudrun.sh
+        raise RuntimeError("MAIA_REQUIRE_LOGIN=1 but SESSION_SECRET is missing or short: refusing to start without the login check")
     store = Store()
     STATE["store"] = store
     STATE["people_index"] = {m["member_id"]: m["people_index"] for m in store.members}
@@ -44,13 +46,32 @@ async def lifespan(app):
     log.info("ready: %s | maia-db | embeddings %s | chat %r", store.counts(), EMBED_MODEL, config.CHAT_MODEL)
     STATE["usage"] = usage_store.get().check(require_mount=os.environ.get("USAGE_REQUIRE_MOUNT") == "1")
     (log.info if STATE["usage"]["ok"] else log.error)("question log: %s", STATE["usage"])
-    log.info("login: %s", ("Auth0 " + auth.settings().domain + (" NOT READY: missing " + ", ".join(auth.problems()) if auth.problems() else ""))
-             if auth.enabled() else "shared password (nginx)")
+    log.info("login: %s", "the dashboard's cookie, checked on every /api/ call" if auth.settings().session_secret
+             else "none (local run without SESSION_SECRET: every request passes)")
     yield
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(auth.router)
+
+OPEN_PATHS = ("/api/health",)   # the dashboard asks it to decide whether to show the chat tab (nginx checks the login before it anyway)
+
+
+@app.middleware("http")
+async def who_from_cookie(request: Request, call_next):
+    """Who is asking, checked here too (plan section 1): maia-be is its own Cloud Run service, so the X-Auth-User / X-Auth-Roles
+    headers are never taken as sent. With SESSION_SECRET set (always in Cloud Run: the dashboard's own secret), an /api/ call needs a
+    valid __session cookie, the dashboard's, and the user and roles come from it; whatever a caller put in X-Auth-* is dropped, so a
+    forged "X-Auth-Roles: eu-admin" gets nothing. Without SESSION_SECRET (local runs) the request passes as it is."""
+    secret = auth.settings().session_secret
+    if secret and request.url.path.startswith("/api/") and request.url.path not in OPEN_PATHS:
+        u = auth.current_user(request)
+        if not u:
+            return JSONResponse({"error": "login_required"}, status_code=401)
+        headers = [(k, v) for k, v in request.scope["headers"] if k not in (b"x-auth-user", b"x-auth-roles")]
+        headers += [(b"x-auth-user", (u.get("email") or u["sub"]).encode()), (b"x-auth-roles", ",".join(u["roles"]).encode())]
+        request.scope["headers"] = headers
+    return await call_next(request)
 
 
 class Turn(BaseModel):
@@ -130,8 +151,9 @@ def for_viewer(meta, request):
 
 
 # ---------------------------------------------------------------- the pipeline
-async def prepare(body: ChatIn):
-    """Router + retrieval + context. Returns everything the answer step and the 'meta' event need."""
+async def prepare(body: ChatIn, trace=None):
+    """Router + retrieval + context. Returns everything the answer step and the 'meta' event need.
+    trace (a dict, the inspector's): also gets the route, the retrieval result and the context, as this question produced them."""
     store = STATE["store"]
     if not config.CHAT_MODEL:
         raise HTTPException(500, "No chat model set (CHAT_MODEL or OPENAI_CHAT_MODEL)")
@@ -175,6 +197,8 @@ async def prepare(body: ChatIn):
         meta["topic_stats"], meta["table"] = meta["table"], None
     fixed = answer.fixed_reply(rt, res)
     msgs = None if fixed else answer.messages(body.question.strip(), history, rt, res, context)
+    if trace is not None:
+        trace.update(route=rt, res=res, context=context)
     log.info("req=%s q=%r type=%s by=%s sources=%s n=%d timings=%s", meta["request_id"], body.question[:200], res["query_type"], rt.get("by"),
              res["sources_used"], len(sources), timings)
     return meta, fixed, msgs, t0

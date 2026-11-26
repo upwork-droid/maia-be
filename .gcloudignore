@@ -1,0 +1,8 @@
+# What Cloud Build gets (gcloud run deploy --source .): only the Dockerfile, the requirements and app/. Everything else stays
+# here, above all .env (the local key) and data/ (the local question log).
+*
+!Dockerfile
+!requirements.txt
+!app/
+!app/**
+app/**/__pycache__/

@@ -1,0 +1,7 @@
+# What a local podman build gets: the same as .gcloudignore (never .env, never data/).
+*
+!Dockerfile
+!requirements.txt
+!app/
+!app/**
+app/**/__pycache__/
