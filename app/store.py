@@ -165,12 +165,18 @@ class Pool:
             else:
                 self.free.put(conn)
 
-    def rows(self, sql, params=()):
-        """Rows as dicts. Read only, so a query on a connection that dropped is retried once on a fresh one."""
+    def rows(self, sql, params=(), settings=None):
+        """Rows as dicts. Read only, so a query on a connection that dropped is retried once on a fresh one. settings: planner
+        settings for this one query (SET LOCAL, inside its own transaction)."""
         for attempt in (1, 2):
             try:
                 with self.connection() as conn:
-                    return [{k: _plain(v) for k, v in r.items()} for r in conn.execute(sql, params)]
+                    if not settings:
+                        return [{k: _plain(v) for k, v in r.items()} for r in conn.execute(sql, params)]
+                    with conn.transaction():
+                        for k, v in settings.items():
+                            conn.execute(f"SET LOCAL {k} = {v}")
+                        return [{k: _plain(v) for k, v in r.items()} for r in conn.execute(sql, params)]
             except psycopg.OperationalError:
                 if attempt == 2:
                     raise
@@ -181,6 +187,7 @@ def _plain(v):
     return float(v) if isinstance(v, Decimal) else v
 
 
+INDEX_ONLY = {"enable_seqscan": "off", "enable_bitmapscan": "off"}   # the coarse search: through the vector index (Collection.query)
 _SQL_OP = {"$eq": "=", "$ne": "<>", "$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}
 _CASTS = {"integer": int, "smallint": int, "bigint": int, "real": float, "double precision": float, "numeric": float,
           "boolean": bool}
@@ -194,6 +201,7 @@ class Collection:
 
     def __init__(self, pool, name, view, key, coarse=False):
         self.pool, self.name, self.view, self.key, self.coarse = pool, name, view, list(key), coarse
+        self._counts = None   # rows per member (a coarse collection's _narrow)
         info = pool.rows("SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type FROM pg_attribute a "
                          "WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", (f"api.{view}",))
         self.types = {r["name"]: r["type"] for r in info}
@@ -251,11 +259,31 @@ class Collection:
                 params += p
         return " AND ".join(parts) or "TRUE", params
 
-    def _narrow(self, where):
-        """The filter names members: their comments are ranked exactly (a few thousand rows), not through the coarse index."""
+    def _members_in(self, where):
+        """The member ids a filter limits to (None = no member filter)."""
         if not isinstance(where, dict):
+            return None
+        if "member_id" in where:
+            v = where["member_id"]
+            v = v.get("$in", v.get("$eq")) if isinstance(v, dict) else v
+            return [str(x) for x in (v if isinstance(v, (list, tuple)) else [v]) if x is not None]
+        for w in where.get("$and", []):
+            got = self._members_in(w)
+            if got is not None:
+                return got
+        return None
+
+    def _narrow(self, where):
+        """Few enough rows in the filter's members to rank them exactly (config.EXACT_MAX_ROWS), not through the coarse index. By
+        the number of rows, not by whether members are named: a group (an EP group, a member state, "these MEPs") is hundreds
+        of members with millions of comments, and ranking those exactly took 17-42 s (27 Nov)."""
+        ids = self._members_in(where)
+        if ids is None:
             return False
-        return "member_id" in where or any(self._narrow(w) for w in where.get("$and", []))
+        if self._counts is None:   # rows per member, read once (an index-only count)
+            self._counts = {str(r["member_id"]): r["n"] for r in self.pool.rows(
+                f"SELECT member_id, count(*) AS n FROM api.{self.view} GROUP BY member_id")}
+        return sum(self._counts.get(i, 0) for i in ids) <= config.EXACT_MAX_ROWS
 
     def _ids_sql(self, ids):
         parts = [str(i).split(":", len(self.key) - 1) for i in ids]
@@ -292,11 +320,15 @@ class Collection:
                    f"ORDER BY binary_quantize(embedding)::{bits} <~> binary_quantize(%s::halfvec({EMBED_DIMS}))::{bits} "
                    f"LIMIT %s) candidates ORDER BY distance LIMIT %s")
             args = [vector] + params + [vector, max(n, config.VECTOR_CANDIDATES), n]
+            # the vector index, always: Postgres misjudges a big member group's size (7,251 rows expected, 400,000 there) and read
+            # all 12M comments in order instead (9.5 s for 8 MEPs on Facebook; the index 1.5 s, the same best results; 27 Nov)
+            settings = INDEX_ONLY
         else:
             sql = (f"SELECT {self.select}, {distance} AS distance FROM api.{self.view} WHERE ({w}) AND embedding IS NOT NULL "
                    f"ORDER BY distance LIMIT %s")
             args = [vector] + params + [n]
-        rows = self.pool.rows(sql, args) if n > 0 else []
+            settings = None
+        rows = self.pool.rows(sql, args, settings) if n > 0 else []
         return {"ids": [[self._id(r) for r in rows]], "documents": [[r["document"] for r in rows]],
                 "metadatas": [[self._md(r) for r in rows]], "distances": [[float(r["distance"]) for r in rows]]}
 
