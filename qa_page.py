@@ -49,10 +49,18 @@ def slim(r):
 
 
 def build(path):
-    lines = [json.loads(x) for x in open(path, encoding="utf-8") if x.strip()]
-    run = next((x["run"] for x in lines if "run" in x), {})
-    results = [slim(x) for x in lines if "run" not in x]
-    data = {"file": os.path.basename(path), "slow_ms": SLOW_MS,
+    paths = path if isinstance(path, list) else [path]   # the parts of one run (eval_questions.py --shard), joined
+    lines = [json.loads(x) for p in paths for x in open(p, encoding="utf-8") if x.strip()]
+    runs = [x["run"] for x in lines if "run" in x]
+    run = dict(runs[0]) if runs else {}
+    if len(runs) > 1:
+        import statistics
+        ms = [x["ms"] for x in lines if "run" not in x]
+        run.update(passed=sum(r["passed"] for r in runs), total=sum(r["total"] for r in runs), cost_usd=sum(r.get("cost_usd") or 0 for r in runs),
+                   median_ms=round(statistics.median(ms)) if ms else 0, max_ms=max(ms) if ms else 0)
+    order = {json.loads(x)["id"]: i for i, x in enumerate(open(os.path.join(HERE, "eval_questions.jsonl"), encoding="utf-8")) if x.strip()}
+    results = sorted((slim(x) for x in lines if "run" not in x), key=lambda r: order.get(r["id"], 10**6))
+    data = {"file": ", ".join(os.path.basename(p) for p in paths), "slow_ms": SLOW_MS,
             "run": {k: run.get(k) for k in ("time", "chat_model", "router_model", "median_ms", "max_ms", "median_words", "cost_usd",
                                              "passed", "total", "data")},
             "results": results}
@@ -274,7 +282,7 @@ if (current) show(current, false); else if (R.length) show(visible()[0]?.id || R
 
 
 if __name__ == "__main__":
-    src = sys.argv[1] if len(sys.argv) > 1 else latest_run()
+    src = sys.argv[1:] if len(sys.argv) > 1 else latest_run()
     out = os.path.join(HERE, "reports", "qa_page.html")
     open(out, "w", encoding="utf-8").write(build(src))
     print(f"{src} -> {out} ({os.path.getsize(out) / 1e6:.1f} MB)")

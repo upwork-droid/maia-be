@@ -264,12 +264,17 @@ def main_():
     ap.add_argument("--group", help="only questions whose group contains this text")
     ap.add_argument("--no-answer", action="store_true", help="router + retrieval only: no answer LLM call, answer checks skipped")
     ap.add_argument("--label", help="added to the report file names, e.g. 55-medium")
+    ap.add_argument("--shard", help="k/n: only every n-th question from the k-th (1-based), to run a set in n processes at once; "
+                                    "qa_page.py joins the parts")
     a = ap.parse_args()
     items = [json.loads(line) for line in open(os.path.join(HERE, "eval_questions.jsonl"), encoding="utf-8") if line.strip()]
     if a.only:
         items = [i for i in items if i["id"] in a.only.split(",")]
     if a.group:
         items = [i for i in items if a.group.lower() in i["group"].lower()]
+    if a.shard:
+        k, n = (int(x) for x in a.shard.split("/"))
+        items = items[k - 1::n]
     if not config.CHAT_MODEL:
         sys.exit("No chat model set (OPENAI_CHAT_MODEL in maia-be/.env).")
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
