@@ -10,13 +10,21 @@ CODE = os.environ.get("MAIA_COUNTRY", "eu").lower()   # eu.json (jp.json: KAI's,
 C = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "country", f"{CODE}.json"), encoding="utf-8"))
 
 INST, LANG = C["institution"], C["language"]
+
+
+def and_list(items):
+    """["LinkedIn", "X", "Facebook"] -> "LinkedIn, X and Facebook"."""
+    items = list(items)
+    return ", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else "".join(items)
+
+
 TOKENS = {
     "country": INST["country"], "country_adj": INST["country_adj"], "chamber": INST["chamber"],
     "chamber_of_country": INST["chamber_of_country"], "legislature": INST["legislature"], "legislature_adj": INST["legislature_adj"],
     "members": str(INST["members"]), "analysed_members": str(INST["analysed_members"]), "year": str(INST["year"]), "last_election": INST["last_election"],
     "language": LANG["name"], "original_label": LANG["original_label"],
     "searched_members": str(INST["searched_members"]), "searched_countries": ", ".join(INST["searched_countries"]),
-    "own_post_platforms": "LinkedIn and X",   # (shared.OWN_POST_WORDS; country.py can't import shared: shared imports this file)
+    "own_post_platforms": and_list(INST.get("own_post_platforms", [])),   # (= shared.OWN_POST_WORDS)
 }
 _TOKEN = re.compile(r"<<(\w+)>>")
 

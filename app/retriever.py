@@ -1454,9 +1454,11 @@ async def retrieve(store, route, user_filters, requested_sources, ignore=(), mem
                                else (ids[:3] if ids and len(ids) <= 3 else []))
     # facts-only types are answered from SQL when facts is allowed; otherwise they fall back to text search (with missing_sources)
     f = ctx.f
-    if qt == "member_facts" and f["member_ids"] and evidence_asked(f) \
+    if qt == "member_facts" and f["member_ids"] and (evidence_asked(f) or route.get("about_tobacco")) \
             and {"tobacco", "facts"} & set(scope.sources) and record_allows(f, "evidence_lines"):
-        # "what did the newspaper report about X": the member's evidence cards themselves (they carry the source links)
+        # "what did the newspaper report about X": the member's evidence cards themselves (they carry the source links). Also when
+        # the question is about tobacco without naming a kind of evidence: "What tobacco evidence is there on X?" read as member
+        # facts had no evidence point type, and 19 of 30 MEPs got none of their evidence (dashboard_check, 27 Nov)
         got = store.cols[CARDS].get(where=card_where(f, f["member_ids"], ["public_record"]), include=["documents", "metadatas"])
         res["passages"] = tag(keep_items(f, [{"kind": "card", "id": i, "text": d, "md": m or {}, "distance": None}
                                             for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])]), "member's evidence")

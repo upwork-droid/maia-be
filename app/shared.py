@@ -6,7 +6,7 @@ import os
 import re
 import unicodedata
 
-from .country import C
+from .country import C, and_list
 
 _APP = os.path.dirname(os.path.abspath(__file__))
 
@@ -38,9 +38,10 @@ EMBED_DIMS = 1024
 CARDS = "cards"
 COMMENTS = "comments"
 PLATFORM_CARDS = "platform_cards"   # MAIA: per-platform cards (LinkedIn first)
-# the platforms whose post TEXTS MAIA holds (platform_posts / platform_cards; maia-ingest OWN_POSTS): one list for every rule and text
-OWN_POST_PLATFORMS = ("LinkedIn", "X")
-OWN_POST_WORDS = " and ".join(OWN_POST_PLATFORMS)   # "LinkedIn and X"
+# the platforms whose post TEXTS MAIA holds (platform_posts / platform_cards; maia-ingest OWN_POSTS): one list for every rule and text,
+# in country/eu.json (institution.own_post_platforms); main.py checks at startup that maia-db holds the same platforms
+OWN_POST_PLATFORMS = tuple(C["institution"].get("own_post_platforms", []))
+OWN_POST_WORDS = and_list(OWN_POST_PLATFORMS)   # "LinkedIn, X and Facebook"
 PLATFORM_POSTS = "platform_posts"   # MAIA: single posts (LinkedIn first)
 
 # A keyword written in capitals, 2-5 letters (WHO, US, CAP, NATO, EU), is an abbreviation: it matches only in capitals, or "WHO"

@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import answer, auth, config, prompts, quotes, retriever, router, usage_store, verify
-from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, PLATFORM_NAMES
+from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
 from .store import Store
 
 log = logging.getLogger("chatbot")
@@ -44,11 +44,23 @@ async def lifespan(app):
         except Exception as e:   # noqa: BLE001
             log.warning("warm-up failed: %s", e)
     log.info("ready: %s | maia-db | embeddings %s | chat %r", store.counts(), EMBED_MODEL, config.CHAT_MODEL)
+    STATE["own_posts"] = own_posts_check(store)
+    (log.info if STATE["own_posts"]["ok"] else log.error)("own posts: %s", STATE["own_posts"])
     STATE["usage"] = usage_store.get().check(require_mount=os.environ.get("USAGE_REQUIRE_MOUNT") == "1")
     (log.info if STATE["usage"]["ok"] else log.error)("question log: %s", STATE["usage"])
     log.info("login: %s", "the dashboard's cookie, checked on every /api/ call" if auth.settings().session_secret
              else "none (local run without SESSION_SECRET: every request passes)")
     yield
+
+
+def own_posts_check(store):
+    """The platforms MAIA says it holds post texts for (shared.OWN_POST_PLATFORMS, country/eu.json) against those maia-db holds: a post
+    delivery for a new platform loaded without the list updated (or the reverse) would make MAIA's answers and limits say the wrong thing."""
+    try:
+        held = sorted(r["platform"] for r in store.q("SELECT DISTINCT platform FROM api.platform_posts_search"))
+    except Exception as e:   # noqa: BLE001
+        return {"ok": False, "error": str(e)[:200]}
+    return {"ok": set(held) == set(OWN_POST_PLATFORMS), "said": list(OWN_POST_PLATFORMS), "held": held}
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -452,7 +464,7 @@ async def health():
     if not store:
         return JSONResponse({"ok": False}, status_code=503)
     counts = store.counts()
-    return {"ok": True, "question_log": STATE.get("usage"), "cards": counts.get(CARDS, 0), "comments": counts.get(COMMENTS, 0), "chat_model": bool(config.CHAT_MODEL),
+    return {"ok": True, "question_log": STATE.get("usage"), "own_posts": STATE.get("own_posts"), "cards": counts.get(CARDS, 0), "comments": counts.get(COMMENTS, 0), "chat_model": bool(config.CHAT_MODEL),
             "build": {"cards_sha": (store.cols[CARDS].metadata or {}).get("source_sha", "")[:12],
                       "comments_sha": ((store.cols[COMMENTS].metadata or {}).get("source_sha", "") if store.has_comments else "")[:12]}}
 

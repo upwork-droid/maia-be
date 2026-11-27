@@ -13,7 +13,8 @@
     "last_election": "2024-06-09",
     "analysed_members": 684,
     "searched_members": 373,
-    "searched_countries": ["Germany", "Italy", "France", "Spain", "Poland", "Romania", "Czechia", "Greece", "Portugal", "Sweden", "Hungary", "Lithuania"]
+    "searched_countries": ["Germany", "Italy", "France", "Spain", "Poland", "Romania", "Czechia", "Greece", "Portugal", "Sweden", "Hungary", "Lithuania"],
+    "own_post_platforms": ["LinkedIn", "X", "Facebook"]
   },
   "language": {
     "name": "the original languages (German, French, Italian, Spanish, Polish, Romanian and others)",
