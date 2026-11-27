@@ -284,9 +284,13 @@ def main_():
     log_path, latest = base + ".log", os.path.join(HERE, "reports", "latest.log")
     log = open(log_path, "w", encoding="utf-8", buffering=1)
     jsonl = open(base + ".jsonl", "w", encoding="utf-8", buffering=1)
-    if os.path.lexists(latest):
-        os.remove(latest)
-    os.symlink(os.path.basename(log_path), latest)
+    if not a.shard:   # parts of one run (--shard) run at once: none of them moves the shared link (they raced, 27 Nov)
+        try:
+            if os.path.lexists(latest):
+                os.remove(latest)
+            os.symlink(os.path.basename(log_path), latest)
+        except OSError:
+            pass
 
     def say(line=""):
         print(line, flush=True)
