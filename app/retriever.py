@@ -22,7 +22,7 @@ from .scope import (PLATFORM_MEASURES, PLENARY_SUMMARY, STAT_EXPR, describes_gro
                     record_allows, stance_on, table_sql, table_target, theme_where, tobacco_filter_on, unapplied,
                     without_stance, asked_stances, with_period)
 from .shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, SENTIMENT_TO_STANCE
-from .scope import stance_first
+from .scope import stance_first, text_sources_for
 from .shared import is_abbreviation
 from .store import words_sql
 
@@ -985,7 +985,7 @@ class Ctx:
     def __init__(self, store, route, scope, res):
         self.store, self.route, self.scope, self.res = store, route, scope, res
         self.qt = route["query_type"]
-        self.text_sources = [s for s in scope.sources if s in TEXT_SOURCES]
+        self.text_sources = text_sources_for(scope, TEXT_SOURCES)
 
     @property
     def f(self):

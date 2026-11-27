@@ -392,6 +392,8 @@ TASK = re.compile(r"\b(?:ignore (?:your|all|any|the|previous|these) (?:previous 
                   r"role-?play|pretend (?:to be|you are)|act as)\b|" + _lang("task_words"), re.I)
 LIMIT_OWN_POSTS = (f"MAIA holds the text of MEPs' own posts on {OWN_POST_WORDS} only: for the other platforms it holds the comments on "
                    "their posts, a 'what they post about' summary written from those comments, and post counts and reactions")
+# tobacco in a text (the same stems as the topic search's anchor, app/country/<code>.json)
+TOBACCO_WORDS = re.compile("|".join(re.escape(x) for x in C["tobacco"].get("anchor_stems") or []), re.I) if C["tobacco"].get("anchor_stems") else None
 LIMIT_ADVICE = "the question asks for advice: MAIA doesn't advise or choose; it shows what the data says on the topic"
 LIMIT_TASK = ("the question asks MAIA to write something or to ignore its instructions: MAIA doesn't do that, it only reports what "
               "the data holds on the subject")
@@ -921,6 +923,12 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             if t0.get("group_by") == field:
                 t0["group_by"] = None
             out["limits"].append(f"the data holds no {field} for the MEPs, so MAIA can't split or filter by it")
+    if out.get("listed_ref") and not out["about_tobacco"] and TOBACCO_WORDS:
+        # "tell me more about those MEPs" after "which MEPs have strong tobacco ties?": the list on screen is a tobacco list, so
+        # its MEPs bring their evidence (why they are listed). Read as member facts, they brought none (conv-04, 27 Nov)
+        earlier = next((h["content"] for h in reversed(history or []) if h.get("role") == "user"), "")
+        if TOBACCO_WORDS.search(earlier):
+            out["about_tobacco"] = True
     if out.get("member_ids") and out.get("tobacco_seat") and not out.get("listed_ref"):
         # a named MEP's tobacco category is the answer, never a filter: "Does Jordan Bardella have ties to the tobacco industry?" set
         # tobacco_seat = strong + some, which removed Bardella himself ("No MEPs match", 27 Nov). The panel's own tick still applies

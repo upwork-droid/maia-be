@@ -104,6 +104,17 @@ SOURCE_OF = {"comment": "comments", "comment_card": "comment_cards", "evidence":
 SOCIAL_POINTS = {"praised", "criticised", "posts_about", "theme"}   # the comment cards' points
 OWN_POINTS = {"own_posts"}                                        # the MEPs' own posts and platform cards
 EVIDENCE_POINTS = {"evidence", "plenary"}
+
+
+def text_sources_for(scope, text_sources):
+    """The text sources worth searching under the scope. A question limited to the MEPs' own words (point types evidence, plenary,
+    own posts) never searches the comments or comment cards: the gate drops all of it (_rule_point_type), and the topic search
+    over 12M comments for 18 topic words took 227 s for nothing ("What do MEPs themselves say about the TED?", 27 Nov)."""
+    out = [x for x in scope.sources if x in text_sources]
+    points = set(scope.f.get("point_type") or [])
+    if points and not points & SOCIAL_POINTS:
+        out = [x for x in out if x not in ("comments", "comment_cards")]
+    return out
 EVIDENCE_FILTERS = ("tobacco_side", "strength", "evidence_types", "point_type")
 PLENARY_SUMMARY = "Plenary speeches"   # the summary record per member (maia-db 009); "Plenary speech (…)" items are the dashboard's own
 

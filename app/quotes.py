@@ -27,8 +27,31 @@ def _grams(t, cjk):
     return {" ".join(w[i:i + 4]) for i in range(max(0, len(w) - 3))}
 
 
+CJK_QUOTE = re.compile(r"「([^」]{6,300})」|『([^』]{6,300})』")
+OPENS_AFTER = set(" \t\n([{—–-/:;")   # an opening mark follows a space or one of these (or starts the text)
+CLOSES_BEFORE = set(" \t\n)]}.,;:!?—–-*")   # a closing mark is followed by one of these (or ends the text)
+
+
 def quotes_in(answer):
-    return [next(g for g in m.groups() if g) for m in QUOTE.finditer(answer or "")]
+    """The quoted passages, each opening mark paired with the next CLOSING one. Answers mix “…” and "…": pairing marks by kind
+    alone took the text BETWEEN two quotes as a quote ("…, and call for mosques to close. One translated comment says,"), a
+    false "not found word for word" (27 Nov). A mark is opening when a space (or bracket, dash, colon) is before it and a letter
+    after; closing when a letter or punctuation is before it and a space or punctuation (or the end) after."""
+    a, out, start = answer or "", [], None
+    for i, ch in enumerate(a):
+        if ch not in "“”\"":
+            continue
+        before, after = (a[i - 1] if i else " "), (a[i + 1] if i + 1 < len(a) else " ")
+        opening = ch == "“" or (ch == '"' and before in OPENS_AFTER and not after.isspace())
+        closing = ch == "”" or (ch == '"' and not before.isspace() and (after in CLOSES_BEFORE or i + 1 == len(a)))
+        if start is None and opening:
+            start = i + 1
+        elif start is not None and closing:
+            q = a[start:i]
+            if 12 <= len(q) <= 400:
+                out.append(q)
+            start = None
+    return out + [next(g for g in m.groups() if g) for m in CJK_QUOTE.finditer(a)]
 
 
 def _pieces(q):
