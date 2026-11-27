@@ -314,8 +314,10 @@ def test_tables(ask, st):
     want = st.q("SELECT count(*) AS r, count(DISTINCT member_id) AS m FROM evidence WHERE evidence_type = 'Meeting: tobacco company'")[0]
     assert d["filters_used"]["evidence_types"] == ["Meeting: tobacco company"]   # not the trade associations' meetings
     assert d["table"]["totals"] == {"records": want["r"], "members": want["m"]}
-    d = ask("How did MEPs vote?")
-    assert {r["position"]: r["n"] for r in d["table"]["rows"]} == {r["position"]: r["n"] for r in st.q("SELECT position, count(*) AS n FROM votes GROUP BY 1")}
+    d = ask("How did MEPs vote?")   # a vote question counts the final votes (27 Nov: all votes of all files were added together)
+    final = " OR ".join("file LIKE ?" for _ in S.FINAL_VOTE_MARKS)
+    assert {r["position"]: r["n"] for r in d["table"]["rows"]} == {r["position"]: r["n"] for r in st.q(
+        f"SELECT position, count(*) AS n FROM votes WHERE {final} GROUP BY 1", [f"%{m}%" for m in S.FINAL_VOTE_MARKS])}
 
 
 def test_listed_members_evidence(ask):

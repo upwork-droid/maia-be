@@ -4,6 +4,8 @@ import difflib
 import re
 import unicodedata
 
+from .country import CODE
+
 
 WORDS = re.compile(r"[A-Za-zÀ-ž]+(?:['’][A-Za-zÀ-ž]+)*")
 NAME_LEADS = {'about', 'compare', 'with', 'versus', 'vs', 'and', 'or', 'by', 'than'}
@@ -25,9 +27,29 @@ def clean_name(value):
 def name_key(value):
     """Case/spacing/apostrophe independent; common long-vowel romanizations share a key."""
     value = unicodedata.normalize('NFKC', clean_name(value)).casefold().replace('ō', 'o').replace('ū', 'u')
+    if not re.search(r'[\u3040-\u30ff\u3400-\u9fff]', value):   # Latin names: accents don't count ("Muller Peña" = MÜLLER PEÑA);
+        # Japanese keeps its exact characters (a dakuten changes the name)
+        value = ''.join(c for c in unicodedata.normalize('NFD', value) if not unicodedata.combining(c)).replace('ł', 'l').replace('ø', 'o').replace('ß', 'ss')
     value = re.sub(r"['’]s$", '', value)
     value = re.sub(r"[\s\-'’]", '', value)
+    if CODE != 'jp':   # the long-vowel spellings are romanized Japanese (Ōno = Ohno = Oono); in Europe "Toom" is not "Tom"
+        return value
     return re.sub(r'oo|ou|oh(?![aeiou])', 'o', value).replace('uu', 'u')
+
+
+# a surname of several words or parts ("MUSTER FRAU", "VAN DER MUSTER", "MUSTER-BEISPIEL"): each part also names the member, as
+# people write it ("Frau", "Muster"). Not the particles, and not a part that is an everyday word or a place: those only count when
+# the router copied them as a name (lookup), never when read from the question by themselves (27 Nov: a surname meant only the
+# member whose WHOLE surname it is, and was answered without asking; three MEPs have it)
+SURNAME_PARTICLES = {"van", "den", "der", "de", "von", "di", "da", "del", "della", "la", "le", "du", "dos", "das", "do", "el",
+                     "al", "ter", "ten", "zu", "af", "op", "y", "i", "e", "lo", "mac", "st", "saint"}
+NOT_BARE = {"white", "peter", "lima", "pisa", "parte", "amor", "campo", "valle", "sierra", "paz", "hoz", "muro", "vera", "ros", "mon"}
+
+
+def surname_parts(surname):
+    """The parts of a surname of several words that name the member on their own (as written)."""
+    words = [w for w in re.split(r"[\s\-]+", surname or "") if w]
+    return [w for w in words if w.lower() not in SURNAME_PARTICLES and len(w) >= 3] if len(words) > 1 else []
 
 
 NAME_LEADS = {name_key(w) for w in NAME_LEADS}
@@ -49,6 +71,12 @@ class NameIndex:
                     self.parts[name_key(spelling)].append(mid)
             if m['surname_en']:
                 self.surnames[name_key(m['surname_en'])].append(mid)
+            for word in m.get('given_words') or ():   # a first name of two words: people write the first ("Juan" for Juan Fernando)
+                self.parts[name_key(word)].append(mid)
+            for part in m.get('surname_parts') or ():
+                self.parts[name_key(part)].append(mid)
+                if part.lower() not in NOT_BARE:
+                    self.surnames[name_key(part)].append(mid)
             self.given.add(name_key(m['given_en']))
             if m['name_ja']:
                 self.japanese[m['name_ja']] = mid
@@ -116,6 +144,8 @@ class NameIndex:
             if key in self.surnames:
                 first = preceding_given(i)
                 add(tokens[first].start(),tokens[i].end(),first != i)
+            elif key.endswith('s') and len(self.surnames.get(key[:-1], ())) > 1:
+                add(tokens[i].start(),tokens[i].end(),False)   # "the two Bays": a shared surname in the plural, read here, not left to the router
             elif len(key) >= 4 and key not in CONTEXT_WORDS:
                 candidates = supplied_surnames if supplied_surnames else set()
                 if i == 0 or keys[i-1] in NAME_LEADS or (i > 0 and keys[i-1] in self.given):

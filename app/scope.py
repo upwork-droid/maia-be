@@ -15,6 +15,7 @@ import dataclasses
 import datetime
 import re
 
+from .country import C
 from .shared import SENTIMENT_TO_STANCE, to_sentiment
 
 # who: national party, EP group, member state, gender, tobacco group (+ tobacco_searched, a yes / no). EU, 24 Nov 2026: KAI's
@@ -225,15 +226,48 @@ def read_evidence(store, f, member_ids, by="strength"):
     return store.q(f"SELECT e.* FROM evidence e WHERE {' AND '.join(where)} ORDER BY {order}", list(member_ids) + params)
 
 
+VOTE_FILES = (C.get("votes") or {}).get("files") or {}
+FINAL_VOTE_MARKS = (C.get("votes") or {}).get("final_vote_marks") or []
+
+
+def vote_sql(f, a="v"):
+    """The roll-call votes a question means: its files, and the final votes or the amendments (votes.file = '<file> — <part>').
+    f["vote_files"] / f["vote_part"]: from the table's spec (router.py), not filters on any material (run_table passes them).
+    Without this every vote question counted all 32 votes of three files together (h-num-03: 495 'against' for one file, 27 Nov)."""
+    where, params = [], []
+    files = [x for x in f.get("vote_files") or [] if x in VOTE_FILES]
+    if files:
+        where.append(f"split_part({a}.file, ' — ', 1) IN ({','.join('?' * len(files))})")
+        params += files
+    final = " OR ".join(f"{a}.file LIKE ?" for _ in FINAL_VOTE_MARKS)
+    if FINAL_VOTE_MARKS and f.get("vote_part") == "final":
+        where.append(f"({final})")
+        params += [f"%{m}%" for m in FINAL_VOTE_MARKS]
+    elif FINAL_VOTE_MARKS and f.get("vote_part") == "amendments":
+        where.append(f"NOT ({final})")
+        params += [f"%{m}%" for m in FINAL_VOTE_MARKS]
+    return where, params
+
+
+def votes_counted(f):
+    """How a votes table's description names what it counts."""
+    files = [x for x in f.get("vote_files") or [] if x in VOTE_FILES] or list(VOTE_FILES)
+    part = {"final": "the final vote", "amendments": "the amendment and paragraph votes"}.get(f.get("vote_part"), "every vote (final and amendments)")
+    return f"{part} on " + "; ".join(files)
+
+
 def read_votes(store, f, member_id):
-    """The member's votes on tobacco files under the question's filters (the period): the only way votes are read for a record."""
+    """The member's votes on tobacco files under the question's filters (the period): the only way votes are read for a record.
+    The final votes come first (the record shows the first few): 8 of 32 were otherwise mostly amendment votes."""
     if not record_allows(f, "votes"):
         return []
     where, params = ["v.member_id = ?"], [member_id]
     if period_of(f):
         where.append("in_period(v.date, ?, ?) = 1")
         params += period_of(f)
-    return store.q(f"SELECT v.file, v.date, v.position FROM votes v WHERE {' AND '.join(where)} ORDER BY v.date DESC, v.file", params)
+    final = " OR ".join("v.file LIKE ?" for _ in FINAL_VOTE_MARKS) or "FALSE"
+    return store.q(f"SELECT v.file, v.date, v.position FROM votes v WHERE {' AND '.join(where)} "
+                   f"ORDER BY ({final}) DESC, v.date DESC, v.file", params + [f"%{m}%" for m in FINAL_VOTE_MARKS])
 
 
 def platform_rows(f, rows, key="platform"):
@@ -643,7 +677,12 @@ def table_sql(target, f, order_by=None, measure=None):
         if "sentiment" in done and set(f.get("point_type") or []) <= {"theme", "praised", "criticised"} \
                 or not stance and set(f.get("point_type") or []) <= {"theme"}:
             done.add("point_type")
-    elif target == "votes":   # votes v JOIN members m: who as for members, the period on the vote's date
+    elif target == "votes":   # votes v JOIN members m: who as for members, which votes, the period on the vote's date (last)
+        w, p = vote_sql(f)
+        if w:
+            where += w
+            params += p
+            done.add("votes")
         if period:
             add("in_period(v.date, ?, ?) = 1", period, "date")
     elif target == "change":   # comment_days cd JOIN members m (retriever.change_table): who as for members, the platform on cd
@@ -673,7 +712,8 @@ def unapplied(f, done):
 def filters_applied(f, done):
     """The filters to name in a table's description: who it covers, and what its SQL really applied."""
     who = {k: f[k] for k in ("party", "ep_group", "member_state", "gender", "tobacco_seat", "member_ids", "tobacco_searched") if f.get(k) not in (None, [], "")}
-    return {**who, **{TABLE_FILTERS[k]: f[TABLE_FILTERS[k]] for k in done if k != "date" and f.get(TABLE_FILTERS[k])}}
+    votes = {"votes counted": votes_counted(f)} if "votes" in done else {}
+    return {**who, **votes, **{TABLE_FILTERS[k]: f[TABLE_FILTERS[k]] for k in done if k not in ("date", "votes") and f.get(TABLE_FILTERS[k])}}
 
 
 # ---------------------------------------------------------------- the scope object
@@ -808,7 +848,17 @@ def enforce(scope, res, store=None):
     if table and table.get("not_applied"):
         res["table"] = None
         # the table IS the answer (a count, a change): say why there is none, never "I found nothing" (19 Nov)
-        if res.get("query_type") in ("count_rank", "change_over_time") or table.get("target") == "change":
+        # … unless the platform's own material answers it: "which of their Facebook posts got the most comments?" or "who posts most
+        # about tobacco on Facebook?" have the MEPs' Facebook cards (top posts, tobacco) and posts, which name the posts and their
+        # comment counts; refusing threw those away and said the data wasn't recorded that way (h-f11, h-e07, 27 Nov)
+        plats = set(platforms_of(scope.f))
+        own = [p for p in res.get("passages") or [] if plats and (p.get("md") or {}).get("platform") in plats
+               and ((p.get("md") or {}).get("point_type") == "own_posts" or (p.get("md") or {}).get("source") in ("platform", "own_posts"))]
+        if own and set(table["not_applied"]) <= {"platform", "point_type"} and res.get("query_type") == "count_rank":
+            res.setdefault("limits", []).append(
+                f"no table counts this per platform; the answer comes from the MEPs' own {', '.join(sorted(plats))} posts and their "
+                "platform cards (top posts, what they post about, tobacco), which give the posts and their comment counts")
+        elif res.get("query_type") in ("count_rank", "change_over_time") or table.get("target") == "change":
             res["table_refused"] = table["not_applied"]
             res["passages"], res["comments"], res["members"] = [], [], []
         table = None

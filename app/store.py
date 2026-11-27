@@ -18,12 +18,13 @@ from psycopg.rows import dict_row
 
 from . import config
 from .country import C, LANG
-from .names import NameIndex, clean_name, name_key
+from .names import NOT_BARE, WORDS, NameIndex, clean_name, name_key, surname_parts
 from .shared import (CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, PARTY_TITLE_EN, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, Embedder,
                      is_abbreviation, normalise_name)
 
 # party titles as the router words them -> the Japanese titles as printed (exact match: 幹事長 is not 副幹事長 or 幹事長代理)
 GENERIC_NAME_WORDS = {"committee", "committees", "special", "standing", "house", "council"}
+LEAD_FILLER = re.compile(r"^(?:(?:now|and|also|then|so|ok|okay|what|how|about|but)\s+)+", re.I)
 PARTY_TITLE_JA = copy.deepcopy(C["parties"]["post_titles_en_to_local"])   # app/country/<code>.json
 
 
@@ -485,6 +486,8 @@ class Store:
             given, surname = name_parts(m["name_en"])
             m["name_en_norm"], m["name_ja_norm"] = normalise_name(m["name_en"]), ""
             m["surname_en"], m["given_en"] = normalise_name(surname), normalise_name(given)
+            m["surname_parts"] = surname_parts(surname)   # "MUSTER FRAU" -> Muster, Frau (names.py)
+            m["given_words"] = given.split() if len(given.split()) > 1 else []   # "Erika Maria" is also "Erika"
             m["surname_ja"] = m["given_ja"] = ""
             # KAI's words, until the EU layer: the member state stands where KAI had the prefecture
             m["prefecture"], m["constituency"], m["pr_block"] = m["member_state_name"], None, None
@@ -537,7 +540,8 @@ class Store:
             if len(m["surname_ja"]) >= 2:
                 sur_ja.setdefault(m["surname_ja"], []).append(m["member_id"])
         for s, ids in sur_en.items():
-            if s and len(s) >= 4 and s in words and len(ids) == 1:
+            # unique also among the parts of other surnames: one member's whole surname can be part of others' (three MEPs, 27 Nov)
+            if s and len(s) >= 4 and s in words and len(ids) == 1 and len(self.names.parts.get(name_key(s), ids)) == 1:
                 hits.append(ids[0])
         for s, ids in sur_ja.items():
             if s in t and len(ids) == 1:
@@ -548,9 +552,10 @@ class Store:
         """Members' surnames written in the question, also shared ones (as written, for resolve()): the router's safety net when
         it named nobody. English: whole words of 3+ letters, never a prefecture name (Ishikawa, Nagano …: a place first).
         Japanese: only with a title or honorific after it (a surname + さん or 議員), since a bare 中山 is also 中山間 ("hilly areas")."""
-        words = re.findall(r"[A-Za-z']+", text or "")
+        words = WORDS.findall(text or "")   # accented letters too ("Peña")
         pref = {p.lower() for p in self.enums.get("prefecture") or []}
-        en = {m["surname_en"] for m in self.members if len(m["surname_en"]) >= 3} - pref
+        en = ({m["surname_en"] for m in self.members if len(m["surname_en"]) >= 3}
+              | {normalise_name(p) for m in self.members for p in m["surname_parts"] if p.lower() not in NOT_BARE}) - pref
         out = [w for w in words if normalise_name(w) in en]
         for s in sorted({m["surname_ja"] for m in self.members if len(m["surname_ja"]) >= 2}, key=len, reverse=True):
             if re.search(re.escape(s) + JA_TITLE, text or "") and not any(s in o for o in out):
@@ -743,10 +748,10 @@ class Store:
         closest candidates: the answer asks "did you mean …?" instead of answering about the wrong person. `known`: what this
         conversation has already settled ({name: member_id}), so a shared surname stays the same member after the user chose one.
         `focus`: the members the conversation is about: an unclear name that fits exactly one of them means that one."""
-        known = {name_key(HONORIFICS.sub("", clean_name(k))): v for k, v in (known or {}).items() if v in self.by_id}
+        known = {name_key(LEAD_FILLER.sub("", HONORIFICS.sub("", clean_name(k)))): v for k, v in (known or {}).items() if v in self.by_id}
         found, unclear, bare = {}, {}, set()
         for raw in names or []:
-            cleaned = HONORIFICS.sub("", clean_name(raw))
+            cleaned = LEAD_FILLER.sub("", HONORIFICS.sub("", clean_name(raw)))   # "now Bay" -> Bay (the router copies the words)
             n = name_key(cleaned)
             if not n:
                 continue
@@ -758,6 +763,12 @@ class Store:
                 exact = self.names.parts.get(n, [])
                 if exact:
                     bare.add(raw)
+            if not exact and n.endswith("s") and len(self.names.parts.get(n[:-1], [])) > 1:
+                # a plural surname means all who have it: "compare the two Bays" (27 Nov: asked which one). Keys "Bays #2" … carry
+                # the others (route() keeps them out of the conversation's name memory: a plural is not one person)
+                for k, mid in enumerate(self.names.parts[n[:-1]], 1):
+                    found[raw if k == 1 else f"{raw} #{k}"] = mid
+                continue
             if not exact and JA_CHARS.search(n):
                 # a member's surname + a given name that isn't theirs: another person, or the same one in other characters (a given name in other characters; there is no reading to compare). Never assumed: the candidates are offered and the choice is remembered
                 pref = [m for m in self.members if len(m["surname_ja"]) >= 2 and n.startswith(m["surname_ja"])]
@@ -777,8 +788,13 @@ class Store:
                 found[raw] = best
             else:                                    # no clear match: suggest the closest ones
                 unclear[raw] = [mid for sc, mid in scored if sc >= 0.6 and (sc == s1 or (sc, mid) in scored[:3])]
+        # the conversation's families: right after one member of a family, "and <first name>?" is that family's, not one of five
+        # members with that first name (27 Nov)
+        family = {name_key(self.by_id[i]["surname_en"]) for i in list(focus or ()) + list(known.values()) if i in self.by_id}
         for raw, cands in list(unclear.items()):
             hit = [c for c in cands if c in (focus or ())]
+            if raw in bare and len(hit) != 1:   # accents aside: DAVID and DÁVID are one family name as people write it
+                hit = [c for c in cands if name_key(self.by_id[c]["surname_en"]) in family and c not in (focus or ())]
             if raw in bare and len(hit) == 1:
                 found[raw] = hit[0]
                 del unclear[raw]

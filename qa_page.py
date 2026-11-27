@@ -5,7 +5,10 @@ cost and the exact context the answer model read.
   ../.venv/bin/python qa_page.py                         # the latest run in reports/ -> reports/qa_page.html
   ../.venv/bin/python qa_page.py reports/eval_<time>.jsonl
 
-Published as a private Artifact page from reports/qa_page.html (the same path each time, so the link stays the same).
+Two views: "Read all" (every question and its answer down one page; a chat's turns as one conversation) and "One at a time"
+(the sources, how it was read, timings, the exact context). eval_questions.py writes this page at the end of every run, next to
+its .md (reports/eval_<time>.html). Published as a private Artifact page from reports/qa_page.html (the same path each time,
+so the link stays the same).
 """
 import glob
 import json
@@ -28,6 +31,7 @@ def slim(r):
     t = d.get("table") or d.get("topic_stats") or {}
     return {
         "id": r["id"], "group": r.get("group"), "q": r["q"], "note": r.get("note"), "passed": r.get("passed"), "ms": r.get("ms"),
+        "chat": r.get("chat"), "ticked": {k: v for k, v in (r.get("filters") or {}).items() if v}, "unticked": r.get("cleared_filters") or [],
         "cost": r.get("cost_usd"), "sent": {k: r[k] for k in ("sources", "filters", "history", "focus_members") if r.get(k)},
         "checks": r.get("checks") or [],
         "answer": d.get("answer_labeled") or d.get("answer") or "",
@@ -62,8 +66,13 @@ def build(path):
         run.update(passed=sum(1 for x in latest.values() if x.get("passed")), total=len(latest),
                    cost_usd=sum(r.get("cost_usd") or 0 for r in runs),   # what all the files' runs cost together
                    median_ms=round(statistics.median(ms)) if ms else 0, max_ms=max(ms) if ms else 0)
-    order = {json.loads(x)["id"]: i for i, x in enumerate(open(os.path.join(HERE, "eval_questions.jsonl"), encoding="utf-8")) if x.strip()}
+    sets = [os.path.join(HERE, f) for f in ("eval_questions.jsonl", "eval_hard.jsonl") if os.path.exists(os.path.join(HERE, f))]
+    order = {json.loads(x)["id"]: i for i, x in enumerate(x for f in sets for x in open(f, encoding="utf-8")) if x.strip()}
     results = sorted((slim(x) for x in latest.values()), key=lambda r: order.get(r["id"], 10**6))
+    turns = {}
+    for r in results:   # a chat's turns in order (eval_questions.py runs them as one conversation)
+        if r["chat"]:
+            turns[r["chat"]] = r["turn"] = turns.get(r["chat"], 0) + 1
     data = {"file": ", ".join(os.path.basename(p) for p in paths), "slow_ms": SLOW_MS,
             "run": {k: run.get(k) for k in ("time", "chat_model", "router_model", "median_ms", "max_ms", "median_words", "cost_usd",
                                              "passed", "total", "data")},
@@ -94,6 +103,7 @@ PAGE = r"""<title>MAIA Test Answers</title>
   --pass: #66d19e; --pass-bg: #12291f; --fail: #ff8f86; --fail-bg: #33181a; --slow: #e6b74a; --slow-bg: #2d2413;
   --code-bg: #111821; color-scheme: dark }
 * { box-sizing: border-box }
+[hidden] { display: none !important }
 body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--ui); padding: 20px 16px 48px; }
 .wrap { max-width: 1360px; margin: 0 auto; display: grid; gap: 16px; }
 header { display: grid; gap: 6px; }
@@ -160,6 +170,18 @@ details summary { cursor: pointer; font-weight: 600; color: var(--accent) }
 pre.ctx { white-space: pre-wrap; overflow-wrap: anywhere; font: .78rem/1.5 var(--mono); background: var(--code-bg); border-radius: 6px; padding: 12px; max-height: 520px; overflow: auto }
 .warn { border-left: 3px solid var(--fail); padding: 6px 10px; background: var(--fail-bg); border-radius: 4px; font-size: .9rem }
 .empty { color: var(--muted); padding: 24px; text-align: center }
+/* Read all: every question and its answer down one page; a chat's turns as one conversation */
+.read { display: grid; gap: 14px; max-width: 900px; width: 100%; margin: 0 auto }
+.qa { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; display: grid; gap: 10px; min-width: 0 }
+.qa.failed { border-left: 4px solid var(--fail) }
+.qa .meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font: .78rem var(--mono); color: var(--muted) }
+.qa .you { font: 600 1.08rem/1.4 var(--ui); margin: 0 }
+.qa .you::before { content: "Q  "; color: var(--accent); font-family: var(--mono) }
+.chathead { margin: 14px 0 -4px; display: grid; gap: 2px }
+.chathead h2 { font: 700 1.05rem var(--ui); margin: 0 }
+.chathead .note { font-size: .85rem }
+.turn { border-left: 3px solid var(--accent-bg); padding-left: 14px; display: grid; gap: 8px }
+.openone { justify-self: start; font: 600 .8rem var(--ui); color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline }
 @media (prefers-reduced-motion: no-preference) { .item { transition: background .12s, border-color .12s } }
 </style>
 
@@ -175,10 +197,15 @@ pre.ctx { white-space: pre-wrap; overflow-wrap: anywhere; font: .78rem/1.5 var(-
       <button type="button" id="f-fail" aria-pressed="false" data-f="fail">Failed</button>
       <button type="button" id="f-slow" aria-pressed="false" data-f="slow">Slow</button>
     </div>
+    <div class="seg" role="group" aria-label="View">
+      <button type="button" data-v="read" aria-pressed="true">Read all</button>
+      <button type="button" data-v="one" aria-pressed="false">One at a time</button>
+    </div>
     <select id="group" aria-label="Group"><option value="">Every group</option></select>
     <input type="search" id="search" placeholder="Search questions and answers" aria-label="Search questions and answers">
   </div>
-  <div class="panes">
+  <div class="read" id="read"></div>
+  <div class="panes" id="panes">
     <nav class="list" id="list" aria-label="Questions"></nav>
     <main class="detail" id="detail"></main>
   </div>
@@ -195,8 +222,8 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const secs = (ms) => ms == null ? "–" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + " s";
 const money = (v) => v == null ? "–" : "$" + v.toFixed(3);
 const md = (t) => { try { return DOMPurify.sanitize(marked.parse(t || "")); } catch (e) { return "<p>" + esc(t) + "</p>"; } };
-let filter = "all", current = null;
-try { filter = localStorage.getItem("maia-qa-filter") || "all"; } catch (e) {}
+let filter = "all", current = null, view = "read";
+try { filter = localStorage.getItem("maia-qa-filter") || "all"; view = localStorage.getItem("maia-qa-view") || "read"; } catch (e) {}
 
 const run = D.run || {};
 const failed = R.filter((r) => !r.passed).length, slow = R.filter((r) => (r.ms || 0) > SLOW).length;
@@ -213,8 +240,36 @@ function visible() {
   return R.filter((r) => (filter === "all" || (filter === "fail" && !r.passed) || (filter === "slow" && (r.ms || 0) > SLOW))
     && (!g || r.group === g) && (!s || (r.q + " " + r.answer + " " + r.id).toLowerCase().includes(s)));
 }
+function drawRead() {
+  const v = visible(), chats = {};
+  R.forEach((r) => { if (r.chat) (chats[r.chat] = chats[r.chat] || []).push(r); });
+  let last = null;
+  $("#read").innerHTML = v.length ? v.map((r) => {
+    const head = r.chat && r.chat !== last ? `<div class="chathead"><h2>${esc(r.group)}</h2>
+        <div class="note">One conversation: ${chats[r.chat].length} turns, each sent with MAIA's earlier answers, as the panel sends them ·
+        ${chats[r.chat].filter((x) => x.passed).length} of ${chats[r.chat].length} turns passed</div></div>` : "";
+    last = r.chat || null;
+    const bad = r.checks.filter((c) => !c.ok);
+    const ticks = Object.entries(r.ticked || {}).map(([k, v]) => `<span class="chip">ticked ${esc(k)}: ${esc(Array.isArray(v) ? v.join(", ") : v)}</span>`).join("")
+      + (r.unticked || []).map((k) => `<span class="chip">unticked ${esc(k)}</span>`).join("");
+    const body = `<div class="meta"><span class="pill ${r.passed ? "pass" : "fail"}">${r.passed ? "Passed" : "Failed"}</span>
+        ${r.chat ? `<span>turn ${r.turn}</span>` : `<span>${esc(r.group)}</span>`}<span>${esc(r.id)}</span>
+        <span class="${(r.ms || 0) > SLOW ? "pill slow" : ""}">${secs(r.ms)}</span></div>
+      <p class="you">${esc(r.q)}</p>${ticks ? `<div class="chips">${ticks}</div>` : ""}<div class="note">Tests: ${esc(r.note)}</div>
+      <div class="answer">${md(r.answer)}</div>
+      ${bad.length ? `<ul class="checks">${bad.map((c) => `<li><span class="no">✗</span><span>${esc(c.check)}${c.detail ? `<div class="got">got: ${esc(c.detail)}</div>` : ""}</span></li>`).join("")}</ul>` : ""}
+      ${r.stakeholders.length ? `<div class="note">Sources table: ${esc(r.stakeholders.slice(0, 20).map((s) => s.member).join(", "))}${r.stakeholders.length > 20 ? ` and ${r.stakeholders.length - 20} more` : ""}</div>` : ""}
+      <button type="button" class="openone" data-id="${esc(r.id)}">Sources, how it was read, timings →</button>`;
+    return head + `<article class="qa ${r.passed ? "" : "failed"}">${r.chat ? `<div class="turn">${body}</div>` : body}</article>`;
+  }).join("") : `<div class="empty">No question matches.</div>`;
+}
+function draw() {
+  document.querySelectorAll("[data-v]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === view)));
+  $("#read").hidden = view !== "read"; $("#panes").hidden = view === "read";
+  if (view === "read") drawRead(); else drawList();
+}
 function drawList() {
-  document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.f === filter)));
+  document.querySelectorAll("[data-f]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.f === filter)));
   const v = visible();
   $("#list").innerHTML = v.length ? v.map((r) => `<button type="button" class="item" data-id="${esc(r.id)}" aria-current="${r.id === current}">
       <span class="dot ${r.passed ? "" : "fail"}" aria-label="${r.passed ? "passed" : "failed"}"></span>
@@ -273,20 +328,30 @@ function show(id, scroll) {
   if (scroll && window.matchMedia("(max-width: 900px)").matches) $("#detail").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 $("#list").addEventListener("click", (e) => { const b = e.target.closest(".item"); if (b) show(b.dataset.id, true); });
-document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {
-  filter = b.dataset.f; try { localStorage.setItem("maia-qa-filter", filter); } catch (e) {} drawList(); }));
-$("#group").addEventListener("change", drawList);
-$("#search").addEventListener("input", drawList);
+$("#read").addEventListener("click", (e) => { const b = e.target.closest(".openone"); if (!b) return;
+  view = "one"; current = b.dataset.id; draw(); show(current, false); window.scrollTo({ top: 0 }); });
+document.querySelectorAll("[data-f]").forEach((b) => b.addEventListener("click", () => {
+  filter = b.dataset.f; try { localStorage.setItem("maia-qa-filter", filter); } catch (e) {}
+  document.querySelectorAll("[data-f]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.f === filter))); draw(); }));
+document.querySelectorAll("[data-v]").forEach((b) => b.addEventListener("click", () => {
+  view = b.dataset.v; try { localStorage.setItem("maia-qa-view", view); } catch (e) {} draw(); }));
+$("#group").addEventListener("change", draw);
+$("#search").addEventListener("input", draw);
 const start = (location.hash || "").slice(1);
 current = R.find((r) => r.id === start) ? start : null;
-drawList();
-if (current) show(current, false); else if (R.length) show(visible()[0]?.id || R[0].id, false);
+if (current) view = "one";
+document.querySelectorAll("[data-f]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.f === filter)));
+draw();
+if (view === "one") { if (current) show(current, false); else if (R.length) show(visible()[0]?.id || R[0].id, false); }
 </script>
 """
 
 
 if __name__ == "__main__":
-    src = sys.argv[1:] if len(sys.argv) > 1 else latest_run()
+    args = sys.argv[1:]
     out = os.path.join(HERE, "reports", "qa_page.html")
+    if "-o" in args:   # another output file, e.g. the page of a sharded run next to its parts
+        i = args.index("-o"); out = os.path.abspath(args[i + 1]); args = args[:i] + args[i + 2:]
+    src = args or latest_run()
     open(out, "w", encoding="utf-8").write(build(src))
     print(f"{src} -> {out} ({os.path.getsize(out) / 1e6:.1f} MB)")

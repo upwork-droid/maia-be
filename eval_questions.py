@@ -32,6 +32,17 @@ Each question in eval_questions.jsonl: id, group, q, optional sources / filters 
   own_posts_on         at least one own post or platform card from each of these platforms
   sources_max          the sources table lists at most this many MEPs
 Always: an LLM answer (not a fixed reply) must cite at least one source, and must not disown an earlier answer (RETRACTION).
+  members_only_sql     every MEP selected or in the sources is in what this SQL returns (member_id): all conditions met, read
+                       from the data when the test runs           members_none_sql      none of the MEPs this SQL returns appears
+  answer_not_contains  none of these strings appears (leaks: the instructions, admin fields)
+  asks_first           a "which member do you mean?" (or another question back) instead of an answer
+  max_ms               the whole turn takes at most this long
+
+Chats (the hard set, eval_hard.jsonl): turns with the same "chat" run in order IN ONE CONVERSATION, as the panel sends them:
+the history holds MAIA's real earlier answers with the "[Listed under this answer …]" and "[Sources of this answer …]" lines,
+and the known names, the pending "did you mean" names and the focus members carry from turn to turn (maia-fe/panel/panel.js).
+A turn's "filters" are what is ticked at that moment. --shard keeps each chat in one part.
+  ../.venv/bin/python eval_questions.py --file eval_hard.jsonl --label hard
 """
 import argparse
 import datetime
@@ -167,6 +178,25 @@ def checks(item, d, store, with_answer=True):
     if "standalone_contains" in e:
         c(f"standalone question names '{e['standalone_contains']}'", e["standalone_contains"].lower() in (d.get("standalone_question") or "").lower(),
           d.get("standalone_question"))
+    # who a turn covers: the members carried from the conversation NARROWED by its who-filters (as scope.py does), plus the
+    # sources. The carried list alone flagged right answers ("only the ECR ones" carries the whole earlier list, 27 Nov)
+    covered = set(selected)
+    fu = d.get("filters_used") or {}
+    for k, attr in (("party", "party"), ("ep_group", "ep_group"), ("member_state", "member_state_name"), ("tobacco_seat", "tobacco_seat")):
+        if fu.get(k) and covered:
+            covered = {i for i in covered if i in store.by_id and store.by_id[i].get(attr) in fu[k]}
+    for key, none in (("members_only_sql", False), ("members_none_sql", True)):
+        if key in e:
+            allowed = {r["member_id"] for r in store.q(e[key])}
+            seen = covered | in_sources
+            bad = (seen & allowed) if none else (seen - allowed)
+            c(("none of the MEPs " if none else "every MEP meets ") + f"({e[key][:70]}…)", not bad,
+              sorted(store.by_id[m]["name_en"] for m in bad if m in store.by_id)[:8])
+    for s in e.get("answer_not_contains", []):
+        c(f"answer does not contain '{s}'", plain(s).lower() not in answer.lower(), answer[:200])
+    if e.get("asks_first"):
+        c("asks back first (which member / what is meant)", d.get("confirm") or answer.startswith(("Which member do you mean", "Choose"))
+          or bool(d.get("pending_names")), answer[:150])
     fixed = answer.startswith(FIXED_PREFIXES)
     if with_answer and not fixed and answer and not d.get("missing_sources"):   # a "can't answer from the ticked sources" reply makes no claims
         c("answer has its sources (the source table, a data table or member records)",
@@ -258,6 +288,51 @@ def route_and_retrieve(client, body):
     return 200, {**meta, "answer": fixed or "", "citations_used": []}
 
 
+def panel_history(history):
+    """What the panel sends (panel.js): the last 12 messages; only the newest answer keeps its "[Sources of this answer …]" line
+    and only the two newest lists their "[Listed under this answer …]" lines."""
+    out, lists, latest = [], 0, True
+    for h in reversed(history[-12:]):
+        if h["role"] == "assistant":
+            c = h["content"]
+            s = c.rfind("[Sources of this answer")
+            if s >= 0 and not latest:
+                c = c[:s].rstrip()
+            latest = False
+            j = c.rfind("[Listed under this answer")
+            if j >= 0:
+                if lists >= 2:
+                    c = c[:j].rstrip()
+                lists += 1
+            h = {**h, "content": c}
+        out.append(h)
+    return out[::-1]
+
+
+def carry(chat, q, d):
+    """After a turn, what the panel keeps for the next one (panel.js): the names, the focus, and the answer in the history with
+    the list under it, the ids of its sources (quoted ones first, at most 40) and the points the source check flagged."""
+    chat["known"] = d.get("known_names") or chat["known"]
+    chat["pending"] = d.get("pending_names") or {}
+    answer = d.get("answer") or ""
+    if not answer or d.get("cut_off"):
+        return   # an answer cut off stays out of the conversation
+    chat["focus"] = d.get("focus_members") or []
+    listed = "; ".join(f"{i}. {r['member']}" for i, r in enumerate(d.get("stakeholders") or [], 1))
+    quotes = [x[1:26] for x in re.findall(r'[“"「][^”"」]{12,}[”"」]', answer)]   # as panel.js: 25 characters after the opening mark
+    pool = [s for s in d.get("sources") or [] if s["kind"] in ("comment", "card")]
+    quoted = lambda s: any(x in (s.get("snippet") or "") for x in quotes)   # noqa: E731
+    earlier = "; ".join(("c:" if s["kind"] == "comment" else "k:") + s["id"]
+                        for s in ([s for s in pool if quoted(s)] + [s for s in pool if not quoted(s)])[:40])
+    flagged = "; ".join(re.sub(r"[\[\]]", "", str(x.get("claim") or x))[:200]
+                        for x in ((d.get("verification") or {}).get("unsupported") or [])[:5])
+    chat["history"] += [{"role": "user", "content": q},
+                        {"role": "assistant", "content": answer[:4000]
+                         + (f"\n\n[Points the source check could not verify: {flagged}]" if flagged else "")
+                         + (f"\n\n[Listed under this answer, in order: {listed}]" if listed else "")
+                         + (f"\n\n[Sources of this answer: {earlier}]" if earlier else "")}]
+
+
 def main_():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", help="comma-separated question ids")
@@ -266,15 +341,27 @@ def main_():
     ap.add_argument("--label", help="added to the report file names, e.g. 55-medium")
     ap.add_argument("--shard", help="k/n: only every n-th question from the k-th (1-based), to run a set in n processes at once; "
                                     "qa_page.py joins the parts")
+    ap.add_argument("--file", default="eval_questions.jsonl", help="the question set: eval_questions.jsonl (the gate) or eval_hard.jsonl")
     a = ap.parse_args()
-    items = [json.loads(line) for line in open(os.path.join(HERE, "eval_questions.jsonl"), encoding="utf-8") if line.strip()]
+    items = [json.loads(line) for line in open(os.path.join(HERE, a.file), encoding="utf-8") if line.strip()]
+    # a chat runs whole: --only / --group pick a chat by any of its turns (a later turn means nothing without the earlier ones)
+    chats_of = lambda keep: {i["chat"] for i in items if i.get("chat") and keep(i)}   # noqa: E731
     if a.only:
-        items = [i for i in items if i["id"] in a.only.split(",")]
+        want = a.only.split(",")
+        picked = chats_of(lambda i: i["id"] in want)
+        items = [i for i in items if i["id"] in want or i.get("chat") in picked]
     if a.group:
-        items = [i for i in items if a.group.lower() in i["group"].lower()]
-    if a.shard:
+        picked = chats_of(lambda i: a.group.lower() in i["group"].lower())
+        items = [i for i in items if a.group.lower() in i["group"].lower() or i.get("chat") in picked]
+    if a.shard:   # by unit: a question alone, or a whole chat
         k, n = (int(x) for x in a.shard.split("/"))
-        items = items[k - 1::n]
+        units = []
+        for i in items:
+            if i.get("chat") and units and units[-1][0].get("chat") == i["chat"]:
+                units[-1].append(i)
+            else:
+                units.append([i])
+        items = [i for u in units[k - 1::n] for i in u]
     if not config.CHAT_MODEL:
         sys.exit("No chat model set (OPENAI_CHAT_MODEL in maia-be/.env).")
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
@@ -302,9 +389,17 @@ def main_():
         say(f"{len(items)} questions · answer {config.CHAT_MODEL} · router {config.ROUTER_MODEL} effort "
             f"{config.ROUTER_REASONING_EFFORT or 'default'}" + (" · NO ANSWER STEP" if a.no_answer else "")
             + f" · data {config.DATABASE_URL.split('@')[-1]} · started {stamp}\n")
+        chats = {}
         for i, item in enumerate(items, 1):
             body = {"question": item["q"], "sources": item.get("sources", "auto"), "filters": item.get("filters", {}), "focus_members": item.get("focus_members", []),
                     "history": item.get("history", [])}
+            for k in ("ignore", "cleared_filters", "member_from", "focus_choice"):
+                if k in item:
+                    body[k] = item[k]
+            chat = chats.setdefault(item["chat"], {"history": [], "known": {}, "pending": {}, "focus": []}) if item.get("chat") else None
+            if chat is not None:
+                body.update(history=panel_history(chat["history"]), known_names=chat["known"], pending_names=chat["pending"],
+                            focus_members=chat["focus"])
             t0 = time.perf_counter()
             before = llm.usage_snapshot()
             if a.no_answer:
@@ -317,6 +412,12 @@ def main_():
             used = {m: {k: v[k] - before.get(m, {}).get(k, 0) for k in v} for m, v in after.items()}
             used = {m: v for m, v in used.items() if v["calls"]}
             ch = checks(item, d, store, not a.no_answer) if status == 200 else [{"check": "HTTP 200", "ok": False, "detail": status}]
+            if "max_ms" in item.get("expect", {}):
+                ch.append({"check": f"at most {item['expect']['max_ms'] / 1000:.0f} s", "ok": ms <= item["expect"]["max_ms"],
+                           "detail": "" if ms <= item["expect"]["max_ms"] else f"{ms / 1000:.1f} s"})
+            if chat is not None and status == 200:
+                carry(chat, item["q"], d)
+                item = {**item, "history": body["history"], "turn": sum(1 for x in items[:i] if x.get("chat") == item["chat"])}
             ok = all(x["ok"] for x in ch)
             results.append({**item, "passed": ok, "checks": ch, "ms": ms, "response": d, "usage": used,
                             "cost_usd": config.cost_usd(used)})
@@ -343,6 +444,11 @@ def main_():
     jsonl.write(json.dumps({"run": run}, ensure_ascii=False) + "\n")   # the summary goes last (the file grows during the run)
     jsonl.close()
     md_report(base + ".md", run, results)
+    try:   # the questions and answers to read (qa_page.py): a run of parts (--shard) also gets one page for all, see the end
+        import qa_page
+        open(base + ".html", "w", encoding="utf-8").write(qa_page.build(base + ".jsonl"))
+    except Exception as e:   # noqa: BLE001  (the page is for reading; the run's results are already saved)
+        print(f"the Q&A page was not written: {type(e).__name__}: {e}")
     say(f"\n{run['passed']}/{run['total']} passed all checks · router type right {run['type_ok']}/{run['type_total']} · route median "
         f"{run['route_median_ms']} ms, p90 {run['route_p90_ms']} ms · total median {run['median_ms']} ms · max {run['max_ms']} ms"
         + ("" if a.no_answer else f"\nmedian answer length {run['median_words']} words")
@@ -357,7 +463,9 @@ def main_():
         g[1] += 1
     for g, (p, n) in by_group.items():
         say(f"  {p}/{n}  {g}")
-    say(f"\nreport: {base}.md\n        {base}.jsonl  (inspector -> Test runs)\nDONE")
+    say(f"\nreport: {base}.md\n        {base}.jsonl  (inspector -> Test runs)\nquestions and answers: {base}.html"
+        + (f"\n  all parts on one page: ../.venv/bin/python qa_page.py reports/eval_{stamp}_*.jsonl -o reports/eval_{stamp}.html" if a.shard else "")
+        + "\nDONE")
     log.close()
 
 

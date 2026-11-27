@@ -732,6 +732,8 @@ def run_table(store, spec, f):
     limit = max(1, int(spec.get("limit") or 50) if spec.get("whole") else min(int(spec.get("limit") or 50), 100))
     ranked_by = spec.get("order_by") if metric == "list" else None
     # every filter is applied there, and recorded. measure: what a sum or a ranking is computed from (a count ignores its order_by)
+    if target == "votes":   # which votes the table counts: the spec's (router.py), for this table only
+        f = {**f, "vote_files": spec.get("vote_files") or [], "vote_part": spec.get("vote_part")}
     where, params, done = table_sql(target, f, ranked_by, measure=spec.get("order_by") if metric in ("sum", "list") else None)
     period = period_of(f)
     dated = "date" in done and target in ("evidence", "votes")   # the rows themselves have dates
@@ -824,6 +826,11 @@ def run_table(store, spec, f):
             + (f", ordered by {spec.get('order_by')}" if o and metric == "list" and not g else "")
             + ("; filters: " + "; ".join(f"{k}={v}" for k, v in used.items()) if used else "; all members"))
     desc += desc_note
+    if metric == "list" and spec.get("order_by") == "comments_total" and not spec.get("desc", True) and rows and total_rows <= len(rows):
+        low = min((r.get("comments_total") or 0) for r in rows)
+        # the fewest first: say what the bottom is, so "which have no analysed comments?" can be answered "none" (h-neg-02)
+        desc += (f"; every MEP in this table has at least {low:,} analysed comments" if low > 0 else
+                 f"; {sum(1 for r in rows if not r.get('comments_total'))} of them have no analysed comments")
     if period:
         desc += (f"; dated {period[0] or 'the start'} to {period[1] or 'the end'}" + (f" ({undated} records with no date left out)" if undated else "")
                  if "date" in done else "; covers all dates, not only the period asked about")
@@ -1661,9 +1668,12 @@ def add_earlier_sources(ctx):
         if not ids or coll not in store.cols:
             return []
         got = store.cols[coll].get(ids=ids, include=["documents", "metadatas"])
-        return tag([{"kind": "comment" if coll == COMMENTS else "card", "id": i, "text": d,
-                     "md": {**(m or {}), "earlier_answer": True}, "distance": None}
-                    for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])], "earlier answer")
+        items = [{"kind": "comment" if coll == COMMENTS else "card", "id": i, "text": d, "md": {**(m or {}), "earlier_answer": True}, "distance": None}
+                 for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])]
+        # under THIS question's filters and members, as every other path: the earlier answer's evidence came back under a Facebook
+        # filter it can't meet and the gate dropped 21 items ("summarise this whole conversation", h-d10, 27 Nov)
+        items = [p for p in keep_items(ctx.f, items) if ctx.ids is None or p["md"].get("member_id") in ctx.ids]
+        return tag(items, "earlier answer")
     res["comments"] = fetch(COMMENTS, comment_ids) + res["comments"]
     res["passages"] = fetch(CARDS, card_ids) + res["passages"]
 

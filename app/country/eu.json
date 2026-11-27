@@ -14,7 +14,14 @@
     "analysed_members": 684,
     "searched_members": 373,
     "searched_countries": ["Germany", "Italy", "France", "Spain", "Poland", "Romania", "Czechia", "Greece", "Portugal", "Sweden", "Hungary", "Lithuania"],
-    "own_post_platforms": ["LinkedIn", "X", "Facebook"]
+    "own_post_platforms": ["LinkedIn", "X", "Facebook"],
+    "data_never_holds": ["who the commenters are (no names, accounts or profiles: only what they wrote)",
+                         "follower counts (the dashboard has none for any MEP on any platform)"],
+    "member_state_adjectives": {"Austrian": "Austria", "Belgian": "Belgium", "Bulgarian": "Bulgaria", "Croatian": "Croatia", "Cypriot": "Cyprus",
+      "Czech": "Czechia", "Danish": "Denmark", "Dutch": "Netherlands", "Estonian": "Estonia", "Finnish": "Finland", "French": "France",
+      "German": "Germany", "Greek": "Greece", "Hungarian": "Hungary", "Irish": "Ireland", "Italian": "Italy", "Latvian": "Latvia",
+      "Lithuanian": "Lithuania", "Luxembourgish": "Luxembourg", "Maltese": "Malta", "Polish": "Poland", "Portuguese": "Portugal",
+      "Romanian": "Romania", "Slovak": "Slovakia", "Slovenian": "Slovenia", "Spanish": "Spain", "Swedish": "Sweden"}
   },
   "language": {
     "name": "the original languages (German, French, Italian, Spanish, Polish, Romanian and others)",
@@ -88,5 +95,14 @@
                      "tabak", "zigarett", "rauch", "tabac", "clope", "fumeur", "tabacc", "sigarett", "fumo", "fumator", "tabaco", "cigarrill",
                      "fumar", "tyto", "papieros", "palacz", "tupak", "tobak", "röka", "rök", "cigaret", "tutun", "țigar", "dohány", "cigi",
                      "kouř", "kuřá", "fajč", "τσιγ", "καπν", "тютюн", "цигар", "tabák", "duhan", "dūm", "rūk", "tubak", "tupakoi"]
+  },
+  "votes": {
+    "about": "The roll-call votes in maia-db (votes.file = '<file> — <part>'): which file a question means, by the words people use, and which part is the final vote (the rest are amendment and paragraph votes). A vote question counts the final votes unless it asks about amendments.",
+    "files": {
+      "Council's recommendation on smoke- and aerosol-free environments": ["smoke-free", "smoke free", "aerosol-free", "aerosol free", "smoking ban", "smoking bans", "smoke-free environments", "council recommendation", "council's recommendation"],
+      "General arrangements for excise duty applied to tobacco and tobacco related products": ["general arrangements", "excise", "tobacco tax", "tobacco taxes", "tax directive"],
+      "Structure and rates of excise duty applied to tobacco and tobacco related products (recast)": ["structure and rates", "rates", "recast", "excise", "tobacco tax", "tobacco taxes", "tax directive"]
+    },
+    "final_vote_marks": ["Proposition de la Commission au Conseil", "ensemble du texte"]
   }
 }

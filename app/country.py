@@ -25,6 +25,7 @@ TOKENS = {
     "language": LANG["name"], "original_label": LANG["original_label"],
     "searched_members": str(INST["searched_members"]), "searched_countries": ", ".join(INST["searched_countries"]),
     "own_post_platforms": and_list(INST.get("own_post_platforms", [])),   # (= shared.OWN_POST_WORDS)
+    "data_never_holds": "; ".join(INST.get("data_never_holds") or []) or "nothing listed",
 }
 _TOKEN = re.compile(r"<<(\w+)>>")
 

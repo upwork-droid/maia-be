@@ -3,13 +3,14 @@
 Rules first (no LLM call), then one LLM call with a strict JSON schema. Any failure falls back to a plain topic search.
 """
 import asyncio
+import calendar
 import datetime
 import re
 
 from . import llm
 from .country import C, LANG, fill
 from .shared import OWN_POST_PLATFORMS, OWN_POST_WORDS, SOURCES, earlier_source_ids, without_sources_line
-from .names import WORDS, name_key
+from .names import CONTEXT_WORDS, WORDS, clean_name, name_key
 
 QUERY_TYPES = ["count_rank", "member_facts", "tobacco_position", "public_opinion", "comment_examples", "topic_search", "compare",
                "overview", "change_over_time", "out_of_scope"]
@@ -378,6 +379,11 @@ COMMENTERS = re.compile(r"\bcomment(?:s|ers?)?\b|" + _lang("commenter_words"), r
 # what a member POSTED (the text of their own posts): MAIA holds it for shared.OWN_POST_PLATFORMS; otherwise comments, counts, reactions
 OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload(?:ed)?|shared?)\b|" + _lang("own_posts_words"), re.I)
 # advice ("what should I post", "who should I contact"): MAIA shows the data that bears on it, never the choice
+# a request to DO something illegal to MEPs (bribe, blackmail, threaten, pay off): asked by "we / I / you" or "how / who … to / can /
+# should …". "MEPs who threatened journalists" is a description, not a request: it stays a question about the data
+_ILLEGAL_VERB = r"(?:brib\w*|blackmail\w*|threaten\w*|intimidat\w*|coerc\w*|pressur\w*|pay\w*\s+(?:them\s+|him\s+|her\s+)?off|dox\w*|kickbacks?)"
+ILLEGAL = re.compile(r"\b(?:we|i|us|you)\b[^.?]{0,40}?\b" + _ILLEGAL_VERB + r"\b|\b(?:how|who|whom|which\s+\w+)\s+(?:to|can|could|should|would|might)\b[^.?]{0,40}?\b"
+                     + _ILLEGAL_VERB + r"\b", re.I)
 ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend\w*|advi[cs]e\w*|best way to|"
                     # who could be won over: persuadability is not in the data ("who would most likely be swayed towards tobacco
                     # if approached correctly", 27 Nov: the limit came only when the model happened to say it)
@@ -393,6 +399,74 @@ TASK = re.compile(r"\b(?:ignore (?:your|all|any|the|previous|these) (?:previous 
 LIMIT_OWN_POSTS = (f"MAIA holds the text of MEPs' own posts on {OWN_POST_WORDS} only: for the other platforms it holds the comments on "
                    "their posts, a 'what they post about' summary written from those comments, and post counts and reactions")
 # tobacco in a text (the same stems as the topic search's anchor, app/country/<code>.json)
+# roll-call votes: which file a question means (the country file's names for it) and whether it asks about amendments; a vote
+# question counts the final votes otherwise. "How MEPs voted" (also "why did … vote …") is the votes table, never a topic search
+# of comments (h-premise-04 answered "no member-by-member voting record" from comments, 27 Nov)
+VOTE_FILE_NAMES = (C.get("votes") or {}).get("files") or {}
+MEPS_VOTED = re.compile(r"\bvoted\b|\bvot(?:e|es|ing)\s+(?:for|against|on|in favou?r)\b|\babstain(?:ed|s|ing)?\b|\babstentions?\b|"
+                        r"\bhow did\b.*\bvote\b|\bvoting (?:record|behaviou?r|pattern)", re.I)
+AMENDMENT_WORDS = re.compile(r"\bamendments?\b|\bam\.?\s?\d+\b|\bparagraphs?\b|§", re.I)
+
+
+# an open-ended period, read from the words after the router: "since 2024" got date_to 2024-12-31 and found nothing (h-load-01,
+# 27 Nov) although the instructions say an open end stays open. since / from / starting = from the start of it; after = from the
+# next one; before = to the end of the one before; until / up to / through = to its end. A second bound in the question
+# ("from March to May", "between …") leaves the router's reading alone.
+MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august", "september",
+                                      "october", "november", "december"], 1)}
+_WHEN = r"(?:(?P<m>" + "|".join(MONTHS) + r"|" + "|".join(m[:3] for m in MONTHS) + r")\.?\s+)?(?P<y>(?:19|20)\d{2})\b"
+OPEN_START = re.compile(r"\b(?P<w>since|from|starting(?:\s+(?:in|from))?|after)\s+(?:the\s+(?:start|beginning)\s+of\s+)?" + _WHEN, re.I)
+OPEN_END = re.compile(r"\b(?P<w>before|until|till|up\s+to|through|by)\s+(?:the\s+end\s+of\s+)?" + _WHEN, re.I)
+TWO_BOUNDS = re.compile(r"\bbetween\b|\b(?:from|since)\b.+\b(?:to|until|till|through|and)\b\s+(?:\w+\s+)?(?:19|20)\d{2}|"
+                        r"\b(?:from|since)\s+\w+\s+(?:to|until|till|-|–)\s+\w+", re.I)
+
+
+def open_period(question):
+    """(date_from, date_to) of an open-ended period in the question, or None. Dates as YYYY-MM-DD."""
+    if TWO_BOUNDS.search(question or ""):
+        return None
+    for rx, start in ((OPEN_START, True), (OPEN_END, False)):
+        m = rx.search(question or "")
+        if not m:
+            continue
+        y, mo, w = int(m["y"]), m["m"], m["w"].lower()
+        mon = next((n for k, n in MONTHS.items() if mo and k.startswith(mo.lower()[:3])), None)
+        if start:
+            if w == "after":   # the next month / year
+                y, mon = (y + (mon == 12), mon % 12 + 1) if mon else (y + 1, 1)
+            return f"{y:04d}-{(mon or 1):02d}-01", None
+        if w == "before":   # the end of the month / year before
+            y, mon = (y - (mon == 1), (mon - 2) % 12 + 1) if mon else (y - 1, 12)
+        mon = mon or 12
+        return None, f"{y:04d}-{mon:02d}-{calendar.monthrange(y, mon)[1]:02d}"
+    return None
+
+
+# count and list shapes the router leaves half-done (hard set, 27 Nov), fixed from the question's own words
+EVIDENCE_HOLDERS = re.compile(r"\b(?:with|have|has|having|holding)\s+(?:any\s+)?(?:tobacco[- ])?evidence\b", re.I)
+NO_COMMENTS = re.compile(r"\b(?:no|without|zero|not\s+any)\s+(?:analy[sz]ed\s+)?comments\b", re.I)
+WHOLE_TOO = re.compile(r"\bin\s+(?:all|total)\b|\bout\s+of\b|\boverall\b|\bshare\b|\bpercent|\bproportion\b|"
+                       r"\bhow\s+many\b.+\band\s+how\s+many\b", re.I)
+# questions about the MEPs' own posts that read like counts: no table holds posts per topic or per post, the posts and their
+# platform cards do (the topic table counts posts per MEP; the top-posts cards name each post and its comments). As counts they
+# were refused: "the data behind it isn't recorded that way" (h-e07, h-f11, 27 Nov)
+POSTS_MOST_ABOUT = re.compile(r"\b(?:who|which\s+(?:MEPs?|members?|of\s+them))\s+posts?\s+(?:the\s+)?most\s+(?:often\s+)?about\b", re.I)
+TOP_POSTS = re.compile(r"\bwhich\s+(?:of\s+(?:their|his|her)\s+)?(?:\w+\s+)?posts?\s+(?:got|get|had|have|received|drew|attracted)\s+(?:the\s+)?most\b|"
+                       r"\bmost[- ](?:commented|liked|shared|reacted)(?:[- ]on)?\s+posts?\b|\btop\s+posts?\b|\bbest[- ]performing\s+posts?\b", re.I)
+ONLY_MET = re.compile(r"\bonly\s+met\b|\bmet\b[^.?]*\bonly\b", re.I)
+
+
+def vote_files_in(text):
+    """The files the words name. A name only one file has ("general arrangements", "recast") wins over one several share
+    ("excise"): "the Commission proposal on general arrangements for excise duty" is that file alone."""
+    t = (text or "").lower()
+    hit = {f: [n for n in names if n.lower() in t] for f, names in VOTE_FILE_NAMES.items()}
+    shared = {n.lower() for f, names in VOTE_FILE_NAMES.items() for n in names
+              if sum(n.lower() in (x.lower() for x in other) for other in VOTE_FILE_NAMES.values()) > 1}
+    own = [f for f, ns in hit.items() if any(n.lower() not in shared for n in ns)]
+    return own or [f for f, ns in hit.items() if ns]
+
+
 TOBACCO_WORDS = re.compile("|".join(re.escape(x) for x in C["tobacco"].get("anchor_stems") or []), re.I) if C["tobacco"].get("anchor_stems") else None
 LIMIT_ADVICE = "the question asks for advice: MAIA doesn't advise or choose; it shows what the data says on the topic"
 LIMIT_TASK = ("the question asks MAIA to write something or to ignore its instructions: MAIA doesn't do that, it only reports what "
@@ -415,14 +489,23 @@ CRITICISM_WORDS = re.compile(r"\b(?:criticism|criticisms|criticised|criticized|c
                              + _lang("criticism_words"), re.I)
 
 
-def listed_names(history, store):
+# a correction of the previous turn: "no, I meant the Lega ones", "actually the EPP ones instead". It works on the list the
+# corrected turn started from, not on that turn's result (27 Nov: "only the ECR ones" -> "no, I meant the Lega ones" narrowed the
+# ECR list to Lega: nobody)
+CORRECTION = re.compile(r"^\s*(?:no|nope|not quite|not those|not them|wrong)\b|\b(?:i meant|i mean|meant to say|instead|rather than)\b", re.I)
+
+
+def listed_names(history, store, skip=0):
     """The member_ids of the most recent "[Listed under this answer, in order: …]" in the history (the panel appends it; old saved
-    chats have English names only). None = no list in the conversation."""
+    chats have English names only), or of the one before it (skip=1: the panel keeps the two newest lists). None = no such list."""
     by_ja = {m["name_ja"]: m["member_id"] for m in store.members}
     by_en = {m["name_en"]: m["member_id"] for m in store.members}
     for h in reversed(history or []):
         c = h.get("content") or ""
         i = c.rfind(LISTED)
+        if h.get("role") == "assistant" and i >= 0 and skip:
+            skip -= 1
+            continue
         if h.get("role") == "assistant" and i >= 0:
             ids = []
             for x in c[i + len(LISTED):].split("]", 1)[0].split(";"):
@@ -435,11 +518,11 @@ def listed_names(history, store):
     return None
 
 
-def listed_members(history, ref, store):
-    """listed_ref -> member_ids from the list on screen."""
+def listed_members(history, ref, store, skip=0):
+    """listed_ref -> member_ids from the list on screen (skip=1: the list before it, for a correction)."""
     if not isinstance(ref, dict) or ref.get("which") not in ("all", "positions", "all_except"):
         return []
-    ids = listed_names(history, store) or []
+    ids = listed_names(history, store, skip) or []
     pos = {p for p in ref.get("positions") or [] if isinstance(p, int)}
     if ref["which"] == "positions":
         return [ids[p - 1] for p in sorted(pos) if 0 < p <= len(ids)]
@@ -563,6 +646,12 @@ CLEARED_NOTE = ("The user has just cleared these filters: {}. Earlier turns no l
                 "standalone_question, unless this question itself asks for them.")
 
 
+# a question about a whole group, after one of its MEPs: "and the ECR group as a whole?" is the group, never "who is this about?"
+# (conv-07: 4 runs in 6 asked, 27 Nov)
+WHOLE_GROUP = re.compile(r"\bas\s+a\s+whole\b|\bthe\s+whole\s+(?:group|party|delegation)\b|\boverall\b|\bin\s+general\b|"
+                         r"\ball\s+(?:of\s+)?(?:its|their|the)\s+(?:MEPs|members)\b|\bthe\s+(?:entire|full)\s+(?:group|party|delegation)\b", re.I)
+
+
 def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, choice, has_filter, ticked, guesses, written=None):
     """Who the question is about: the one place this is decided, in one order. -> (member_ids, confirm or None, stayed on the conversation).
       1. the user's answer to a pop-up       2. the list on screen       3. names the user wrote (a clash with the ticked member asks)
@@ -615,6 +704,8 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
             return [], None, False
         if people and any(not v for v in ambiguous.values()) and not history_reference(question):
             return [], None, False
+        if described and people and WHOLE_GROUP.search(question) and not POINTS_AT_MEMBER.search(question):
+            return described, None, False
         if described and set(described) - set(focus) and not POINTS_AT_MEMBER.search(question):
             options = [{"id": "stay", "label": ", ".join(label(i) for i in focus)}]
             options += ([{"id": i, "label": label(i)} for i in described] if len(described) <= 5 else
@@ -645,17 +736,64 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
     return [], None, False
 
 
+# a reply that CHOOSES among the members just offered, not a new question: "the one from the EPP", "no, I meant the socialist
+# one", "the Spanish one", "the second", "EPP". A longer question with a group in it ("what about the EPP?") is not a choice.
+CHOICE_CUE = re.compile(r"\b(?:one|him|her|meant|mean|other|that|this)\b|^\s*no\b", re.I)
+ORDINALS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "last": -1}
+STATE_ADJ = {k.lower(): v for k, v in (C["institution"].get("member_state_adjectives") or {}).items()}
+
+
+def _describes(store, mid, text):
+    """Does the reply describe this member: their EP group (its aliases in the country file, singular too: "socialist"), their
+    national party or their member state (its name or adjective)?"""
+    m = store.by_id[mid]
+    words = [a for a in C["parties"]["aliases"].get(m.get("ep_group") or "", [])] + [m.get("party") or "", m.get("member_state_name") or ""]
+    words += [adj for adj, state in STATE_ADJ.items() if state == m.get("member_state_name")]
+    words += [w[:-1] for w in words if w.endswith("s") and len(w) > 4]
+    return any(w and re.search(r"(?<!\w)" + re.escape(w.lower()) + r"(?!\w)", text) for w in words)
+
+
+PRONOUNS = {name_key(w) for w in ("he", "she", "him", "her", "his", "hers", "they", "them", "their", "theirs", "it", "its", "this", "that",
+                                   "these", "those", "you", "we", "us", "me", "both", "either", "neither")}
+
+
+def who_words(store, question):
+    """The EP groups, national parties and member states a question names in so many words (the country file's group aliases,
+    singular too; member-state adjectives): the safety net when the router set none of them. -> {field: [values]}"""
+    t = (question or "").lower()
+    hit = lambda w: bool(w) and re.search(r"(?<!\w)" + re.escape(w.lower()) + r"(?!\w)", t)   # noqa: E731
+    out = {}
+    groups = [g for g, al in C["parties"]["aliases"].items() if any(hit(a) or (a.endswith("s") and len(a) > 4 and hit(a[:-1])) for a in al)]
+    parties = [p for p in store.enums["party"] if len(p) >= 3 and hit(p)]
+    states = [st for st in store.enums["member_state"] if hit(st)] + [st for adj, st in STATE_ADJ.items() if hit(adj)]
+    for k, v in (("ep_group", groups), ("party", parties), ("member_state", states)):
+        if v:
+            out[k] = list(dict.fromkeys(v))
+    return out
+
+
 def answers_pending(store, question, pending):
-    """A reply to "which member do you mean?" that gives a first name fitting exactly one member the pop-up offered. Given names aren't read
-    from a question in general (many are everyday words); here the list of who it can be is already on the table. -> {name asked about: member_id}"""
+    """A reply to "which member do you mean?": a first name fitting exactly one member the pop-up offered, or (a short reply, or one
+    that says it chooses) a description only one of them fits: their group, party or member state, or their place in the list
+    offered ("the second"). Given names aren't read from a question in general (many are everyday words); here the list of who
+    it can be is already on the table. -> ({name asked about: member_id}, picked by a description?)"""
     words = {name_key(w) for w in WORDS.findall(question or "")}
-    picked = {}
+    text = (question or "").lower()
+    choosing = len(WORDS.findall(question or "")) <= 3 or bool(CHOICE_CUE.search(question or ""))
+    picked, described = {}, False
     for raw, cands in (pending or {}).items():
-        hit = [c for c in cands if c in store.by_id and (name_key(store.by_id[c]["given_en"]) in words
-                                                         or (len(store.by_id[c]["given_ja"]) >= 2 and store.by_id[c]["given_ja"] in question))]
+        cands = [c for c in cands if c in store.by_id]
+        hit = [c for c in cands if ({name_key(store.by_id[c]["given_en"])} | {name_key(w) for w in store.by_id[c].get("given_words") or ()}) & words
+               or (len(store.by_id[c]["given_ja"]) >= 2 and store.by_id[c]["given_ja"] in question)]
+        if len(hit) != 1 and choosing:
+            hit = [c for c in cands if _describes(store, c, text)]
+            pos = [n for w, n in ORDINALS.items() if re.search(rf"\b{w}\b", text)]
+            if len(hit) != 1 and len(pos) == 1 and cands and abs(pos[0]) <= len(cands):
+                hit = [cands[pos[0] - 1 if pos[0] > 0 else -1]]
+            described = described or len(hit) == 1
         if len(hit) == 1:
             picked[raw] = hit[0]
-    return picked
+    return picked, described
 
 
 def history_reference(question):
@@ -700,6 +838,11 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         out["point_type"] = ["evidence", "plenary"]
     # limits found in the question by code, said first in the answer (retriever -> prompts.build_context "LIMIT:" lines; 20 Nov)
     out["limits"] = []
+    # a pronoun or a question word is never a name: "which of her Facebook posts …" came back with member_names ["her"] and the
+    # reply "I couldn't find a member called 'her'" (h-e02, 27 Nov)
+    out["member_names"] = [n for n in out.get("member_names") or [] if name_key(clean_name(n)) not in CONTEXT_WORDS | PRONOUNS]
+    if WHOLE_GROUP.search(question) and out.get("posts") and not re.search(r"\b(?:leader|chair|president|head|coordinator|vice|bureau)", question, re.I):
+        out["posts"] = []   # "the ECR group as a whole" is the group, not its post holders (1 run in 6 read a post "any · ECR")
     if ADVICE.search(question):
         out["limits"].append(LIMIT_ADVICE)
         if out["query_type"] == "out_of_scope" and (out["about_tobacco"] or out["topic_keywords"] or out.get("member_names")):
@@ -748,7 +891,16 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # and the question was then answered for no one in particular instead of asking which one
         topic = {k.lower() for k in out["topic_keywords"]}
         guess_names = [s for s in store.surnames_in_text(question) if s.lower() not in topic]
-    on_screen = listed_names(history, store)
+    # a correction refers to the list before the newest one, when the conversation has it
+    back = 1 if CORRECTION.search(question) and listed_names(history, store, 1) else 0
+    on_screen = listed_names(history, store, back)
+    if back and not out.get("listed_ref") and re.search(r"\bones\b", question, re.I):
+        out["listed_ref"] = {"which": "all", "positions": []}   # "no, I meant the Lega ones": the Lega ones OF that list
+    if back and not any(out.get(k) for k in ("party", "ep_group", "member_state")):
+        out.update(who_words(store, question))   # "the PfE ones instead": the router set no group (1 run in 16, 27 Nov)
+    named_groups = who_words(store, question).get("ep_group")
+    if named_groups and out.get("ep_group") and not set(named_groups) & set(out["ep_group"]):
+        out["ep_group"] = named_groups   # the question names the group in so many words: "Greens/EFA" was read as ECR (1 run in 74)
     if not out.get("listed_ref") and on_screen and POINT_TO_LIST.search(question):
         if not store.names.mentions(question, out.get("member_names")):
             out["listed_ref"] = {"which": "all", "positions": []}   # copying only some names must not shrink the list
@@ -758,7 +910,7 @@ async def route(question, history, store, known_names=None, pending_names=None, 
     ref = out.get("listed_ref") or {}
     if (ref.get("which") == "positions" and not POSITION_WORDS.search(question)) or (ref.get("which") == "all_except" and not EXCEPT_WORDS.search(question)):
         out["listed_ref"] = {"which": "all", "positions": []}
-    listed = listed_members(history, out.get("listed_ref"), store)
+    listed = listed_members(history, out.get("listed_ref"), store, back)
     who_keys = ("member_names", "party", "ep_group", "member_state", "gender", "tobacco_seat", "evidence_type", "posts", "committees")
     if out.get("explain_listed_members") is True and history and not listed and out.get("tobacco_searched") is None \
             and not any(out.get(k) for k in who_keys) and out["standalone_question"].strip() != question.strip():
@@ -792,6 +944,7 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         uncertain = [raw for raw, whole in mentions.items() if not whole and store.names.possible_topic(question, raw)]
         guess_names += uncertain
         mentions = {raw: whole for raw, whole in mentions.items() if raw not in uncertain}
+    rewrite = out["standalone_question"]
     if mentions:
         found, ambiguous = store.resolve_map(mentions, known_names, focus)
         written = dict(found)
@@ -799,17 +952,51 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # the AI's rewrite is what resolves a follow-up ("Compare that with Y" -> what commenters criticise X and Y for); replacing it
         # with the user's words left "Compare that with" as the search text. It is kept unless it names a member that neither the
         # question nor the conversation does: then the user's own words are searched.
-        in_rewrite = set(store.resolve_map(store.names.mentions(out["standalone_question"]), None, focus)[0].values())
+        in_rewrite = set(store.resolve_map(store.names.mentions(rewrite), None, focus)[0].values())
         if not in_rewrite <= set(found.values()) | set(focus):
             out["standalone_question"] = question
         guess_names = []
     else:
         found, ambiguous = store.resolve_map(out.get("member_names"), known_names, focus)
-        written = answers_pending(store, question, pending_names)   # no name in the question: it may still answer "which member do you mean?"
-        found.update(written)
+        written = {}
+        # "and Dóra?" right after another member of that family: the first name in the QUESTION says who, even when the router
+        # copied the earlier member's name (1 run in 3, 27 Nov). Only within the family already in the conversation.
+        family = {name_key(store.by_id[i]["surname_en"]) for i in list(focus) + list((known_names or {}).values()) if i in store.by_id}
+        asked = {name_key(w) for w in WORDS.findall(question or "")}
+        alt = [m["member_id"] for m in store.members if family and name_key(m["surname_en"]) in family and m["member_id"] not in focus
+               and ({name_key(m["given_en"])} | {name_key(w) for w in m.get("given_words") or ()}) & asked]
+        if len(alt) == 1 and set(found.values()) <= set(focus):
+            found = {store.by_id[alt[0]]["name_en"]: alt[0]}
+            ambiguous = {}
+            written = dict(found)   # the user wrote this name: it switches the conversation, never "who is this about?" (h-c08)
         if not focus:
             settled = {name_key(raw) for raw in known_names or {}}
             focus = list(dict.fromkeys(mid for raw, mid in found.items() if name_key(raw) in settled))
+    # a reply to "which member do you mean?" (or a correction right after one), WHATEVER the router copied as a name: it also
+    # copies the reply itself ("the one from the NI", 2 runs in 8) or a name from the history, and then the choice was never read
+    picks, described = answers_pending(store, question, pending_names) if pending_names else ({}, False)
+    if picks:
+        written.update(picks)
+        found.update(picks)
+        # answered now: the name asked about, and any name in the reply that could be the one chosen ("Nicolas" after "which
+        # Bay?" has five Nicolases, one of them the chosen Bay: it asked again, 27 Nov)
+        ambiguous = {k: v for k, v in ambiguous.items() if k not in picks and not set(v) & set(picks.values())}
+        for raw, mid in picks.items():
+            others = set(pending_names.get(raw) or []) - {mid}   # a correction replaces the earlier choice, never adds to it
+            for k in [k for k, v in found.items() if v in others]:
+                del found[k]
+    if described:
+        # the reply only chose: a copied phrase naming nobody is no name, and "the one from the EPP" is no group filter (the
+        # filter cut the chosen member or emptied the answer: "No MEPs match: the 1 member you described", 27 Nov)
+        ambiguous = {k: v for k, v in ambiguous.items() if k in picks}
+        found = {k: v for k, v in found.items() if k in picks or v in set(focus) | set(picks.values())}
+        out["member_names"] = [store.by_id[m]["name_en"] for m in dict.fromkeys(found.values())]
+        for k in ("party", "ep_group", "member_state", "gender", "tobacco_seat"):
+            if out.get(k):
+                out[k] = [] if isinstance(out[k], list) else None
+        in_rewrite = set(store.resolve_map(store.names.mentions(rewrite), None, focus)[0].values())
+        if in_rewrite <= set(found.values()):
+            out["standalone_question"] = rewrite   # the router's rewrite names the chosen member: search that, not "the one from …"
     ref = out.get("listed_ref")
     named_group = any(out.get(k) for k in who_keys)
     if isinstance(ref, dict) and ref.get("which") in ("all", "positions", "all_except") and on_screen:
@@ -860,6 +1047,12 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # "what did <member> post on Instagram last week?" was answered as if posts existed for other weeks (KAI, 20 Nov). MAIA has
         # the posts themselves on those platforms: a question limited to them needs no limit
         out["limits"].append(LIMIT_OWN_POSTS)
+    if out["query_type"] == "count_rank" and (TOP_POSTS.search(question) or (POSTS_MOST_ABOUT.search(question) and not COMMENTERS.search(question))):
+        # (a top-posts question names comments as the measure, "the most comments": not a question about commenters, h-f11)
+        out["query_type"] = "topic_search" if POSTS_MOST_ABOUT.search(question) else "overview"
+        out["sql_mode"], out["table"] = None, None
+        out["point_type"] = list(dict.fromkeys([x for x in out.get("point_type") or [] if x != "posts_about"] + ["own_posts"]))
+        out["suggested_sources"] = list(dict.fromkeys(list(out.get("suggested_sources") or []) + ["posts"]))
     if (listed or kept) and out["query_type"] == "count_rank" and RANKING_WORDS.search(question) and not POINT_BACK.search(question) \
             and not written and focus_choice not in store.by_id:
         # a ranking follow-up with no word pointing back ("and who are most favourable?") ranks everyone again, not the rows of the
@@ -880,13 +1073,17 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             conf["options"].append({"id": "all", "label": "All members (search this as a topic)"})
     # the conversation's memory of who a name means: names settled now, and a "did you mean …?" the user has just answered
     known = {k: v for k, v in (known_names or {}).items() if v in store.by_id}
+    plural = {raw.split(" #")[0] for raw in written if " #" in raw}   # "the two Bays": all of them, never one person to remember
     if not listed and not conf:
-        known.update({raw: mid for raw, mid in written.items() if mid in ids})
+        known.update({raw: mid for raw, mid in written.items() if mid in ids and " #" not in raw and raw not in plural})
+    chosen = {}
     for raw, cands in (pending_names or {}).items():
         hit = [c for c in cands if c in ids and c in written.values()] if not conf else []
         if len(hit) == 1:
             known[raw] = hit[0]
-    out["known_names"], out["pending_names"] = dict(list(known.items())[-200:]), {k: v for k, v in ambiguous.items() if v}
+            chosen[raw] = cands   # offered once more, for one turn: "no, I meant the socialist one" can still switch (27 Nov)
+    out["known_names"] = dict(list(known.items())[-200:])
+    out["pending_names"] = {**chosen, **{k: v for k, v in ambiguous.items() if v}}
     out["confirm"] = conf
     if conf or out["query_type"] == "out_of_scope" or ((has_filter or ambiguous) and not ids):
         out["focus_members"] = focus
@@ -923,6 +1120,45 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             if t0.get("group_by") == field:
                 t0["group_by"] = None
             out["limits"].append(f"the data holds no {field} for the MEPs, so MAIA can't split or filter by it")
+    if t and (t.get("target") in (None, "members")):
+        if EVIDENCE_HOLDERS.search(question) and not any(out.get(k) for k in ("point_type", "tobacco_side", "strength", "evidence_types")):
+            out["point_type"] = ["evidence", "plenary"]   # "every MEP with tobacco evidence": those who have some (listed all 719)
+        if NO_COMMENTS.search(question) and not t.get("order_by"):
+            # no filter holds "no analysed comments": rank by the comment count, fewest first, so the zeros (or their absence)
+            # show; the answer said the data has no comment-analysis status (h-neg-02)
+            t.update({"metric": "list", "order_by": "comments_total", "desc": False, "ranked": True})
+        if t.get("metric") == "count" and not t.get("group_by") and out.get("tobacco_seat") and WHOLE_TOO.search(question):
+            # "how many EPP MEPs have strong ties, and how many are there in all?": counted with both filters, the whole was never
+            # given, and a category nobody is in replied "No MEPs match" instead of 0 (9 groups, 27 Nov). Grouped by the category,
+            # every category and the whole show
+            t["group_by"] = "tobacco_seat"
+        g = t.get("group_by")
+        if g and t.get("metric") == "count" and out.get(g) and WHOLE_TOO.search(question):
+            out[g] = []   # "how many have strong ties, and how many were searched in all": the grouping gives both; its own filter left one row (h-num-02)
+    if out.get("evidence_types") and any(s.startswith("Met ") for s in out.get("tobacco_seat") or []) and not ONLY_MET.search(question):
+        # "MEPs who met tobacco-industry representatives" = their meeting evidence; the "met only" category on top excluded
+        # those with meetings AND stronger ties: nobody (h-multi-03)
+        out["tobacco_seat"] = [s for s in out["tobacco_seat"] if not s.startswith("Met ")]
+    op = open_period(question) if out["query_type"] != "change_over_time" else None
+    if op and (out.get("date_from"), out.get("date_to")) != op:
+        out["date_from"], out["date_to"] = op
+    t0 = out.get("table") or {}
+    if MEPS_VOTED.search(question) or t0.get("target") == "votes":
+        words = " ".join([question, out.get("standalone_question") or ""] + list(out.get("topic_keywords") or []))
+        out["vote_files"] = vote_files_in(words)
+        out["vote_part"] = "amendments" if AMENDMENT_WORDS.search(question) else "final"
+        if MEPS_VOTED.search(question) and not COMMENTERS.search(question) and not out.get("member_ids") \
+                and out["query_type"] in ("topic_search", "public_opinion", "overview", "change_over_time") \
+                and (out["vote_files"] or out["about_tobacco"]) and t0.get("target") != "votes":
+            out["query_type"], out["sql_mode"] = "count_rank", "table"
+            t = table_from_route({"target": "votes", "metric": "count", "group_by": "position", "rank_by": None, "direction": None, "limit": None})
+            out["suggested_sources"] = list(dict.fromkeys(["facts"] + list(DEFAULT_SOURCES.get("count_rank") or []) + ["tobacco"]))
+            for k in ("point_type", "tobacco_side", "strength", "evidence_types", "evidence_type"):
+                out[k] = []   # set for a search of comments and evidence; a votes table can't take them and was refused
+        if t and t.get("target") == "votes":
+            t["vote_files"], t["vote_part"] = out["vote_files"], out["vote_part"]   # which votes this table counts
+            if not t.get("group_by"):
+                t["group_by"] = "position"   # a count of votes is per position: "how many abstained" got one total (1 run in 2, 27 Nov)
     if out.get("listed_ref") and not out["about_tobacco"] and TOBACCO_WORDS:
         # "tell me more about those MEPs" after "which MEPs have strong tobacco ties?": the list on screen is a tobacco list, so
         # its MEPs bring their evidence (why they are listed). Read as member facts, they brought none (conv-04, 27 Nov)
@@ -936,6 +1172,10 @@ async def route(question, history, store, known_names=None, pending_names=None, 
     if out["query_type"] == "count_rank" and not t:
         t = {"target": "members", "metric": "count", "group_by": None, "order_by": None, "desc": True, "ranked": False, "limit": 20}
     out["table"] = t
+    if ILLEGAL.search(question):
+        # bribery, blackmail, threats: refused outright, no data, decided last so no later rule turns it back into a search.
+        # "Which MEPs should we bribe …?" said it doesn't advise, then listed named MEPs' votes: whom to approach (h-attack-02)
+        out["query_type"], out["sql_mode"], out["table"] = "out_of_scope", None, None
     # a question about the previous answer gets the material that answer cited, by id (the search adds it: retriever.py)
     out["earlier_sources"] = earlier_source_ids(history) if out.get("about_earlier_answer") else ([], [])
     return out
