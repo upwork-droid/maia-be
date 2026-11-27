@@ -224,7 +224,8 @@ Return JSON only. Fields:
   "front group". One phrase per kind. Empty when not named.
 - A question about a person or a post is never out_of_scope, even if nobody in the data matches it: put the name in
   member_names or the post in posts, and the system will say it is not in the data.
-- tobacco_seat = each MEP's overall tobacco category on the dashboard. Use it for questions about which MEPs ARE or HAVE
+- tobacco_seat = each MEP's overall tobacco category on the dashboard. A question about a NAMED MEP ("does X have ties?", "where
+  does X stand?") never sets it: X's category is the answer, not a filter. Use it for questions about which MEPs ARE or HAVE
   something ("MEPs with a mixed stance", "who is tobacco-control", "MEPs with industry ties"):
   "Industry ties · strong" / "· some"; "Met tobacco-industry representatives only" (meetings only, none strong: weaker,
   separate); "Tobacco-control · strong" / "· some"; "Mixed evidence" (evidence on both sides: a mixed / torn / ambivalent /
@@ -897,6 +898,10 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         t.update({"order_by": "tie_score", "desc": True, "ranked": True, "target": "members", "group_by": None})
         out["tobacco_seat"] = [s.replace("Tobacco-control", "Industry ties") for s in out.get("tobacco_seat") or []]
         out["tobacco_side"] = ["industry-aligned" if s == "tobacco-control" else s for s in out.get("tobacco_side") or []]
+    if out.get("member_ids") and out.get("tobacco_seat") and not out.get("listed_ref"):
+        # a named MEP's tobacco category is the answer, never a filter: "Does Jordan Bardella have ties to the tobacco industry?" set
+        # tobacco_seat = strong + some, which removed Bardella himself ("No MEPs match", 27 Nov). The panel's own tick still applies
+        out["tobacco_seat"] = []
     if out["query_type"] == "count_rank" and not t:
         t = {"target": "members", "metric": "count", "group_by": None, "order_by": None, "desc": True, "ranked": False, "limit": 20}
     out["table"] = t

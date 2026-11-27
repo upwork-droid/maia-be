@@ -369,22 +369,25 @@ def _anchored(store, rows, anchor):
     for i, r in list(rest.items()):
         if r.get("theme_key") in tobacco_themes:
             keep[i] = rest.pop(i)
-    if rest:   # the posts they were written under: by (member, platform, comment key) -> post id -> the post's text
-        keys = [i.split(":", 2) for i in rest]
-        mids = sorted({k[0] for k in keys})
-        ckeys = [k[2] for k in keys]
+    if rest:   # the posts they were written under: each comment by its exact key (the table's key: one index lookup each) -> post id
+        keys = [k for k in (i.split(":", 2) for i in rest) if len(k) == 3 and k[0].isdigit()]
         post_of = {}
-        for j in range(0, len(ckeys), 2000):
-            for r in store.q("SELECT member_id, platform_key, comment_key, post_id FROM comments_search WHERE member_id IN "
-                             f"({','.join('?' * len(mids))}) AND comment_key IN ({','.join('?' * len(ckeys[j:j + 2000]))})",
-                             mids + ckeys[j:j + 2000]):
+        for j in range(0, len(keys), 2000):
+            part = keys[j:j + 2000]
+            # by exact key, never "these MEPs AND these comment keys": with hundreds of MEPs that read all their comments per
+            # chunk (posts-03: 424 s of search, 27 Nov)
+            for r in store.q("SELECT c.member_id, c.platform_key, c.comment_key, c.post_id FROM comments_search c "
+                             "JOIN unnest(?::int[], ?::text[], ?::text[]) AS k(m, p, ck) "
+                             "ON c.member_id = k.m AND c.platform_key = k.p AND c.comment_key = k.ck",
+                             [[int(k[0]) for k in part], [k[1] for k in part], [k[2] for k in part]]):
                 post_of[f"{r['member_id']}:{r['platform_key']}:{r['comment_key']}"] = (r["platform_key"], r["post_id"])
         posts = sorted({p for p in post_of.values() if p[1]})
         tobacco_posts = set()
         for j in range(0, len(posts), 1000):
             part = posts[j:j + 1000]
-            got = store.q(f"SELECT platform_key, post_id, document, text_original FROM platform_posts_search WHERE post_id IN "
-                          f"({','.join('?' * len(part))})", [p[1] for p in part])
+            got = store.q("SELECT p.platform_key, p.post_id, p.document, p.text_original FROM platform_posts_search p "
+                          "JOIN unnest(?::text[], ?::text[]) AS k(pk, pid) ON p.platform_key = k.pk AND p.post_id = k.pid",
+                          [[x[0] for x in part], [x[1] for x in part]])
             tobacco_posts |= {(r["platform_key"], r["post_id"]) for r in got
                               if anchor.search(r["document"] or "") or anchor.search(r["text_original"] or "")}
         for i in list(rest):
@@ -439,6 +442,16 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
             anchor_dropped = worded_n - len(rows)
             note_cut("tobacco anchor (a topic word, but no tobacco in the comment, its theme or its post)", worded_n, len(rows), "topic")
         sim = {p["id"]: p for p in _query(store, COMMENTS, emb, where, config.TOPIC_SIM_N) if p["distance"] <= config.TOPIC_MAX_DISTANCE}
+        if anchor is not None and sim:
+            # the meaning net too: "tobacco excise duties" lies close to any tax complaint, and 61 of 188 comments had no tobacco
+            # in sight (opinion-07, 27 Nov). The same rule as the word net: the comment, its theme or its post
+            as_rows = {i: {"text_en": p["text"], "text_original": p["md"].get("text_original"), "theme_key": p["md"].get("theme_key")}
+                       for i, p in sim.items()}
+            kept = _anchored(store, as_rows, anchor)
+            note_cut("tobacco anchor on the meaning net (close in meaning, but no tobacco in the comment, its theme or its post)",
+                     len(sim), len(kept), "topic")
+            anchor_dropped += len(sim) - len(kept)
+            sim = {i: p for i, p in sim.items() if i in kept}
         # third net: comment THEMES about the topic (their label / description has a topic word, or their theme card is close in
         # meaning) bring ALL their comments, whatever words those use; the relevance check then keeps the ones on the topic
         tw, tp = [], []
