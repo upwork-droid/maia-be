@@ -19,7 +19,7 @@ from psycopg.rows import dict_row
 from . import config
 from .country import C, LANG
 from .names import NameIndex, clean_name, name_key
-from .shared import (CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, PARTY_TITLE_EN, PLATFORM_CARDS, PLATFORM_POSTS, Embedder,
+from .shared import (CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, PARTY_TITLE_EN, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, Embedder,
                      is_abbreviation, normalise_name)
 
 # party titles as the router words them -> the Japanese titles as printed (exact match: 幹事長 is not 副幹事長 or 幹事長代理)
@@ -187,6 +187,14 @@ def _plain(v):
     return float(v) if isinstance(v, Decimal) else v
 
 
+PLATFORM_KEYS = {name.lower(): key for key, name in PLATFORM_NAMES.items()}
+
+
+def _platform_key(value):
+    """'LinkedIn' -> 'linkedin' (the raw column); a raw key stays as it is."""
+    return PLATFORM_KEYS.get(str(value).lower(), str(value).lower()) if value is not None else None
+
+
 INDEX_ONLY = {"enable_seqscan": "off", "enable_bitmapscan": "off"}   # the coarse search: through the vector index (Collection.query)
 _SQL_OP = {"$eq": "=", "$ne": "<>", "$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}
 _CASTS = {"integer": int, "smallint": int, "bigint": int, "real": float, "double precision": float, "numeric": float,
@@ -224,6 +232,10 @@ class Collection:
     def _compare(self, key, op, value):
         if op not in _SQL_OP and op not in ("$in", "$nin"):
             raise ValueError(f"filter operator {op} is not supported")
+        if key == "platform" and "platform_key" in self.types:
+            # the raw column, so the table's indexes serve it (the key starts mep_id, platform; comments_platform, 018); the display
+            # name goes through a function no index can use
+            key, value = "platform_key", [_platform_key(x) for x in value] if isinstance(value, (list, tuple)) else _platform_key(value)
         if key in self.types and key not in ("document", "embedding", "meta"):
             col = f'"{key}"'
             if op in ("$in", "$nin"):
@@ -273,17 +285,35 @@ class Collection:
                 return got
         return None
 
+    def _platforms_in(self, where):
+        """The platforms (raw keys) a filter limits to (None = all)."""
+        if not isinstance(where, dict):
+            return None
+        if "platform" in where:
+            v = where["platform"]
+            v = v.get("$in", v.get("$eq")) if isinstance(v, dict) else v
+            return [_platform_key(x) for x in (v if isinstance(v, (list, tuple)) else [v]) if x is not None]
+        for w in where.get("$and", []):
+            got = self._platforms_in(w)
+            if got is not None:
+                return got
+        return None
+
     def _narrow(self, where):
-        """Few enough rows in the filter's members to rank them exactly (config.EXACT_MAX_ROWS), not through the coarse index. By
-        the number of rows, not by whether members are named: a group (an EP group, a member state, "these MEPs") is hundreds
-        of members with millions of comments, and ranking those exactly took 17-42 s (27 Nov)."""
-        ids = self._members_in(where)
-        if ids is None:
+        """Few enough rows in the filter's members AND platforms to rank them exactly (config.EXACT_MAX_ROWS), not through the
+        coarse index. By the number of rows: a group (an EP group, a member state, "these MEPs") is hundreds of members with
+        millions of comments, and ranking those exactly took 17-42 s; a narrow platform (LinkedIn, 1% of the comments) made the
+        index walk on for 7-34 s, where ranking its rows exactly takes about a second (27 Nov)."""
+        ids, platforms = self._members_in(where), self._platforms_in(where)
+        if ids is None and platforms is None:
             return False
-        if self._counts is None:   # rows per member, read once (an index-only count)
-            self._counts = {str(r["member_id"]): r["n"] for r in self.pool.rows(
-                f"SELECT member_id, count(*) AS n FROM api.{self.view} GROUP BY member_id")}
-        return sum(self._counts.get(i, 0) for i in ids) <= config.EXACT_MAX_ROWS
+        if self._counts is None:   # rows per member and platform, read once (an index-only count)
+            self._counts = {(str(r["member_id"]), r["platform_key"]): r["n"] for r in self.pool.rows(
+                f"SELECT member_id, platform_key, count(*) AS n FROM api.{self.view} GROUP BY 1, 2")}
+        ids = None if ids is None else set(ids)
+        platforms = None if platforms is None else set(platforms)
+        rows = sum(n for (m, p), n in self._counts.items() if (ids is None or m in ids) and (platforms is None or p in platforms))
+        return rows <= config.EXACT_MAX_ROWS
 
     def _ids_sql(self, ids):
         parts = [str(i).split(":", len(self.key) - 1) for i in ids]
