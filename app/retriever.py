@@ -689,12 +689,14 @@ def run_table(store, spec, f):
         # the member column that sums up THIS table (themes -> comments_total): rank by the table's own measure and keep its
         # filters. Switching to the members table here lost them (KAI: "how many received money, list names and amounts" gave all 465)
         spec["order_by"] = OWN_MEASURE[(target, spec["order_by"])]
-    per_group = spec.get("group_by") in ("party", "ep_group", "member_state") and spec.get("order_by") in GROUP_TOTALS
     # a COUNT per group ranks by its count: "which member state has the most MEPs with strong ties?" came with order_by tie_score
-    # and was turned into a list of members here, its grouping dropped (facts-04, 27 Nov). The rule below is for lists
+    # (or evidence_items) and was turned into a list of members, its grouping dropped, or summed a column that was no longer
+    # there (SUM(m.None)) (facts-04, 27 Nov). The member-measure and per-group-total rules below are for lists and sums
     counted_groups = metric == "count" and spec.get("group_by") and target == "members"
     if counted_groups and spec.get("order_by") in MEMBER_STATS:
         spec["order_by"] = None
+    per_group = (spec.get("group_by") in ("party", "ep_group", "member_state") and spec.get("order_by") in GROUP_TOTALS
+                 and not counted_groups)
     if spec.get("order_by") in MEMBER_STATS and (target != "members" or spec.get("group_by")) and not per_group and not counted_groups:
         target, metric = "members", "list"   # "most Instagram followers": rank the members table by that column
         spec["group_by"] = None
