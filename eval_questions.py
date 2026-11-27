@@ -1,0 +1,333 @@
+"""End-to-end test run: every question in eval_questions.jsonl through MAIA's real pipeline (router -> scope -> search -> answer ->
+source check), exactly as the chat panel sends it, with automatic checks and a saved report. Nothing is deployed. Ported from KAI's
+eval_questions.py (27 Nov 2026); the questions are the EU's (eval_questions.jsonl). Reads the real data (MAIA_DATABASE_URL, .env).
+
+  cd maia-be && ../.venv/bin/python eval_questions.py                       # all questions (~41, ~15-20 min, ~$1-2 on OpenAI)
+  cd maia-be && ../.venv/bin/python eval_questions.py --only who-01,facts-02 # some questions
+  cd maia-be && ../.venv/bin/python eval_questions.py --group Tobacco        # one group
+  cd maia-be && ../.venv/bin/python eval_questions.py --no-answer            # router + retrieval only (no answer call): cheaper
+  then compare runs:  ../.venv/bin/python compare_runs.py reports/eval_*_a.jsonl reports/eval_*_b.jsonl   (when ported)
+
+Writes reports/eval_<time>.md (readable: per question the route, who, what was retrieved with distances, table totals, the
+answer, the checks) and reports/eval_<time>.jsonl (everything, incl. the exact context: browse it in the inspector's "Test runs").
+
+Each question in eval_questions.jsonl: id, group, q, optional sources / filters / history, expect {...}, note. Checks:
+  type                 query_type (one or a list)
+  members_named        these MEPs (by name, as in the data) must be selected or appear in the sources; not_members_named: none of these
+  members / members_only / not_members   the same by member_id
+  who_contains         a "who" step whose description contains this text
+  answer_contains      every string appears in the answer        answer_contains_any   at least one appears
+  answer_contains_sql  the value each SQL query gives (on maia-db, when the test runs) appears in the answer: the dashboard's
+                       number, never one written into the test (a count matches with or without thousands separators)
+  answer_starts        the answer starts with this (fixed replies)
+  no_sources           nothing retrieved                         no_vectors            no vector search ran
+  no_table / table_totals {k: v}                                 sources_include / sources_used_only / missing_sources
+  comments             at least one raw comment retrieved        comment_platform_only all retrieved comments from that platform
+  comment_date_max     no retrieved comment after this date      point_types           a card of one of these types retrieved
+  party_only           every source member is in this party      standalone_contains   the rewritten question contains this
+  table_target         the answer's table is over this           evidence_members_min  at least this many MEPs with their own evidence
+Always: an LLM answer (not a fixed reply) must cite at least one source, and must not disown an earlier answer (RETRACTION).
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import statistics
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+os.environ.setdefault("RATE_LIMIT_PER_MIN", "1000")
+os.environ.pop("SERVE_SITE", None)
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+os.environ.setdefault("CHAT_RETURN_CONTEXT", "1")   # keep what each answer was based on, in the run file
+from app import config, llm, main  # noqa: E402
+
+FIXED_PREFIXES = ("I can only answer", "Which member do you mean", "I couldn't find a member", "No member in the data matches",
+                  "No members match", "This is about", "I found nothing", "This covers", "Nothing in the comments",
+                  "I can't give this number", "I can't tell which members", "I couldn't read the period", "Choose ")
+
+
+ANSWER_CHECKS = ("answer_contains", "answer_contains_any", "answer_contains_sql")   # answer_starts stays: fixed replies need no LLM
+
+
+RETRACTION = re.compile(r"cannot be substantiated|overstat|my (?:earlier|previous) answer (?:was wrong|overstated|was not supported)|"
+                        r"not supported by the (?:material|sources) (?:available|here)", re.I)   # KAI disowning its own answer (18 Nov)
+
+def checks(item, d, store, with_answer=True):
+    e = item.get("expect", {})
+    if not with_answer:   # --no-answer: only what the router and retrieval decide
+        e = {k: v for k, v in e.items() if k not in ANSWER_CHECKS}
+    srcs = d.get("sources") or []
+    selected = set((d.get("filters_used") or {}).get("member_ids") or [])
+    in_sources = {s["member_id"] for s in srcs if s.get("member_id")}
+    answer = d.get("answer") or ""
+    comments = [s for s in srcs if s["kind"] == "comment"]
+    out = []
+
+    def c(name, ok, detail=""):
+        out.append({"check": name, "ok": bool(ok), "detail": "" if ok else str(detail)[:300]})
+
+    if "type" in e:
+        want = e["type"] if isinstance(e["type"], list) else [e["type"]]
+        c(f"type in {want}", d.get("query_type") in want, d.get("query_type"))
+    by_name = {m["name_en"]: m["member_id"] for m in store.members}
+    if "members_named" in e:
+        want = {by_name.get(n, n) for n in e["members_named"]}
+        c(f"MEPs {e['members_named']} selected", want <= (selected | in_sources),
+          sorted(store.by_id[m]["name_en"] for m in (selected | in_sources) if m in store.by_id)[:10])
+    if "not_members_named" in e:
+        bad = {by_name.get(n, n) for n in e["not_members_named"]} & (selected | in_sources)
+        c(f"not MEPs {e['not_members_named']}", not bad, sorted(store.by_id[m]["name_en"] for m in bad if m in store.by_id))
+    for sql in e.get("answer_contains_sql", []):
+        rows = store.q(sql)
+        v = next(iter(rows[0].values())) if rows else None
+        forms = {str(v)} | ({f"{v:,}", f"{v:,}".replace(",", " ")} if isinstance(v, int) else set())
+        c(f"answer contains the data's '{v}' ({sql[:60]}…)", v is not None and any(f.lower() in answer.lower() for f in forms), answer[:200])
+    if "members" in e:
+        c(f"members {e['members']} selected", set(e["members"]) <= (selected | in_sources), sorted(selected | in_sources)[:10])
+    if "members_only" in e:
+        allowed = set(e["members_only"])
+        c(f"only members {e['members_only']}", in_sources <= allowed and (allowed & (selected | in_sources)),
+          f"selected {sorted(selected)[:8]}, in sources {sorted(in_sources)[:8]}")
+    if "not_members" in e:
+        bad = set(e["not_members"]) & (selected | in_sources)
+        c(f"not members {e['not_members']}", not bad, sorted(bad))
+    if "who_contains" in e:
+        c(f"SQL who contains '{e['who_contains']}'", any(e["who_contains"].lower() in w["descriptor"].lower() for w in d.get("who") or []),
+          [w["descriptor"] for w in d.get("who") or []])
+    for s in e.get("answer_contains", []):
+        c(f"answer contains '{s}'", s.lower() in answer.lower(), answer[:200])
+    if "answer_contains_any" in e:
+        c(f"answer contains one of {e['answer_contains_any']}", any(s.lower() in answer.lower() for s in e["answer_contains_any"]), answer[:200])
+    if "answer_starts" in e:
+        c(f"answer starts '{e['answer_starts']}'", answer.startswith(e["answer_starts"]), answer[:150])
+    if e.get("no_sources"):
+        c("nothing retrieved", not srcs, f"{len(srcs)} sources")
+    if e.get("no_vectors"):
+        c("no vector search", "embed" not in (d.get("timings_ms") or {}), d.get("timings_ms"))
+    if e.get("no_table"):
+        c("no SQL table", not d.get("table"), (d.get("table") or {}).get("description"))
+    if "evidence_members_min" in e:
+        ev = {x["member_id"] for x in srcs if x["kind"] == "card" and x.get("member_id") and x.get("category") in ("evidence", "plenary")}
+        c(f"at least {e['evidence_members_min']} members with their own evidence", len(ev) >= e["evidence_members_min"], f"{len(ev)} members")
+    if "table_target" in e:
+        c(f"table over {e['table_target']}", (d.get("table") or d.get("topic_stats") or {}).get("target") == e["table_target"],
+          (d.get("table") or {}).get("target"))
+    if "table_totals" in e:
+        tot = (d.get("table") or {}).get("totals") or {}
+        c(f"table totals {e['table_totals']}", all(tot.get(k) == v for k, v in e["table_totals"].items()), tot)
+    if "sources_include" in e:
+        c(f"searched {e['sources_include']}", set(e["sources_include"]) <= set(d.get("sources_used") or []), d.get("sources_used"))
+    if "sources_used_only" in e:
+        c(f"searched only {e['sources_used_only']}", set(d.get("sources_used") or []) <= set(e["sources_used_only"]), d.get("sources_used"))
+    if "missing_sources" in e:
+        c(f"missing_sources {e['missing_sources']}", d.get("missing_sources") == e["missing_sources"], d.get("missing_sources"))
+    if e.get("comments"):
+        c("raw comments retrieved", comments, "none")
+    if "comment_platform_only" in e:
+        bad = [s["platform"] for s in comments if s.get("platform") != e["comment_platform_only"]]
+        c(f"comments only from {e['comment_platform_only']}", not bad, bad[:5])
+    if "comment_date_max" in e:
+        late = [s["date"] for s in comments if (s.get("date") or "") > e["comment_date_max"]]
+        c(f"no comment after {e['comment_date_max']}", not late, late[:5])
+    if "point_types" in e:
+        c(f"a card of type {e['point_types']}", any(s.get("point_type") in e["point_types"] for s in srcs),
+          sorted({s.get("point_type") for s in srcs if s.get("point_type")}))
+    if "party_only" in e:
+        parties = {store.by_id[m]["party"] for m in in_sources if m in store.by_id}
+        c(f"only party {e['party_only']}", parties <= {e["party_only"]}, parties)
+    if "standalone_contains" in e:
+        c(f"standalone question names '{e['standalone_contains']}'", e["standalone_contains"].lower() in (d.get("standalone_question") or "").lower(),
+          d.get("standalone_question"))
+    fixed = answer.startswith(FIXED_PREFIXES)
+    if with_answer and not fixed and answer and not d.get("missing_sources"):   # a "can't answer from the ticked sources" reply makes no claims
+        c("answer has its sources (the source table, a data table or member records)",
+          d.get("stakeholders") or d.get("table") or any(x["kind"] == "member" for x in d.get("sources") or []) or d.get("citations_used"),
+          "no source table, no data table, no member record")
+        c("no citation markers in the text", not re.search(r"\[(?:M?\d+|T)\]", answer), re.findall(r"\[(?:M?\d+|T)\]", answer)[:5])
+        c("does not disown an earlier answer", not RETRACTION.search(answer), (RETRACTION.search(answer) or [""])[0])
+        if d.get("context") or "unverified_quotes" in d:
+            unv = d.get("unverified_quotes")
+            if unv is None or d.get("context"):
+                from app.quotes import unverified_quotes
+                unv = unverified_quotes(answer, d.get("context") or "")
+            c("every quote appears in the material (word for word)", not unv, unv[:3])
+        if d.get("query_type") not in ("member_facts", "count_rank"):
+            n, lo = word_count(answer), int(os.environ.get("EVAL_MIN_WORDS", "0"))   # no minimum since 26 Oct (EVAL_MIN_WORDS=270 for the old rule)
+            c("answer 300–500 words (±10%)" if lo else "answer at most 450 words (+10%)", lo <= n <= (550 if lo else 495), f"{n} words")
+    # every question, whatever it expects: the members a table counts or lists are on screen (the sources table), not only in the
+    # number. Checked on every answer because no single question's expectations caught it (33 counted, none shown; 29 Oct)
+    t = d.get("table") or {}
+    listed = {r.get("name_en") or r.get("member") for r in t.get("rows") or []} - {None}
+    shown = {s.get("member") for s in d.get("stakeholders") or []}
+    if listed:
+        c("the members the table lists are in the sources table", listed <= shown, sorted(listed - shown)[:5])
+    if "scope_drops" in d:   # the gate (app/scope.py) removed material a path collected outside the scope: a path ignored it
+        c("nothing collected outside the scope", not d["scope_drops"], f"{d['scope_drops']} items dropped by the gate")
+    return out
+
+
+def word_count(text):
+    """Words in English; Japanese has no spaces, so ~2 characters count as one word (300–500 words ≈ 600–1,000 characters)."""
+    text = text or ""
+    cjk = len(re.findall(r"[぀-ヿ一-鿿]", text))
+    return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'’.,-]*", text)) + cjk // 2
+
+
+def words(d):
+    return word_count(d.get("answer") or "")
+
+
+def md_report(path, run, results):
+    L = [f"# MAIA test run {run['time']}", "",
+         f"Answer model `{run['chat_model']}` · router `{run['router_model']}` effort `{run['router_effort'] or 'default'}` "
+         f"· embeddings `{run['embed_model']}` · data `{run['data']}`" + (" · **no answer step**" if run["no_answer"] else ""), "",
+         f"**{run['passed']} / {run['total']} questions passed all checks** · router type right {run['type_ok']}/{run['type_total']} "
+         f"· route median {run['route_median_ms']} ms, p90 {run['route_p90_ms']} ms · total median {run['median_ms']} ms · max {run['max_ms']} ms", "",
+         "| # | Group | Question | Result | Type | Who (SQL) | Sources | ms |", "|---|---|---|---|---|---|---|---|"]
+    for r in results:
+        d = r["response"]
+        who = "; ".join(f"{w['descriptor']} → {', '.join(w['members'][:3])}{'…' if len(w['members']) > 3 else ''}" for w in d.get("who") or []) or "—"
+        L.append(f"| {r['id']} | {r['group']} | {r['q'][:70]} | {'✅' if r['passed'] else '❌ ' + ', '.join(x['check'] for x in r['checks'] if not x['ok'])} "
+                 f"| {d.get('query_type')} | {who[:90]} | {len(d.get('sources') or [])} | {(d.get('timings_ms') or {}).get('total', r['ms'])} |")
+    for r in results:
+        d = r["response"]
+        L += ["", "---", f"## {r['id']} · {'✅ passed' if r['passed'] else '❌ FAILED'}", f"**Q:** {r['q']}", f"*Tests:* {r.get('note', '')}"]
+        if r.get("sources") or r.get("filters") or r.get("history"):
+            L.append(f"*Sent:* sources={r.get('sources', 'auto')} filters={r.get('filters', {})} history={len(r.get('history', []))} turns")
+        L += ["", f"**Route:** `{d.get('query_type')}` (by {d.get('router')}) · standalone: {d.get('standalone_question')}",
+              f"**Searched:** {d.get('sources_used')} · router suggested {d.get('suggested_sources')}"
+              + (f" · **missing:** {d.get('missing_sources')}" if d.get("missing_sources") else ""),
+              f"**Filters used:** `{json.dumps(d.get('filters_used'), ensure_ascii=False)[:300]}`"]
+        for w in d.get("who") or []:
+            L.append(f"**SQL who:** {w['descriptor']} → {', '.join(w['members']) or 'nobody'}  \n`{w['sql'].splitlines()[0]}` {w['params']}")
+        if d.get("table"):
+            t = d["table"]
+            L.append(f"**Table:** {t['description']} · totals {t.get('totals')} · shown {t.get('shown')} of {t.get('total_rows')}")
+        if d.get("sources"):
+            L += ["", "| n | kind | member | type / theme | dist | text |", "|---|---|---|---|---|---|"]
+            for s in d["sources"][:15]:
+                L.append(f"| {s['n']} | {s['kind']} | {s.get('name_en') or ''} | {s.get('point_type') or s.get('theme') or ''} "
+                         f"| {s.get('distance') if s.get('distance') is not None else ''} | {(s.get('snippet') or '').replace('|', '/').replace(chr(10), ' ')[:110]} |")
+        L += ["", "**Answer:**", "", "> " + (d.get("answer_labeled") or d.get("answer") or "").replace("\n", "\n> "), ""]
+        if d.get("stakeholders"):
+            L += ["| Stakeholder | Comments on | Comment card | Tobacco evidence |", "|---|---|---|---|"] + \
+                 [f"| {r['member']} | {r['comments'] or '—'} | {r['card'] or '—'} | "
+                  + (", ".join(f"[{e['label']}]({e['url']})" if e["url"] else e["label"] for e in r.get("evidence") or []) or "—") + " |"
+                  for r in d["stakeholders"]] + [""]
+        L += [
+              f"cited {d.get('citations_used')} · {words(d)} words · stakeholders {len(d.get('stakeholders') or [])} · timings {d.get('timings_ms')}", "", "**Checks:**"]
+        L += [f"- {'✅' if x['ok'] else '❌'} {x['check']}" + (f" — got: {x['detail']}" if x["detail"] else "") for x in r["checks"]]
+    open(path, "w", encoding="utf-8").write("\n".join(L) + "\n")
+
+
+def route_and_retrieve(client, body):
+    """--no-answer: the same router + SQL + Chroma + context as /api/chat, without the answer call. A fixed reply (no LLM) is kept."""
+    try:
+        meta, fixed, _msgs, _t0 = client.portal.call(main.prepare, main.ChatIn(**body))
+    except Exception as e:   # noqa: BLE001
+        return 500, {"answer": f"{type(e).__name__}: {e}"[:300]}
+    return 200, {**meta, "answer": fixed or "", "citations_used": []}
+
+
+def main_():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", help="comma-separated question ids")
+    ap.add_argument("--group", help="only questions whose group contains this text")
+    ap.add_argument("--no-answer", action="store_true", help="router + retrieval only: no answer LLM call, answer checks skipped")
+    ap.add_argument("--label", help="added to the report file names, e.g. 55-medium")
+    a = ap.parse_args()
+    items = [json.loads(line) for line in open(os.path.join(HERE, "eval_questions.jsonl"), encoding="utf-8") if line.strip()]
+    if a.only:
+        items = [i for i in items if i["id"] in a.only.split(",")]
+    if a.group:
+        items = [i for i in items if a.group.lower() in i["group"].lower()]
+    if not config.CHAT_MODEL:
+        sys.exit("No chat model set (OPENAI_CHAT_MODEL in maia-be/.env).")
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+    os.makedirs(os.path.join(HERE, "reports"), exist_ok=True)
+    base = os.path.join(HERE, "reports", f"eval_{stamp}" + (f"_{re.sub(r'[^A-Za-z0-9.-]+', '-', a.label)}" if a.label else ""))
+    # written as it goes: follow it with  tail -f reports/latest.log
+    log_path, latest = base + ".log", os.path.join(HERE, "reports", "latest.log")
+    log = open(log_path, "w", encoding="utf-8", buffering=1)
+    jsonl = open(base + ".jsonl", "w", encoding="utf-8", buffering=1)
+    if os.path.lexists(latest):
+        os.remove(latest)
+    os.symlink(os.path.basename(log_path), latest)
+
+    def say(line=""):
+        print(line, flush=True)
+        log.write(line + "\n")
+
+    results = []
+    with TestClient(main.app, raise_server_exceptions=False, headers={"X-Auth-Roles": "eu-admin"}) as client:   # an OpenAI timeout = a failed question, not the end of the run
+        store = main.STATE["store"]
+        say(f"{len(items)} questions · answer {config.CHAT_MODEL} · router {config.ROUTER_MODEL} effort "
+            f"{config.ROUTER_REASONING_EFFORT or 'default'}" + (" · NO ANSWER STEP" if a.no_answer else "")
+            + f" · data {config.DATABASE_URL.split('@')[-1]} · started {stamp}\n")
+        for i, item in enumerate(items, 1):
+            body = {"question": item["q"], "sources": item.get("sources", "auto"), "filters": item.get("filters", {}), "focus_members": item.get("focus_members", []),
+                    "history": item.get("history", [])}
+            t0 = time.perf_counter()
+            before = llm.usage_snapshot()
+            if a.no_answer:
+                status, d = route_and_retrieve(client, body)
+            else:
+                r = client.post("/api/chat", json=body)
+                status, d = r.status_code, (r.json() if r.status_code == 200 else {"answer": f"HTTP {r.status_code}: {r.text[:300]}"})
+            ms = round((time.perf_counter() - t0) * 1000)
+            after = llm.usage_snapshot()
+            used = {m: {k: v[k] - before.get(m, {}).get(k, 0) for k in v} for m, v in after.items()}
+            used = {m: v for m, v in used.items() if v["calls"]}
+            ch = checks(item, d, store, not a.no_answer) if status == 200 else [{"check": "HTTP 200", "ok": False, "detail": status}]
+            ok = all(x["ok"] for x in ch)
+            results.append({**item, "passed": ok, "checks": ch, "ms": ms, "response": d, "usage": used,
+                            "cost_usd": config.cost_usd(used)})
+            jsonl.write(json.dumps(results[-1], ensure_ascii=False, default=str) + "\n")
+            route_ms = (d.get("timings_ms") or {}).get("route", "?")
+            say(f"{'ok  ' if ok else 'FAIL'} {i:2d}/{len(items)} {item['id']:12s} {d.get('query_type', '?'):16s} route {route_ms:>5} ms "
+                f"{ms:6d} ms  {item['q'][:60]}")
+            for x in ch:
+                if not x["ok"]:
+                    say(f"        ✗ {x['check']} — got: {str(x['detail'])[:150]}")
+    times = [r["ms"] for r in results]
+    route_ms = sorted(r["response"]["timings_ms"]["route"] for r in results if "route" in (r["response"].get("timings_ms") or {}))
+    typed = [x["ok"] for r in results for x in r["checks"] if x["check"].startswith("type in")]
+    run = {"time": stamp, "label": a.label, "chat_model": config.CHAT_MODEL, "router_model": config.ROUTER_MODEL,
+           "router_effort": config.ROUTER_REASONING_EFFORT, "no_answer": a.no_answer,
+           "embed_model": main.EMBED_MODEL, "data": config.DATABASE_URL.split("@")[-1], "total": len(results), "passed": sum(r["passed"] for r in results),
+           "type_ok": sum(typed), "type_total": len(typed),
+           "median_words": round(statistics.median([words(r["response"]) for r in results if words(r["response"])] or [0])),
+           "route_median_ms": round(statistics.median(route_ms)) if route_ms else 0,
+           "route_p90_ms": route_ms[min(len(route_ms) - 1, int(len(route_ms) * 0.9))] if route_ms else 0,
+           "median_ms": round(statistics.median(times)) if times else 0, "max_ms": max(times) if times else 0,
+           "usage": llm.usage_snapshot(),
+           "cost_usd": config.cost_usd(llm.usage_snapshot())}
+    jsonl.write(json.dumps({"run": run}, ensure_ascii=False) + "\n")   # the summary goes last (the file grows during the run)
+    jsonl.close()
+    md_report(base + ".md", run, results)
+    say(f"\n{run['passed']}/{run['total']} passed all checks · router type right {run['type_ok']}/{run['type_total']} · route median "
+        f"{run['route_median_ms']} ms, p90 {run['route_p90_ms']} ms · total median {run['median_ms']} ms · max {run['max_ms']} ms"
+        + ("" if a.no_answer else f"\nmedian answer length {run['median_words']} words")
+        + "\ntokens: " + "; ".join(f"{m} {u['calls']} calls, {u['input']:,} in ({u['cached']:,} cached), {u['output']:,} out"
+                                   for m, u in run["usage"].items())
+        + (f"\nestimated cost ${run['cost_usd']:.2f} (${run['cost_usd'] / max(1, run['total']):.3f} per question)"
+           if run.get("cost_usd") is not None else "\ncost: no price for a model"))
+    by_group = {}
+    for r in results:
+        g = by_group.setdefault(r["group"], [0, 0])
+        g[0] += r["passed"]
+        g[1] += 1
+    for g, (p, n) in by_group.items():
+        say(f"  {p}/{n}  {g}")
+    say(f"\nreport: {base}.md\n        {base}.jsonl  (inspector -> Test runs)\nDONE")
+    log.close()
+
+
+if __name__ == "__main__":
+    main_()

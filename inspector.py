@@ -8,6 +8,8 @@ Tabs:
                    context), so it shows what the panel gets: route, scope, every item with its distance and how it was found, gate
                    drops, the exact messages the answer model reads; then, on request, the answer and the source check.
                    "Manual reading" replaces only the router's AI call (router.llm_route): the router's own code still runs on it.
+  Test runs        the runs of eval_questions.py, question by question: checks, how it was read, sources with distances, the
+                   table, the answer and the exact context the answer model read
   Vector search    a raw search on one collection with your own `where` (Chroma syntax, as the retriever writes it); for comments
                    also the exact search over every row, to see what the binary index missed (recall).
 Read-only (maia_read). Costs: the router is one AI call (~1 cent); every search embeds its text (< $0.0001); the answer + check
@@ -143,7 +145,7 @@ def where_block(title, where, col, searched=True):
             language="sql")
 
 
-t_ask, t_vec = st.tabs(["Ask & retrieve", "Vector search"])
+t_ask, t_vec, t_runs = st.tabs(["Ask & retrieve", "Vector search", "Test runs"])
 
 # ---------------------------------------------------------------- Ask & retrieve
 with t_ask:
@@ -339,3 +341,73 @@ with t_vec:
             missed = [p for p in truth if p["id"] not in found]
             if missed:
                 show_items(missed, "Found by the exact search, missed by the index")
+
+
+# ---------------------------------------------------------------- Test runs (eval_questions.py)
+with t_runs:
+    rdir = os.path.join(HERE, "reports")
+    runs = sorted([f for f in os.listdir(rdir) if f.startswith("eval_") and f.endswith(".jsonl")], reverse=True) if os.path.isdir(rdir) else []
+    if not runs:
+        st.info("No test runs yet. Run:  ../.venv/bin/python eval_questions.py")
+    else:
+        pick = st.selectbox("Run", runs)
+        lines = [json.loads(x) for x in open(os.path.join(rdir, pick), encoding="utf-8") if x.strip()]
+        results = [x for x in lines if "run" not in x]
+        run_info = next((x["run"] for x in lines if "run" in x), None)
+        if not results:
+            st.info("This run has no results yet.")
+        else:
+            passed = sum(r["passed"] for r in results)
+            cost = sum(r.get("cost_usd") or 0 for r in results)
+            st.write(f"**{passed} / {len(results)} passed**" + ("" if run_info else " (still running?)")
+                     + (f" · answer `{run_info['chat_model']}` · router `{run_info['router_model']}` · median {run_info['median_ms']} ms"
+                        if run_info else "") + f" · ${cost:.2f}")
+            only_failed = st.checkbox("Only failed")
+            table = pd.DataFrame([{"id": r["id"], "result": "✅" if r["passed"] else "❌", "group": r["group"], "question": r["q"],
+                                   "type": r["response"].get("query_type"), "sources": len(r["response"].get("sources") or []),
+                                   "failed checks": "; ".join(x["check"] for x in r["checks"] if not x["ok"]), "ms": r["ms"],
+                                   "$": r.get("cost_usd")} for r in results if not (only_failed and r["passed"])])
+            st.dataframe(table, hide_index=True, width="stretch")
+            qid = st.selectbox("Question", [r["id"] for r in results],
+                               format_func=lambda i: next(f"{i} · {r['q'][:80]}" for r in results if r["id"] == i))
+            r = next(x for x in results if x["id"] == qid)
+            d = r["response"]
+            st.subheader(f"{r['id']} · {'✅ passed' if r['passed'] else '❌ failed'}")
+            st.write(f"**Q:** {r['q']}  \n*Tests:* {r.get('note', '')}")
+            if r.get("sources") or r.get("filters") or r.get("history"):
+                st.write(f"*Sent:* sources={r.get('sources', 'auto')} · filters={r.get('filters', {})} · history {len(r.get('history', []))} turns")
+            for x in r["checks"]:
+                st.write(("✅ " if x["ok"] else "❌ ") + x["check"] + (f" — got: `{x['detail']}`" if x["detail"] else ""))
+            a, b = st.columns(2)
+            with a:
+                st.subheader("How it was read")
+                st.write(f"**Route:** `{d.get('query_type')}` (by {d.get('router')})  \n**Standalone:** {d.get('standalone_question')}")
+                if (d.get("scope") or {}).get("understood"):
+                    st.write(f"**Understood as:** {d['scope']['understood']}")
+                st.write(f"**Searched:** {d.get('sources_used')} · suggested {d.get('suggested_sources')}"
+                         + (f" · **missing:** {d.get('missing_sources')}" if d.get("missing_sources") else ""))
+                for w in d.get("who") or []:
+                    st.write(f"**who:** {w['descriptor']} → {', '.join(w['members']) or 'nobody'}")
+                    st.code(w["sql"] + "\n-- params: " + str(w["params"]), language="sql")
+                st.json(d.get("filters_used") or {}, expanded=False)
+                st.caption(f"timings {d.get('timings_ms')} · {r.get('usage')}")
+            with b:
+                st.subheader("Answer")
+                st.markdown(d.get("answer_labeled") or d.get("answer") or "")
+                show_stakeholders(d.get("stakeholders"))
+                if (d.get("verification") or {}).get("unsupported"):
+                    st.warning(f"Source check: {d['verification']['unsupported']}")
+                st.caption(f"cited {d.get('citations_used')}")
+            t = d.get("table") or d.get("topic_stats")
+            if t:
+                st.write(f"**Table:** {t.get('description')} · totals {t.get('totals')}")
+                st.dataframe(pd.DataFrame(t.get("rows") or []), hide_index=True)
+            if d.get("sources"):
+                st.subheader(f"Sources, in the order the answer model saw them ({len(d['sources'])})")
+                st.dataframe(pd.DataFrame([{"n": x["n"], "kind": x["kind"], "via": x.get("via"), "member": x.get("name_en"),
+                                            "type / theme": x.get("point_type") or x.get("theme"), "distance": x.get("distance"),
+                                            "platform": x.get("platform"), "date": x.get("date"), "text": (x.get("snippet") or "")[:300]}
+                                           for x in d["sources"]]), hide_index=True, width="stretch")
+            if d.get("context"):
+                with st.expander(f"Exactly what the answer model read ({len(d['context']):,} characters)"):
+                    st.text(d["context"])
