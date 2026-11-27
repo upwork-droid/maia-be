@@ -201,11 +201,19 @@ def member_card(store, mid, f=None):
     return ([] if stance_on(f) else [head]) + pts   # an all-stance overview cannot satisfy a selected stance
 
 
+def stance_first(f):
+    """ORDER BY part: with a stance asked for, the themes of exactly that stance first, then the mixed ones it also takes
+    (comment_sentiments). Mixed themes on a small platform have big shares (30% of a few LinkedIn comments) and filled every place:
+    an MEP's main critical theme on X was left out of "compare that with …" (dashboard_check, 27 Nov)."""
+    exact = [SENTIMENT_TO_STANCE.get(x) for x in f.get("sentiment") or [] if x != "mixed" and SENTIMENT_TO_STANCE.get(x)]
+    return (f"CASE WHEN stance IN ({','.join(repr(x) for x in exact)}) THEN 0 ELSE 1 END, ") if exact else ""
+
+
 def per_theme_examples(store, emb, f, member_ids, max_themes=6, per_theme=2, by="share * comments"):
     """For named members: the best-matching comments from EACH of their relevant themes (biggest first: by share × comments, or by
     share), across all their platforms, instead of the closest few overall (which can all come from one platform)."""
     where, params = theme_where(f, member_ids)
-    themes = store.q(f"SELECT theme_key FROM themes WHERE {' AND '.join(where)} ORDER BY {by} DESC LIMIT {max_themes}", params)
+    themes = store.q(f"SELECT theme_key FROM themes WHERE {' AND '.join(where)} ORDER BY {stance_first(f)}{by} DESC LIMIT {max_themes}", params)
     out = []
     for t in themes:
         tw = without_stance(f)
@@ -1331,7 +1339,7 @@ def top_themes(store, mid, f, k):
     theme), so their example comments (per_theme_examples, by share) carry them."""
     where, params = theme_where(f, [mid])
     ids = [r["card_id"] for r in store.q(f"SELECT card_id FROM themes WHERE {' AND '.join(where)} AND card_id IS NOT NULL AND card_id != '' "
-                                         f"ORDER BY share DESC LIMIT {int(k)}", params)]
+                                         f"ORDER BY {stance_first(f)}share DESC LIMIT {int(k)}", params)]
     got = store.cols[CARDS].get(ids=ids, include=["documents", "metadatas"]) if ids else {"ids": []}
     by_id = {i: {"kind": "card", "id": i, "text": d, "md": md or {}, "distance": None}
              for i, d, md in zip(got["ids"], got.get("documents") or [], got.get("metadatas") or [])}
