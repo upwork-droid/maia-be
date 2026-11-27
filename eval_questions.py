@@ -120,7 +120,7 @@ def checks(item, d, store, with_answer=True):
     if e.get("no_table"):
         c("no SQL table", not d.get("table"), (d.get("table") or {}).get("description"))
     if "evidence_members_min" in e:
-        ev = {x["member_id"] for x in srcs if x["kind"] == "card" and x.get("member_id") and x.get("category") in ("evidence", "plenary")}
+        ev = {x["member_id"] for x in srcs if x["kind"] == "card" and x.get("member_id") and (x.get("category") in ("evidence", "plenary") or x.get("point_type") in ("evidence", "plenary"))}
         c(f"at least {e['evidence_members_min']} members with their own evidence", len(ev) >= e["evidence_members_min"], f"{len(ev)} members")
     if "table_target" in e:
         c(f"table over {e['table_target']}", (d.get("table") or d.get("topic_stats") or {}).get("target") == e["table_target"],

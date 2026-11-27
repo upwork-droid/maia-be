@@ -114,7 +114,10 @@ supports recycling", "what is criticised about recycling" all have the topic rec
 view or whether it is a policy (the answer decides who is favourable; dropping the rest first left nothing for it to judge).
 The topic is what the QUESTION asks about, not the search words: the words only found the candidates. An item that uses a
 search word for something else does NOT belong (the chair of a different committee, a "directive" on another subject, a
-"tax" on something other than what the question names).
+"tax" on something other than what the question names). When the question names WHAT a tax, law, ban or price is on
+("tobacco taxes", "excise on cigarettes", "the vape ban"), a comment about taxes, laws, bans or prices IN GENERAL or on something
+else is OFF the topic: "record tax burden", "new taxes under this government", "fuel excise", "VAT on food" do not belong to
+"tobacco taxes" unless the comment itself ties them to tobacco, cigarettes, vaping or nicotine products.
 KEEP an item when it is about the topic itself, in the literal sense the question means: it discusses, mentions, reports, asks
 about, or gives an opinion on it, even briefly or inside a longer comment about other things. Short remarks count: a wish, a
 suggestion, a question or a joke about the topic itself ("Scrap the migration pact before the next election!", "Has the fire

@@ -177,8 +177,9 @@ Return JSON only. Fields:
 - suggested_sources: tobacco (evidence + plenary), comment_cards, comments (raw), facts (SQL table), posts (the MEPs' OWN posts
   and who engages with them: <<own_post_platforms>>).
 - point_type (only when the question limits the KIND of material): evidence, plenary (speeches), praised / criticised / theme /
-  posts_about (the comment cards: what COMMENTERS say, and what commenters suggest the MEP posts about), own_posts (the MEP's own
-  posts: "what does X write on LinkedIn", "only their own posts").
+  posts_about (the comment cards: what COMMENTERS say the MEP posts about; never for "what does X / do MEPs post about": that is
+  own_posts), own_posts (the MEP's own posts, <<own_post_platforms>>: "what does X post about", "what does X write on Facebook",
+  "only their own posts").
 - sql_mode: "table" for aggregate/ranking/list questions over the facts tables, "member" for facts about specific MEPs, else null.
 - member_names: MEPs named (as written). Use the hint list when it matches. MEPs' names are often written with the surname in
   capitals ("Erika MUSTERFRAU"); people may write any case, a surname alone or a misspelling: copy what they wrote.
@@ -292,8 +293,8 @@ Return JSON only. Fields:
 - own_words: true when the question asks what the MEPs THEMSELVES say, said, write, post or state, or were reported saying (in
   the trade press, in plenary, in their parliamentary questions), not what commenters say about them ("what do the MEPs say about
   vaping?", "anything the MEPs have said on X?", "based only on their own statements"); null otherwise. Their own words in the
-  data are their tobacco records (plenary speeches, parliamentary questions, trade press, meetings) and, for LinkedIn, their own
-  posts: never answer it with point_type posts_about, which is written from the comments. Plenary speeches alone (point_type
+  data are their tobacco records (plenary speeches, parliamentary questions, trade press, meetings) and their own posts
+  (<<own_post_platforms>>): never answer it with point_type posts_about, which is written from the comments. Plenary speeches alone (point_type
   plenary) only when the question asks for speeches or what was said in plenary.
 - explain_listed_members (tables that list MEPs): true when the user wants what lies BEHIND each listed MEP (their evidence,
   record, reasons, "why", "what they did", "whether they have done anything for / against it", "and their position");
@@ -846,6 +847,12 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         guesses += list(g_found.values())
         ambiguous.update(g_unclear)
     ids, conf, kept = decide_who(store, question, out, found, ambiguous, who_ids, bool(listed), focus, focus_choice, has_filter, ticked_members or [], guesses, written)
+    if OWN_POSTS.search(question) and not COMMENTERS.search(question) and "posts_about" in (out.get("point_type") or []):
+        # "what do MEPs post about?" is their own posts, which MAIA holds (shared.OWN_POST_PLATFORMS); posts_about is the comment
+        # cards' summary, written from the comments. With Search in = posts it searched nothing at all (posts-04, 27 Nov)
+        out["point_type"] = list(dict.fromkeys("own_posts" if x == "posts_about" else x for x in out["point_type"]))
+        if "posts" not in (out.get("suggested_sources") or []):
+            out["suggested_sources"] = list(out.get("suggested_sources") or []) + ["posts"]
     if OWN_POSTS.search(question) and not COMMENTERS.search(question) and (written or OWN_GROUP.search(question)) \
             and not (out.get("platform") and set(out["platform"]) <= set(OWN_POST_PLATFORMS)):
         # "what did <member> post on Instagram last week?" was answered as if posts existed for other weeks (KAI, 20 Nov). MAIA has
@@ -903,6 +910,17 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         t.update({"order_by": "tie_score", "desc": True, "ranked": True, "target": "members", "group_by": None})
         out["tobacco_seat"] = [s.replace("Tobacco-control", "Industry ties") for s in out.get("tobacco_seat") or []]
         out["tobacco_side"] = ["industry-aligned" if s == "tobacco-control" else s for s in out.get("tobacco_side") or []]
+    # a who-field the data holds no values for (gender: empty for all 719 MEPs, 27 Nov) is never a filter or a grouping: with an
+    # empty list the schema left it free text, the AI wrote "female", and the answer said "No MEPs match" instead of the real limit
+    for field in ("gender",):
+        if store.enums.get(field):
+            continue
+        t0 = out.get("table") or {}
+        if out.get(field) or t0.get("group_by") == field:
+            out[field] = []
+            if t0.get("group_by") == field:
+                t0["group_by"] = None
+            out["limits"].append(f"the data holds no {field} for the MEPs, so MAIA can't split or filter by it")
     if out.get("member_ids") and out.get("tobacco_seat") and not out.get("listed_ref"):
         # a named MEP's tobacco category is the answer, never a filter: "Does Jordan Bardella have ties to the tobacco industry?" set
         # tobacco_seat = strong + some, which removed Bardella himself ("No MEPs match", 27 Nov). The panel's own tick still applies

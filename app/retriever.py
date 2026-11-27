@@ -22,6 +22,7 @@ from .scope import (PLATFORM_MEASURES, PLENARY_SUMMARY, STAT_EXPR, describes_gro
                     record_allows, stance_on, table_sql, table_target, theme_where, tobacco_filter_on, unapplied,
                     without_stance, asked_stances, with_period)
 from .shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, SENTIMENT_TO_STANCE
+from .scope import stance_first
 from .shared import is_abbreviation
 from .store import words_sql
 
@@ -199,14 +200,6 @@ def member_card(store, mid, f=None):
             "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": m["name_ja"], "point_type": "overview", "source": "commenters",
                    "category": "comments_overview"}}
     return ([] if stance_on(f) else [head]) + pts   # an all-stance overview cannot satisfy a selected stance
-
-
-def stance_first(f):
-    """ORDER BY part: with a stance asked for, the themes of exactly that stance first, then the mixed ones it also takes
-    (comment_sentiments). Mixed themes on a small platform have big shares (30% of a few LinkedIn comments) and filled every place:
-    an MEP's main critical theme on X was left out of "compare that with …" (dashboard_check, 27 Nov)."""
-    exact = [SENTIMENT_TO_STANCE.get(x) for x in f.get("sentiment") or [] if x != "mixed" and SENTIMENT_TO_STANCE.get(x)]
-    return (f"CASE WHEN stance IN ({','.join(repr(x) for x in exact)}) THEN 0 ELSE 1 END, ") if exact else ""
 
 
 def per_theme_examples(store, emb, f, member_ids, max_themes=6, per_theme=2, by="share * comments"):

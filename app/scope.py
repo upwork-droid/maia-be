@@ -298,6 +298,14 @@ def _in(field, values):
     return {field: {"$in": list(values)}} if values else None
 
 
+def stance_first(f):
+    """ORDER BY part: with a stance asked for, the themes of exactly that stance first, then the mixed ones it also takes
+    (comment_sentiments). Mixed themes on a small platform have big shares (30% of a few LinkedIn comments) and filled every place:
+    an MEP's main critical theme on X was left out of "compare that with …" (dashboard_check, 27 Nov)."""
+    exact = [SENTIMENT_TO_STANCE.get(x) for x in f.get("sentiment") or [] if x != "mixed" and SENTIMENT_TO_STANCE.get(x)]
+    return (f"CASE WHEN stance IN ({','.join(repr(x) for x in exact)}) THEN 0 ELSE 1 END, ") if exact else ""
+
+
 def comment_sentiments(wanted):
     """What a stance filter selects, everywhere (comments, card search, whole cards, the gate): its own stance + mixed, and never the
     opposite side. Criticised = critical + mixed, praised = supportive + mixed, mixed = mixed only. A comment's stance is its THEME's;

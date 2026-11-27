@@ -11,6 +11,7 @@ DATA = os.environ.get("MAIA_DATA") or os.path.join(os.path.dirname(os.path.dirna
 DATABASE_URL = os.environ.get("MAIA_DATABASE_URL", "")
 # vector search: candidates the index looks at (and, for comments without a member filter, re-ranked exactly) per query
 VECTOR_CANDIDATES = int(os.environ.get("VECTOR_CANDIDATES", "400"))
+PRE_CANDIDATES = int(os.environ.get("PRE_CANDIDATES", "20000"))   # comments: nearest from the index before a broad filter (store.Collection.query)
 # comments: a member filter with at most this many comments in scope is ranked exactly, a bigger one through the binary index.
 # Measured 27 Nov (12M comments): exact 0.3 s for 5k, 3.8 s for 227k, 17.5 s for 1.4M, 42 s for 4.8M; the index 0.6-0.7 s for
 # 1.4M-4.8M with the same best results, but 8.8 s for 227k (a filter that narrow makes it scan on and on)

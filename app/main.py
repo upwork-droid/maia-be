@@ -41,6 +41,9 @@ async def lifespan(app):
         try:
             col.peek(1)
             col.query(query_embeddings=[[0.0] * (EMBED_DIMS - 1) + [1.0]], n_results=1)
+            if col.coarse:   # the size check's counts (per MEP and platform, per theme): read now, not on someone's first question
+                col._narrow({"platform": "x"})
+                col._narrow({"theme_key": ""})
         except Exception as e:   # noqa: BLE001
             log.warning("warm-up failed: %s", e)
     log.info("ready: %s | maia-db | embeddings %s | chat %r", store.counts(), EMBED_MODEL, config.CHAT_MODEL)

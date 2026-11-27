@@ -367,16 +367,32 @@ class Collection:
         n = int(n_results)
         distance = f"embedding <=> %s::halfvec({EMBED_DIMS})"
         if self.coarse and not self._narrow(where):
-            # millions of comments: the binary index (1 bit a dimension) picks candidates, the exact distance orders them
+            # millions of comments: the binary index (1 bit a dimension) picks candidates, the exact distance orders them. The
+            # nearest PRE_CANDIDATES come from the index with NO filter (so the index is the only way in), the filter then applies
+            # to those. With any filter inside, Postgres misjudged its size and read millions of comments through another index:
+            # stance + period (604 rows expected, 2.79M there: 150 s), Facebook alone after the reorder (4.5 s) (27 Nov). Too few left
+            # after the filter (a narrow one the size check doesn't know): once more with 5x the candidates.
             bits = f"bit({EMBED_DIMS})"
-            sql = (f"SELECT * FROM (SELECT {self.select}, {distance} AS distance FROM api.{self.view} "
-                   f"WHERE ({w}) AND embedding IS NOT NULL "
-                   f"ORDER BY binary_quantize(embedding)::{bits} <~> binary_quantize(%s::halfvec({EMBED_DIMS}))::{bits} "
-                   f"LIMIT %s) candidates ORDER BY distance LIMIT %s")
-            args = [vector] + params + [vector, max(n, config.VECTOR_CANDIDATES), n]
-            # the vector index, always: Postgres misjudges a big member group's size (7,251 rows expected, 400,000 there) and read
-            # all 12M comments in order instead (9.5 s for 8 MEPs on Facebook; the index 1.5 s, the same best results; 27 Nov)
-            settings = INDEX_ONLY
+            near = f"binary_quantize(embedding)::{bits} <~> binary_quantize(%s::halfvec({EMBED_DIMS}))::{bits}"
+            cand = max(n, config.VECTOR_CANDIDATES)
+            if not where:   # no filter: the index is the only way to order by distance
+                sql = (f"SELECT * FROM (SELECT {self.select}, {distance} AS distance FROM api.{self.view} "
+                       f"WHERE ({w}) AND embedding IS NOT NULL ORDER BY {near} LIMIT %s) candidates ORDER BY distance LIMIT %s")
+                rows = self.pool.rows(sql, [vector] + params + [vector, cand, n], INDEX_ONLY) if n > 0 else []
+                return {"ids": [[self._id(r) for r in rows]], "documents": [[r["document"] for r in rows]],
+                        "metadatas": [[self._md(r) for r in rows]], "distances": [[float(r["distance"]) for r in rows]]}
+            # the pre-selected rows keep the index's order (no re-ranking of 20,000 vectors); only those left get their distance
+            sql = (f"SELECT * FROM (SELECT {self.select}, {distance} AS distance FROM ("
+                   f"SELECT * FROM api.{self.view} WHERE embedding IS NOT NULL ORDER BY {near} LIMIT %s) pre "
+                   f"WHERE ({w}) LIMIT %s) candidates ORDER BY distance LIMIT %s")
+            for pre in (config.PRE_CANDIDATES, 5 * config.PRE_CANDIDATES):
+                args = [vector, vector, pre] + params + [cand, n]
+                settings = {**INDEX_ONLY, "hnsw.max_scan_tuples": str(pre)}
+                rows = self.pool.rows(sql, args, settings) if n > 0 else []
+                if len(rows) >= n or not where:
+                    break
+            return {"ids": [[self._id(r) for r in rows]], "documents": [[r["document"] for r in rows]],
+                    "metadatas": [[self._md(r) for r in rows]], "distances": [[float(r["distance"]) for r in rows]]}
         else:
             sql = (f"SELECT {self.select}, {distance} AS distance FROM api.{self.view} WHERE ({w}) AND embedding IS NOT NULL "
                    f"ORDER BY distance LIMIT %s")
