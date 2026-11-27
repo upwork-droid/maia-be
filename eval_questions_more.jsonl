@@ -47,3 +47,13 @@
 {"id": "broad-01", "group": "Broad questions", "q": "Summarise everything the data shows about tobacco in the European Parliament", "expect": {}, "note": "the widest question"}
 {"id": "broad-02", "group": "Broad questions", "q": "What are the main topics commenters raise about Polish MEPs?", "expect": {"comments": true}, "note": "a member state, no topic"}
 {"id": "gender-01", "group": "Rankings", "q": "Do female MEPs get more criticism than male MEPs?", "expect": {"type": "count_rank"}, "note": "group by gender"}
+{"id": "fb-01", "group": "Own posts", "q": "What does Silvia Sardone post about on Facebook?", "expect": {"members_named": ["Silvia SARDONE"], "own_posts_on": "Facebook"}, "note": "Facebook posts + platform card"}
+{"id": "fb-02", "group": "Own posts", "q": "Which MEPs post about tobacco on Facebook?", "expect": {"own_posts_on": "Facebook"}, "note": "Facebook own posts on a topic"}
+{"id": "fb-03", "group": "Own posts", "q": "What are Carlo Fidanza's most popular Facebook posts?", "expect": {"members_named": ["Carlo FIDANZA"], "own_posts_on": "Facebook"}, "note": "the top-posts card"}
+{"id": "fb-04", "group": "Own posts", "q": "Does Isabella Tovaglieri post about tobacco on Facebook?", "expect": {"members_named": ["Isabella TOVAGLIERI"], "own_posts_on": "Facebook"}, "note": "the tobacco card on Facebook"}
+{"id": "fb-05", "group": "Own posts", "q": "Compare what Silvia Sardone posts on Facebook and on X", "expect": {"members_named": ["Silvia SARDONE"], "own_posts_on": ["Facebook", "X"]}, "note": "two platforms' cards"}
+{"id": "x-01", "group": "Own posts", "q": "What does Sarah Knafo post about on X?", "expect": {"members_named": ["Sarah KNAFO"], "own_posts_on": "X"}, "note": "X posts + platform card"}
+{"id": "li-03", "group": "Own posts", "q": "What are Tomáš Zdechovský's most popular LinkedIn posts?", "expect": {"members_named": ["Tomáš ZDECHOVSKÝ"], "own_posts_on": "LinkedIn"}, "note": "LinkedIn top posts card"}
+{"id": "li-04", "group": "Own posts", "q": "Does Tomáš Zdechovský post about tobacco on LinkedIn?", "expect": {"members_named": ["Tomáš ZDECHOVSKÝ"], "own_posts_on": "LinkedIn"}, "note": "LinkedIn tobacco card"}
+{"id": "posts-04", "group": "Search-in limits & filters", "q": "What do MEPs post about?", "expect": {"sources_used_only": ["posts"], "own_posts_on": "Facebook"}, "note": "Search in posts + Facebook ticked", "sources": ["posts"], "filters": {"platform": ["Facebook"]}}
+{"id": "posts-05", "group": "Own posts", "q": "What do MEPs post on Facebook about the Tobacco Excise Directive?", "expect": {"own_posts_on": "Facebook"}, "note": "a tobacco file in Facebook posts"}

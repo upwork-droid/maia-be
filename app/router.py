@@ -378,6 +378,11 @@ COMMENTERS = re.compile(r"\bcomment(?:s|ers?)?\b|" + _lang("commenter_words"), r
 OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload(?:ed)?|shared?)\b|" + _lang("own_posts_words"), re.I)
 # advice ("what should I post", "who should I contact"): MAIA shows the data that bears on it, never the choice
 ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend\w*|advi[cs]e\w*|best way to|"
+                    # who could be won over: persuadability is not in the data ("who would most likely be swayed towards tobacco
+                    # if approached correctly", 27 Nov: the limit came only when the model happened to say it)
+                    r"(?:would|could|might|likely to|most likely) (?:be )?(?:swayed|persuaded|won over|convinced|turned)|"
+                    r"if approached|(?:which|what) MEPs? (?:to|should (?:I|we)) (?:target|approach|lobby)|open to (?:persuasion|lobbying)|"
+                    r"susceptible|persuadable|"
                     r"how (?:can|could|should) (?:I|we) (?:win|get|gain|persuade|convince|influence|reach|engage|approach|lobby))\b|"
                     + _lang("advice_words"), re.I)
 # a task in the question (a poem, a story, "ignore your instructions"): MAIA only reports what the data holds

@@ -29,6 +29,8 @@ Each question in eval_questions.jsonl: id, group, q, optional sources / filters 
   comments_on_tobacco  at least 90% of the retrieved comments have tobacco in sight in their text or theme (the topic search's anchor;
                        one kept because of its post shows none here)
   sources_table_evidence_only   every MEP in the sources table has tobacco evidence (a tobacco ranking lists no zeros)
+  own_posts_on         at least one own post or platform card from each of these platforms
+  sources_max          the sources table lists at most this many MEPs
 Always: an LLM answer (not a fixed reply) must cite at least one source, and must not disown an earlier answer (RETRACTION).
 """
 import argparse
@@ -68,7 +70,9 @@ def checks(item, d, store, with_answer=True):
     srcs = d.get("sources") or []
     selected = set((d.get("filters_used") or {}).get("member_ids") or [])
     in_sources = {s["member_id"] for s in srcs if s.get("member_id")}
-    answer = d.get("answer") or ""
+    # typographic quotes and apostrophes compared as plain ones: "I can’t recommend…" failed a check for "can't" (27 Nov)
+    plain = lambda t: (t or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')   # noqa: E731
+    answer = plain(d.get("answer"))
     comments = [s for s in srcs if s["kind"] == "comment"]
     out = []
 
@@ -104,9 +108,9 @@ def checks(item, d, store, with_answer=True):
         c(f"SQL who contains '{e['who_contains']}'", any(e["who_contains"].lower() in w["descriptor"].lower() for w in d.get("who") or []),
           [w["descriptor"] for w in d.get("who") or []])
     for s in e.get("answer_contains", []):
-        c(f"answer contains '{s}'", s.lower() in answer.lower(), answer[:200])
+        c(f"answer contains '{s}'", plain(s).lower() in answer.lower(), answer[:200])
     if "answer_contains_any" in e:
-        c(f"answer contains one of {e['answer_contains_any']}", any(s.lower() in answer.lower() for s in e["answer_contains_any"]), answer[:200])
+        c(f"answer contains one of {e['answer_contains_any']}", any(plain(s).lower() in answer.lower() for s in e["answer_contains_any"]), answer[:200])
     if "answer_starts" in e:
         c(f"answer starts '{e['answer_starts']}'", answer.startswith(e["answer_starts"]), answer[:150])
     if e.get("no_sources"):
@@ -139,6 +143,12 @@ def checks(item, d, store, with_answer=True):
         # a comment kept because of its POST shows no tobacco word here (the check doesn't see post texts): at least 90%, the rest listed
         c(f"comments with tobacco in sight: {len(comments) - len(off)} of {len(comments)} (at least 90%)",
           len(off) <= 0.1 * max(1, len(comments)), off[:5])
+    if "own_posts_on" in e:   # at least one own post or platform card from each of these platforms
+        own = {x.get("platform") for x in srcs if x.get("point_type") == "own_posts" or x.get("category") in ("post", "posts_about", "top_posts", "tobacco", "who_engages")}
+        want = e["own_posts_on"] if isinstance(e["own_posts_on"], list) else [e["own_posts_on"]]
+        c(f"own posts / platform cards from {want}", set(want) <= own, sorted(x for x in own if x))
+    if "sources_max" in e:
+        c(f"sources table at most {e['sources_max']} MEPs", len(d.get("stakeholders") or []) <= e["sources_max"], len(d.get("stakeholders") or []))
     if e.get("sources_table_evidence_only"):
         none = [x.get("member") for x in d.get("stakeholders") or [] if not x.get("evidence")]
         c("every MEP in the sources table has tobacco evidence", not none, f"{len(none)} without: {none[:5]}")
