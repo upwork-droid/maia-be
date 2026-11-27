@@ -229,9 +229,11 @@ Return JSON only. Fields:
   "Industry ties · strong" / "· some"; "Met tobacco-industry representatives only" (meetings only, none strong: weaker,
   separate); "Tobacco-control · strong" / "· some"; "Mixed evidence" (evidence on both sides: a mixed / torn / ambivalent /
   both-sides stance); "Searched: unclear / no position" (searched, nothing found); "Not searched, nothing on file" (unknown,
-  never "no ties"). "industry ties" = "Industry ties · strong" + "Industry ties · some" only; add "Met tobacco-industry
-  representatives only" only when the question is about meetings or "any link to the tobacco industry". "Tobacco-control" =
-  "Tobacco-control · strong" + "· some".
+  never "no ties"). "ties to the tobacco industry" / "industry ties" / "linked to the industry" = EXACTLY "Industry ties ·
+  strong" + "Industry ties · some", never more: "Met tobacco-industry representatives only" is NOT a tie (it is the weaker,
+  separate category); add it only when the question names meetings ("met", "meetings") or says "ANY link / any contact". "How
+  many MEPs have ties to the tobacco industry?" = tobacco_seat ["Industry ties · strong", "Industry ties · some"] only.
+  "Tobacco-control" = "Tobacco-control · strong" + "· some".
 - tobacco_side = the side of single EVIDENCE RECORDS (one meeting, one question, one speech). Use it for questions about evidence
   ("evidence that is tobacco-control", "plenary speeches on the industry's side"), not for which MEPs are mixed / industry /
   control.
