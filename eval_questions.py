@@ -138,8 +138,8 @@ def checks(item, d, store, with_answer=True):
         c("raw comments retrieved", comments, "none")
     if e.get("comments_on_tobacco"):
         from app.retriever import TOBACCO_ANCHOR
-        off = [s.get("snippet", "")[:80] for s in comments
-               if not TOBACCO_ANCHOR.search((s.get("snippet") or "") + " " + (s.get("theme") or ""))]
+        off = [s.get("snippet", "")[:80] for s in comments if not s.get("on_post")   # a reply kept for its tobacco post counts
+               and not TOBACCO_ANCHOR.search((s.get("snippet") or "") + " " + (s.get("theme") or ""))]
         # a comment kept because of its POST shows no tobacco word here (the check doesn't see post texts): at least 90%, the rest listed
         c(f"comments with tobacco in sight: {len(comments) - len(off)} of {len(comments)} (at least 90%)",
           len(off) <= 0.1 * max(1, len(comments)), off[:5])

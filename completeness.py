@@ -113,8 +113,8 @@ def rejected(n):
     real_judge = R.judge_topic
     seen = {}
 
-    async def recording_judge(question, keywords, items, rx):
-        kept, info = await real_judge(question, keywords, items, rx)
+    async def recording_judge(question, keywords, items, rx, anchor=None):
+        kept, info = await real_judge(question, keywords, items, rx, anchor)
         seen["items"], seen["kept"], seen["judged"] = items, kept, info.get("judged") or set()
         return kept, info
     R.judge_topic = recording_judge

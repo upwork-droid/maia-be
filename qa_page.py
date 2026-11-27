@@ -49,17 +49,21 @@ def slim(r):
 
 
 def build(path):
-    paths = path if isinstance(path, list) else [path]   # the parts of one run (eval_questions.py --shard), joined
+    # the parts of one run (eval_questions.py --shard) joined, then rechecks in the order given: a question in a later file
+    # replaces its earlier result (its answer after a fix), so the page shows each question once, as it is now
+    paths = path if isinstance(path, list) else [path]
     lines = [json.loads(x) for p in paths for x in open(p, encoding="utf-8") if x.strip()]
     runs = [x["run"] for x in lines if "run" in x]
     run = dict(runs[0]) if runs else {}
+    latest = {x["id"]: x for x in lines if "run" not in x}
     if len(runs) > 1:
         import statistics
-        ms = [x["ms"] for x in lines if "run" not in x]
-        run.update(passed=sum(r["passed"] for r in runs), total=sum(r["total"] for r in runs), cost_usd=sum(r.get("cost_usd") or 0 for r in runs),
+        ms = [x["ms"] for x in latest.values()]
+        run.update(passed=sum(1 for x in latest.values() if x.get("passed")), total=len(latest),
+                   cost_usd=sum(r.get("cost_usd") or 0 for r in runs),   # what all the files' runs cost together
                    median_ms=round(statistics.median(ms)) if ms else 0, max_ms=max(ms) if ms else 0)
     order = {json.loads(x)["id"]: i for i, x in enumerate(open(os.path.join(HERE, "eval_questions.jsonl"), encoding="utf-8")) if x.strip()}
-    results = sorted((slim(x) for x in lines if "run" not in x), key=lambda r: order.get(r["id"], 10**6))
+    results = sorted((slim(x) for x in latest.values()), key=lambda r: order.get(r["id"], 10**6))
     data = {"file": ", ".join(os.path.basename(p) for p in paths), "slow_ms": SLOW_MS,
             "run": {k: run.get(k) for k in ("time", "chat_model", "router_model", "median_ms", "max_ms", "median_words", "cost_usd",
                                              "passed", "total", "data")},

@@ -81,7 +81,7 @@ async def stub_stream(store, msgs, info=None):
         yield t
 
 
-async def stub_judge(question, keywords, items, rx):
+async def stub_judge(question, keywords, items, rx, anchor=None):
     """The relevance check without the model: drops every candidate containing '?' (deterministic, to test the wiring)."""
     return {p["id"] for p in items if "?" not in p["text"]}, {"candidates": len(items), "failed_batches": []}
 

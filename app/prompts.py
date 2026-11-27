@@ -117,7 +117,9 @@ search word for something else does NOT belong (the chair of a different committ
 "tax" on something other than what the question names). When the question names WHAT a tax, law, ban or price is on
 ("tobacco taxes", "excise on cigarettes", "the vape ban"), a comment about taxes, laws, bans or prices IN GENERAL or on something
 else is OFF the topic: "record tax burden", "new taxes under this government", "fuel excise", "VAT on food" do not belong to
-"tobacco taxes" unless the comment itself ties them to tobacco, cigarettes, vaping or nicotine products.
+"tobacco taxes" unless the comment itself ties them to tobacco, cigarettes, vaping or nicotine products. An item marked WRITTEN
+UNDER THE MEP'S POST is a reply to that post: keep it when it answers the post's subject ("Too cheap!", "Repeal it!" under a post
+on the tobacco tax), drop it when it is a general complaint that doesn't touch that subject (a list of every tax a government raised).
 KEEP an item when it is about the topic itself, in the literal sense the question means: it discusses, mentions, reports, asks
 about, or gives an opinion on it, even briefly or inside a longer comment about other things. Short remarks count: a wish, a
 suggestion, a question or a joke about the topic itself ("Scrap the migration pact before the next election!", "Has the fire
@@ -236,7 +238,8 @@ def _src(p, n):
     base = {"n": n, "kind": p["kind"], "id": p["id"], "member_id": md.get("member_id"), "name_en": md.get("name_en"),
             "name_ja": md.get("name_ja"), "snippet": (p["text"] or "")[:600],
             "distance": round(p["distance"], 4) if isinstance(p.get("distance"), float) else None,
-            "via": p.get("via"), "earlier": bool(md.get("earlier_answer"))}   # where it came from: admins only (main.for_viewer)
+            "via": p.get("via"), "earlier": bool(md.get("earlier_answer")),   # where it came from: admins only (main.for_viewer)
+            "on_post": bool(md.get("on_post"))}   # a reply kept for its post (the tobacco anchor): admins only
     if p["kind"] == "card":
         base.update({"category": md.get("category"), "point_type": md.get("point_type"), "branch": md.get("source"),
                      "platform": md.get("platform"), "theme": md.get("theme"), "sentiment": md.get("sentiment"),

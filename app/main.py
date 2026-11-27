@@ -147,7 +147,7 @@ def rate_limit(request: Request, bucket=""):
 # user's browser. The rest of `meta` is what the panel needs to work (the sources, the list, who the conversation is about).
 AI_READING = ("query_type", "router", "standalone_question", "filters_used", "who", "unclear_names", "scope", "scope_drops", "intent", "topic_stats", "cuts")
 TABLE_READING = ("sql", "relevance")
-SOURCE_READING = ("via", "earlier")   # where each source came from (prompts.source_origin): admins only
+SOURCE_READING = ("via", "earlier", "on_post")   # where each source came from (prompts.source_origin): admins only
 
 
 def is_admin(request):

@@ -308,7 +308,21 @@ def _window(text, rx, width):
     return ("…" if a else "") + text[a:a + width] + ("…" if a + width < len(text) else "")
 
 
-async def judge_topic(question, keywords, items, rx):
+def _cut(text, width, *rxs):
+    """A long comment cut to width for the answer and the sources: its start when that already shows the first of rxs that
+    matches (the tobacco anchor first, then the topic words), else the part around it. A tax list naming cigarettes after 700
+    characters was cut before the cigarettes, so the answer saw a general tax complaint (opinion-07: 76 of 79, 27 Nov)."""
+    text = text or ""
+    if len(text) <= width:
+        return text
+    for rx in (r for r in rxs if r is not None):
+        m = rx.search(text)
+        if m:
+            return text[:width] + "…" if m.end() <= width else _window(text, rx, width)
+    return text[:width] + "…"
+
+
+async def judge_topic(question, keywords, items, rx, anchor=None):
     """The router model reads every candidate and keeps only those really on the topic (prompts.RELEVANCE: drops cheers / emoji,
     idioms and metaphors, zodiac symbolism, other senses of the word). Parallel batches; a failed batch keeps its items.
     Time budget (TOPIC_JUDGE_BUDGET_S): batches not finished by then are dropped, so a broad topic always answers within
@@ -317,13 +331,16 @@ async def judge_topic(question, keywords, items, rx):
     head = f"Question: {question}\nTopic words used to find the candidates: {', '.join(keywords)}\n\nItems:\n"
     sem = asyncio.Semaphore(config.TOPIC_JUDGE_PARALLEL)
     failed = []
+    # a tobacco question: the window is around the tobacco word when there is one, so a long tax list is judged on its cigarettes
+    see = lambda t: anchor if anchor is not None and anchor.search((t or "").replace("\n", " ")) else rx   # noqa: E731
 
     async def one(batch):
         lines = []
         for n, p in enumerate(batch):
             md = p["md"]
             if p["kind"] == "comment":
-                lines.append(f"[{n}] ({md.get('platform')} comment) EN: {_window(p['text'], rx, 360)} | JA: {_window(md.get('text_original'), rx, 180)}")
+                lines.append(f"[{n}] ({md.get('platform')} comment) EN: {_window(p['text'], see(p['text']), 360)} | JA: {_window(md.get('text_original'), see(md.get('text_original')), 180)}"
+                             + (f" | WRITTEN UNDER THE MEP'S POST: {md['on_post'][:300]}" if md.get("on_post") else ""))
             else:
                 kind = "tobacco evidence" if md.get("source") == "public_record" else "comment-card point"
                 lines.append(f"[{n}] ({kind}) {_window(p['text'].split('|', 2)[-1], rx, 360)}")
@@ -353,9 +370,10 @@ async def judge_topic(question, keywords, items, rx):
                   "unchecked": len(items) - len(judged), "budget_s": config.TOPIC_JUDGE_BUDGET_S}
 
 
-def _anchored(store, rows, anchor):
+def _anchored(store, rows, anchor, on_post=None):
     """The word-net comments where tobacco is in sight: in the comment, in its theme's label or description, or in the post it was
-    written under (the MEPs' own posts maia-db holds: LinkedIn, X, ...). rows: comment_text rows by id."""
+    written under (the MEPs' own posts maia-db holds: LinkedIn, X, ...). rows: comment_text rows by id. on_post (a dict): gets
+    the post's text for those kept only because of their post, so the relevance check can judge the reply with its post."""
     keep = {i: r for i, r in rows.items() if anchor.search(r["text_en"] or "") or anchor.search(r["text_original"] or "")}
     rest = {i: r for i, r in rows.items() if i not in keep}
     if not rest:
@@ -383,17 +401,19 @@ def _anchored(store, rows, anchor):
                              [[int(k[0]) for k in part], [k[1] for k in part], [k[2] for k in part]]):
                 post_of[f"{r['member_id']}:{r['platform_key']}:{r['comment_key']}"] = (r["platform_key"], r["post_id"])
         posts = sorted({p for p in post_of.values() if p[1]})
-        tobacco_posts = set()
+        tobacco_posts = {}
         for j in range(0, len(posts), 1000):
             part = posts[j:j + 1000]
             got = store.q("SELECT p.platform_key, p.post_id, p.document, p.text_original FROM platform_posts_search p "
                           "JOIN unnest(?::text[], ?::text[]) AS k(pk, pid) ON p.platform_key = k.pk AND p.post_id = k.pid",
                           [[x[0] for x in part], [x[1] for x in part]])
-            tobacco_posts |= {(r["platform_key"], r["post_id"]) for r in got
-                              if anchor.search(r["document"] or "") or anchor.search(r["text_original"] or "")}
+            tobacco_posts.update({(r["platform_key"], r["post_id"]): (r["document"] or "")[:400] for r in got
+                                  if anchor.search(r["document"] or "") or anchor.search(r["text_original"] or "")})
         for i in list(rest):
             if post_of.get(i) in tobacco_posts:
                 keep[i] = rest.pop(i)
+                if on_post is not None:
+                    on_post[i] = tobacco_posts[post_of[i]]
     return keep
 
 
@@ -426,6 +446,7 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
     mentioning = 0
     sample = None   # a very broad topic: {"top": ids, "rand": ids, "rest_size": n} (stratified: most-liked + a random draw)
     anchor_dropped = 0   # comments with a topic word but no tobacco in sight (anchor)
+    on_post = {}   # comment id -> the post's text, for those kept only because of their post (shown to the relevance check)
     if "comments" in text_sources:
         # All three nets are gathered in SQL (comment_text: fast even for tens of thousands of comments); only the comments that
         # will be checked are then read from the index. Reading every candidate from the index took minutes on one CPU for very
@@ -439,7 +460,7 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
         rows = {r["id"]: r for r in store.q(sql, params + fparams) if rx.search(r["text_en"] or "") or rx.search(r["text_original"] or "")}
         if anchor is not None and rows:
             worded_n = len(rows)
-            rows = _anchored(store, rows, anchor)
+            rows = _anchored(store, rows, anchor, on_post)
             anchor_dropped = worded_n - len(rows)
             note_cut("tobacco anchor (a topic word, but no tobacco in the comment, its theme or its post)", worded_n, len(rows), "topic")
         sim = {p["id"]: p for p in _query(store, COMMENTS, emb, where, config.TOPIC_SIM_N) if p["distance"] <= config.TOPIC_MAX_DISTANCE}
@@ -448,7 +469,7 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
             # in sight (opinion-07, 27 Nov). The same rule as the word net: the comment, its theme or its post
             as_rows = {i: {"text_en": p["text"], "text_original": p["md"].get("text_original"), "theme_key": p["md"].get("theme_key")}
                        for i, p in sim.items()}
-            kept = _anchored(store, as_rows, anchor)
+            kept = _anchored(store, as_rows, anchor, on_post)
             note_cut("tobacco anchor on the meaning net (close in meaning, but no tobacco in the comment, its theme or its post)",
                      len(sim), len(kept), "topic")
             anchor_dropped += len(sim) - len(kept)
@@ -508,9 +529,12 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
     to_judge = [p for p in cards if p["id"] not in sure]
     if config.TOPIC_JUDGE and (every or to_judge):
         t0 = time.perf_counter()
+        for p in every:   # a reply kept for its post is judged WITH that post ("Too cheap!" under a post on tobacco tax)
+            if p["id"] in on_post:
+                p["md"]["on_post"] = on_post[p["id"]]
         rand_first = [p for p in every if sample and p["id"] in sample["rand"]]
         rest_after = [p for p in every if not (sample and p["id"] in sample["rand"])]
-        keep, judge = await judge_topic(question, keywords, rand_first + to_judge + rest_after, rx)
+        keep, judge = await judge_topic(question, keywords, rand_first + to_judge + rest_after, rx, anchor)
         keep |= sure
         judge["ms"] = round((time.perf_counter() - t0) * 1000)
         judge["kept"] = len(keep)
@@ -580,7 +604,7 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
                     keep.append(q.pop(0))
         table["description"] += f". The answer is given {len(keep)} of the {len(every)} comments, spread across all members"
     cut = config.TOPIC_COMMENT_CHARS
-    keep = [dict(p, text=p["text"] if len(p["text"]) <= cut else p["text"][:cut] + "…") for p in keep]
+    keep = [dict(p, text=_cut(p["text"], cut, anchor, rx)) for p in keep]
     keep.sort(key=lambda p: (p["md"].get("theme_key") or "", -(p["md"].get("likes") or 0)))
     return cards, keep, table
 
@@ -1560,12 +1584,14 @@ async def retrieve(store, route, user_filters, requested_sources, ignore=(), mem
                                else (ids[:3] if ids and len(ids) <= 3 else []))
     # facts-only types are answered from SQL when facts is allowed; otherwise they fall back to text search (with missing_sources)
     f = ctx.f
-    if qt == "member_facts" and f["member_ids"] and (evidence_asked(f) or route.get("about_tobacco")) \
+    if qt == "member_facts" and ctx.named and (evidence_asked(f) or route.get("about_tobacco")) \
             and {"tobacco", "facts"} & set(scope.sources) and record_allows(f, "evidence_lines"):
         # "what did the newspaper report about X": the member's evidence cards themselves (they carry the source links). Also when
         # the question is about tobacco without naming a kind of evidence: "What tobacco evidence is there on X?" read as member
         # facts had no evidence point type, and 19 of 30 MEPs got none of their evidence (dashboard_check, 27 Nov)
-        got = store.cols[CARDS].get(where=card_where(f, f["member_ids"], ["public_record"]), include=["documents", "metadatas"])
+        # the named members INSIDE the scope (ctx.named), never the router's whole list: a ticked group / member state excludes
+        # some, and their evidence was fetched and then dropped by the gate (snapshot, mx:member_facts:group:*, 27 Nov)
+        got = store.cols[CARDS].get(where=card_where(f, ctx.named, ["public_record"]), include=["documents", "metadatas"])
         res["passages"] = tag(keep_items(f, [{"kind": "card", "id": i, "text": d, "md": m or {}, "distance": None}
                                             for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])]), "member's evidence")
     sql_only_q = qt in ("count_rank", "member_facts") and "facts" in scope.sources   # exact answer from SQL; text is extra context
