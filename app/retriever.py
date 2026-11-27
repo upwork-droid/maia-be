@@ -3,6 +3,7 @@ Plan section 6.
 """
 import asyncio
 import collections
+import contextvars
 import random
 import math
 import hashlib
@@ -82,6 +83,17 @@ def _query(store, coll, emb, where, n):
     return out
 
 
+# every limit that cuts records it here, per question (retrieve sets the list): what it had, what it kept. Shown to admins, in the
+# inspector, the test runs and the Q&A page, so a cut is seen, not assumed (27 Nov: KAI's limits were sized for 465 members)
+CUTS = contextvars.ContextVar("maia_cuts", default=None)
+
+
+def note_cut(limit, had, kept, where=""):
+    cuts = CUTS.get()
+    if cuts is not None and had > kept:
+        cuts.append({"limit": limit, "had": had, "kept": kept, "where": where})
+
+
 def diversify(items, k, per_theme=config.MAX_PER_THEME, per_member=None):
     """Keep the ranking, but at most per_theme per theme_key and per_member per member; then the top k."""
     out, th, mem = [], collections.Counter(), collections.Counter()
@@ -98,6 +110,8 @@ def diversify(items, k, per_theme=config.MAX_PER_THEME, per_member=None):
             mem[mid] += 1
         if len(out) >= k:
             break
+    note_cut(f"top {k} (at most {per_theme} per theme" + (f", {per_member} per member" if per_member else "") + ")",
+             len(items), len(out), "search")
     return out
 
 
@@ -107,7 +121,9 @@ def relevant(items, margin=None):
     if not items:
         return items
     best = min(p["distance"] for p in items)
-    return [p for p in items if p["distance"] <= best + margin]
+    out = [p for p in items if p["distance"] <= best + margin]
+    note_cut(f"within {margin} of the best match (RELEVANCE_MARGIN)", len(items), len(out), "search")
+    return out
 
 
 def search(store, emb, f, member_ids, used, k_cards, k_comments, per_member=None, per_theme=config.MAX_PER_THEME, point_types=None):
@@ -229,6 +245,10 @@ PLATFORM_ORDER = list(PLATFORM_NAMES.values())   # Facebook … LinkedIn, TikTok
 
 
 EVIDENCE_SHORT = [tuple(x) for x in C["tobacco"]["evidence_labels"]]   # app/country/<code>.json
+# a tobacco question's topic words only count where tobacco is in sight (topic_overview): "excise duties" for "tobacco taxes"
+# brought Italian fuel-excise comments, 51 of 121 (27 Nov). Word stems in the EU's languages (app/country/<code>.json)
+_STEMS = C["tobacco"].get("anchor_stems") or []
+TOBACCO_ANCHOR = re.compile("|".join(re.escape(x) for x in _STEMS), re.I) if _STEMS else None
 
 
 def _evidence_label(md):
@@ -327,15 +347,61 @@ async def judge_topic(question, keywords, items, rx):
         if t in done and not t.cancelled() and t.exception() is None:
             kept |= set(t.result())
             judged |= {p["id"] for p in b}
+    note_cut(f"relevance check time limit ({config.TOPIC_JUDGE_BUDGET_S:g} s: candidates not checked in time)", len(items), len(judged), "topic")
     return kept, {"candidates": len(items), "failed_batches": failed, "judged": judged, "batches": len(batches),
                   "unchecked": len(items) - len(judged), "budget_s": config.TOPIC_JUDGE_BUDGET_S}
 
 
-async def topic_overview(store, emb, f, member_ids, text_sources, keywords, question="", own_words=False):
+def _anchored(store, rows, anchor):
+    """The word-net comments where tobacco is in sight: in the comment, in its theme's label or description, or in the post it was
+    written under (the MEPs' own posts maia-db holds: LinkedIn, X, ...). rows: comment_text rows by id."""
+    keep = {i: r for i, r in rows.items() if anchor.search(r["text_en"] or "") or anchor.search(r["text_original"] or "")}
+    rest = {i: r for i, r in rows.items() if i not in keep}
+    if not rest:
+        return keep
+    tk = sorted({r["theme_key"] for r in rest.values() if r.get("theme_key")})
+    tobacco_themes = set()
+    for i in range(0, len(tk), 400):
+        part = tk[i:i + 400]
+        tobacco_themes |= {t["theme_key"] for t in store.q(f"SELECT theme_key, label, description FROM themes WHERE theme_key IN "
+                                                           f"({','.join('?' * len(part))})", part)
+                           if anchor.search((t["label"] or "") + " " + (t["description"] or ""))}
+    for i, r in list(rest.items()):
+        if r.get("theme_key") in tobacco_themes:
+            keep[i] = rest.pop(i)
+    if rest:   # the posts they were written under: by (member, platform, comment key) -> post id -> the post's text
+        keys = [i.split(":", 2) for i in rest]
+        mids = sorted({k[0] for k in keys})
+        ckeys = [k[2] for k in keys]
+        post_of = {}
+        for j in range(0, len(ckeys), 2000):
+            for r in store.q("SELECT member_id, platform_key, comment_key, post_id FROM comments_search WHERE member_id IN "
+                             f"({','.join('?' * len(mids))}) AND comment_key IN ({','.join('?' * len(ckeys[j:j + 2000]))})",
+                             mids + ckeys[j:j + 2000]):
+                post_of[f"{r['member_id']}:{r['platform_key']}:{r['comment_key']}"] = (r["platform_key"], r["post_id"])
+        posts = sorted({p for p in post_of.values() if p[1]})
+        tobacco_posts = set()
+        for j in range(0, len(posts), 1000):
+            part = posts[j:j + 1000]
+            got = store.q(f"SELECT platform_key, post_id, document, text_original FROM platform_posts_search WHERE post_id IN "
+                          f"({','.join('?' * len(part))})", [p[1] for p in part])
+            tobacco_posts |= {(r["platform_key"], r["post_id"]) for r in got
+                              if anchor.search(r["document"] or "") or anchor.search(r["text_original"] or "")}
+        for i in list(rest):
+            if post_of.get(i) in tobacco_posts:
+                keep[i] = rest.pop(i)
+    return keep
+
+
+async def topic_overview(store, emb, f, member_ids, text_sources, keywords, question="", own_words=False, anchor=None):
     """ALL comments and card points on a topic: every one whose text contains one of the topic's words (the English text, or the
     Japanese original of a comment) + everything within TOPIC_MAX_DISTANCE in meaning. No per-theme / per-member caps. The answer
     model gets up to TOPIC_MAX_COMMENTS comments, spread across members; the table holds the exact counts for all of them.
-    own_words (what members themselves say: their tobacco records only): the core words of the topic's phrases count too."""
+    own_words (what members themselves say: their tobacco records only): the core words of the topic's phrases count too.
+    anchor (a tobacco question: TOBACCO_ANCHOR): a comment found by a topic WORD stays only when the comment, its theme or the
+    post it was written under mentions tobacco, and a theme only brings its comments when the theme itself does; comment-card
+    points the same. Kept: "Excise up again!" under a post on the tobacco excise directive. Dropped: fuel excise. The meaning
+    net is not anchored (its distance is to the whole question). The drops are counted in the table (anchor_dropped)."""
     if own_words:
         keywords = list(dict.fromkeys(list(keywords) + core_words(keywords)))
     rx = _kw_regex(keywords)
@@ -344,7 +410,8 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
         where = card_where(f, member_ids, [b])
         got = store.cols[CARDS].get(where=where, include=["documents", "metadatas"])
         hit = {i: {"kind": "card", "id": i, "text": d, "md": md or {}, "distance": None}
-               for i, d, md in zip(got["ids"], got["documents"], got["metadatas"]) if rx.search(d.split("|", 2)[-1])}   # not the name header
+               for i, d, md in zip(got["ids"], got["documents"], got["metadatas"]) if rx.search(d.split("|", 2)[-1])   # not the name header
+               and (anchor is None or b != "commenters" or anchor.search(d.split("|", 2)[-1]))}
         worded |= set(hit)
         for p in _query(store, CARDS, emb, where, 150):
             if p["distance"] <= config.TOPIC_MAX_DISTANCE:
@@ -354,6 +421,7 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
     sql = ""
     mentioning = 0
     sample = None   # a very broad topic: {"top": ids, "rand": ids, "rest_size": n} (stratified: most-liked + a random draw)
+    anchor_dropped = 0   # comments with a topic word but no tobacco in sight (anchor)
     if "comments" in text_sources:
         # All three nets are gathered in SQL (comment_text: fast even for tens of thousands of comments); only the comments that
         # will be checked are then read from the index. Reading every candidate from the index took minutes on one CPU for very
@@ -365,6 +433,11 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
         wsql, params = words_sql(store.pool, keywords, mark="?", text="text_en")
         sql = f"SELECT {cols} FROM comment_text WHERE {wsql}" + (f" AND {fsql}" if fsql else "")
         rows = {r["id"]: r for r in store.q(sql, params + fparams) if rx.search(r["text_en"] or "") or rx.search(r["text_original"] or "")}
+        if anchor is not None and rows:
+            worded_n = len(rows)
+            rows = _anchored(store, rows, anchor)
+            anchor_dropped = worded_n - len(rows)
+            note_cut("tobacco anchor (a topic word, but no tobacco in the comment, its theme or its post)", worded_n, len(rows), "topic")
         sim = {p["id"]: p for p in _query(store, COMMENTS, emb, where, config.TOPIC_SIM_N) if p["distance"] <= config.TOPIC_MAX_DISTANCE}
         # third net: comment THEMES about the topic (their label / description has a topic word, or their theme card is close in
         # meaning) bring ALL their comments, whatever words those use; the relevance check then keeps the ones on the topic
@@ -373,7 +446,8 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
             tw.append(f"member_id IN ({','.join('?' * len(member_ids))})")
             tp += list(member_ids)
         themes = store.q("SELECT theme_key, label, description FROM themes" + (f" WHERE {' AND '.join(tw)}" if tw else ""), tp)
-        theme_keys = {t["theme_key"] for t in themes if rx.search(t["label"] or "") or rx.search(t["description"] or "")}
+        theme_keys = {t["theme_key"] for t in themes if (rx.search(t["label"] or "") or rx.search(t["description"] or ""))
+                      and (anchor is None or anchor.search((t["label"] or "") + " " + (t["description"] or "")))}
         theme_keys |= {c["md"].get("theme_key") for c in cards if c["md"].get("point_type") == "theme" and c["md"].get("theme_key")}
         tk = sorted(k for k in theme_keys if k)
         for i in range(0, len(tk), 400):
@@ -388,6 +462,7 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
         mentioning = len(every_id)
         ranked = sorted(every_id, key=lambda i: (-weight(i), i))
         cap = config.TOPIC_MAX_CANDIDATES
+        note_cut("TOPIC_MAX_CANDIDATES (relevance-checked: the most-liked + a random draw)", mentioning, cap, "topic")
         if mentioning > cap:
             # the most-liked (they carry the content) + a random draw from the rest (it makes the on-topic estimate fair: the
             # most-liked can be more or less on the topic than the rest); the draw is seeded by the question, so repeatable
@@ -470,13 +545,14 @@ async def topic_overview(store, emb, f, member_ids, text_sources, keywords, ques
                   "members_in_check": len(rows), "card_points": len(cards)}
     table = {"target": "comments", "metric": "count", "columns": ["member", "party", "comments", "card_points"], "rows": rows[:60],
              "covers": {"platform": list(platforms_of(f)) or "all"},
-             "description": desc, "totals": totals, "sampled": sampled,
+             "description": desc, "totals": {**totals, **({"anchor_dropped": anchor_dropped} if anchor is not None else {})}, "sampled": sampled,
              "shown": min(len(rows), 60), "total_rows": len(rows), "partial": len(rows) > 60, "sql": sql, "relevance": judge,
              "keywords": keywords,
              "stakeholders": stakeholders(store, every, cards)}   # everything kept, not only what the answer model reads
 
     # what the answer model reads: all of them, or (too many) a spread across members, most-liked first within a member
     keep = every
+    note_cut("TOPIC_MAX_COMMENTS (read by the answer model, spread across MEPs)", len(every), config.TOPIC_MAX_COMMENTS, "topic")
     if len(every) > config.TOPIC_MAX_COMMENTS:
         per = collections.defaultdict(list)
         for p in every:
@@ -601,7 +677,12 @@ def run_table(store, spec, f):
         # filters. Switching to the members table here lost them (KAI: "how many received money, list names and amounts" gave all 465)
         spec["order_by"] = OWN_MEASURE[(target, spec["order_by"])]
     per_group = spec.get("group_by") in ("party", "ep_group", "member_state") and spec.get("order_by") in GROUP_TOTALS
-    if spec.get("order_by") in MEMBER_STATS and (target != "members" or spec.get("group_by")) and not per_group:
+    # a COUNT per group ranks by its count: "which member state has the most MEPs with strong ties?" came with order_by tie_score
+    # and was turned into a list of members here, its grouping dropped (facts-04, 27 Nov). The rule below is for lists
+    counted_groups = metric == "count" and spec.get("group_by") and target == "members"
+    if counted_groups and spec.get("order_by") in MEMBER_STATS:
+        spec["order_by"] = None
+    if spec.get("order_by") in MEMBER_STATS and (target != "members" or spec.get("group_by")) and not per_group and not counted_groups:
         target, metric = "members", "list"   # "most Instagram followers": rank the members table by that column
         spec["group_by"] = None
     t = TARGETS[target]
@@ -661,9 +742,15 @@ def run_table(store, spec, f):
                 wsql = f" WHERE {' AND '.join(where)}"
                 totals = q(f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", params)[0]
                 desc_note = f" (only rows with a value for {spec['order_by']}: {missing} without one are left out)"
+        searched_none = 0
         if target == "members" and spec.get("order_by") in TIE_STATS:
-            # rank only members whose tobacco status is known: "Not searched, nothing on file" is unknown, not "no ties"
-            where.append("(m.tobacco_searched OR EXISTS (SELECT 1 FROM evidence e3 WHERE e3.member_id = m.member_id))")
+            # rank only members WITH evidence: "Not searched, nothing on file" is unknown, not "no ties", and a searched member with
+            # none has nothing to rank by. Ranking every known member gave 375 rows, 300 of them zeros, all in the sources table
+            # ("who would be swayed …", 27 Nov). Those searched with none are counted and said
+            has_ev = "EXISTS (SELECT 1 FROM evidence e3 WHERE e3.member_id = m.member_id)"
+            searched_none = q(f"SELECT COUNT(*) AS n FROM {t['from']}{wsql}{' AND' if wsql else ' WHERE'} m.tobacco_searched AND NOT {has_ev}",
+                              params)[0]["n"]
+            where.append(has_ev)
             wsql = f" WHERE {' AND '.join(where)}"
             totals = q(f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", params)[0]
             cols += [f"{STAT_EXPR[k]} AS {k}" for k in ("industry_evidence", "control_evidence") if k != spec["order_by"]]
@@ -673,7 +760,8 @@ def run_table(store, spec, f):
         default = t.get("default_order") or "m.people_index ASC"
         sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} ORDER BY {(o + ' ' + direction) if o else default} LIMIT {limit}"
         if target == "members" and spec.get("order_by") in TIE_STATS:
-            desc_note = " (members whose tobacco status is known: searched, or with evidence)"
+            desc_note = (" (members with tobacco evidence"
+                         + (f"; {searched_none} more were searched for tobacco ties and have none" if searched_none else "") + ")")
         total_rows = totals[noun]
         rows = q(sql, params)
     else:   # count / sum without a group: the totals are the answer
@@ -1133,7 +1221,8 @@ def _is_topic(c):
 async def _text_topic(c, emb):
     # a question with a topic: everything on it, with exact counts (no top-k, no per-theme / per-member caps)
     cards, comments, table = await topic_overview(c.store, emb, c.f, c.ids, c.text_sources, c.route["topic_keywords"],
-                                                  c.route.get("standalone_question") or "", own_words=bool(c.route.get("own_words")))
+                                                  c.route.get("standalone_question") or "", own_words=bool(c.route.get("own_words")),
+                                                  anchor=TOBACCO_ANCHOR if c.route.get("about_tobacco") else None)
     if table.get("relevance"):
         c.res["timings"]["relevance"] = table["relevance"]["ms"]
     if table.get("not_checked"):
@@ -1389,6 +1478,7 @@ def own_posts(ctx, emb):
 
 # ---------------------------------------------------------------- main entry: scope -> strategies -> gate
 async def retrieve(store, route, user_filters, requested_sources, ignore=(), member_from=None):
+    CUTS.set([])   # this question's cuts (note_cut), returned as res["cuts"]
     qt = route["query_type"]
     used, suggested, missing = effective_sources(requested_sources, route)
     requested_used = list(used)
@@ -1540,6 +1630,7 @@ def _finish(ctx):
     """The gate, then what the answer and the panel need: themes, the sources table, the scope (for the user and the model)."""
     store, res, scope = ctx.store, ctx.res, ctx.scope
     add_earlier_sources(ctx)
+    res["cuts"] = list(CUTS.get() or [])
     res["scope_drops"] = enforce(scope, res, store)
     if res.get("query_type") != "out_of_scope" and (res["passages"] or res["comments"] or res["members"] or res.get("table")):
         res["country_facts"], res["notes"] = background(ctx)   # every path that found something: tables and records too

@@ -209,7 +209,8 @@ class Collection:
 
     def __init__(self, pool, name, view, key, coarse=False):
         self.pool, self.name, self.view, self.key, self.coarse = pool, name, view, list(key), coarse
-        self._counts = None   # rows per member (a coarse collection's _narrow)
+        self._counts = None   # rows per member and platform (a coarse collection's _narrow)
+        self._theme_counts = None   # rows per theme (the same)
         info = pool.rows("SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type FROM pg_attribute a "
                          "WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", (f"api.{view}",))
         self.types = {r["name"]: r["type"] for r in info}
@@ -299,11 +300,34 @@ class Collection:
                 return got
         return None
 
+    def _themes_in(self, where):
+        """The theme keys a filter limits to (None = no theme filter)."""
+        if not isinstance(where, dict):
+            return None
+        if "theme_key" in where:
+            v = where["theme_key"]
+            v = v.get("$in", v.get("$eq")) if isinstance(v, dict) else v
+            return [str(x) for x in (v if isinstance(v, (list, tuple)) else [v]) if x is not None]
+        for w in where.get("$and", []):
+            got = self._themes_in(w)
+            if got is not None:
+                return got
+        return None
+
     def _narrow(self, where):
-        """Few enough rows in the filter's members AND platforms to rank them exactly (config.EXACT_MAX_ROWS), not through the
-        coarse index. By the number of rows: a group (an EP group, a member state, "these MEPs") is hundreds of members with
-        millions of comments, and ranking those exactly took 17-42 s; a narrow platform (LinkedIn, 1% of the comments) made the
-        index walk on for 7-34 s, where ranking its rows exactly takes about a second (27 Nov)."""
+        """Few enough rows in the filter to rank them exactly (config.EXACT_MAX_ROWS), not through the coarse index, sized by its
+        narrowest known part: its members AND platforms, or its themes. By the number of rows: a group (an EP group, a member
+        state, "these MEPs") is hundreds of members with millions of comments, and ranking those exactly took 17-42 s; a narrow
+        platform (LinkedIn, 1% of the comments) made the index walk on for 7-34 s, where ranking its rows exactly takes about a
+        second; one theme is a few hundred comments, but sized by its group (EPP + X, ~600k) each per-theme search went through
+        the index and walked on: 51 s for one question (27 Nov)."""
+        themes = self._themes_in(where)
+        if themes is not None:
+            if self._theme_counts is None:   # comments per theme, read once (the clustering's own counts)
+                self._theme_counts = {str(r["theme_key"]): r["n"] or 0 for r in self.pool.rows(
+                    "SELECT theme_key, comments AS n FROM api.themes")}
+            if sum(self._theme_counts.get(t, 0) for t in themes) <= config.EXACT_MAX_ROWS:
+                return True
         ids, platforms = self._members_in(where), self._platforms_in(where)
         if ids is None and platforms is None:
             return False

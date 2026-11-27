@@ -43,7 +43,7 @@ def slim(r):
                           "evidence": [e.get("label") for e in s.get("evidence") or []]} for s in d.get("stakeholders") or []],
         "unsupported": (d.get("verification") or {}).get("unsupported") or [],
         "repaired": (d.get("verification") or {}).get("repaired_claims") or [],
-        "unverified_quotes": d.get("unverified_quotes") or [],
+        "unverified_quotes": d.get("unverified_quotes") or [], "cuts": d.get("cuts") or [],
         "context": d.get("context") or "",
     }
 
@@ -242,6 +242,7 @@ function show(id, scroll) {
       <dt>Filters</dt><dd><div class="chips">${Object.entries(r.filters).map(([k, v]) => `<span class="chip">${esc(k)}: ${esc(Array.isArray(v) ? v.join(", ") : v)}</span>`).join("") || "none"}</div></dd>
       ${r.who.map((w) => `<dt>Who</dt><dd>${esc(w.descriptor)} → ${esc((w.members || []).slice(0, 12).join(", "))}${(w.members || []).length > 12 ? ` and ${w.members.length - 12} more` : ""}</dd>`).join("")}
     </dl></section>
+    <section><h3>Cut by a limit (${r.cuts.length})</h3>${r.cuts.length ? `<ul class="checks">${r.cuts.map((c) => `<li><span class="no">✂</span><span>${esc(c.limit)}: kept ${esc(c.kept)} of ${esc(c.had)} <span class="got">${esc(c.where)}</span></span></li>`).join("")}</ul>` : `<div class="note">Nothing was cut.</div>`}</section>
     <section><h3>Time</h3><div class="timing">${parts.map((k) => `<span style="width:${100 * t[k] / total}%;background:${COLORS[k]}" title="${NAMES[k]} ${secs(t[k])}"></span>`).join("")}</div>
       <div class="legend">${parts.map((k) => `<span><i style="background:${COLORS[k]}"></i>${NAMES[k]} ${secs(t[k])}</span>`).join("")}</div></section>
     ${r.table ? `<section><h3>Table</h3><div class="note">${esc(r.table.description)}</div>${r.table.rows.length ? `<div class="tablewrap"><table><thead><tr>${Object.keys(r.table.rows[0]).map((k) => `<th>${esc(k)}</th>`).join("")}</tr></thead>

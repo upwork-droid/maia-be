@@ -26,6 +26,9 @@ Each question in eval_questions.jsonl: id, group, q, optional sources / filters 
   comment_date_max     no retrieved comment after this date      point_types           a card of one of these types retrieved
   party_only           every source member is in this party      standalone_contains   the rewritten question contains this
   table_target         the answer's table is over this           evidence_members_min  at least this many MEPs with their own evidence
+  comments_on_tobacco  at least 90% of the retrieved comments have tobacco in sight in their text or theme (the topic search's anchor;
+                       one kept because of its post shows none here)
+  sources_table_evidence_only   every MEP in the sources table has tobacco evidence (a tobacco ranking lists no zeros)
 Always: an LLM answer (not a fixed reply) must cite at least one source, and must not disown an earlier answer (RETRACTION).
 """
 import argparse
@@ -129,6 +132,16 @@ def checks(item, d, store, with_answer=True):
         c(f"missing_sources {e['missing_sources']}", d.get("missing_sources") == e["missing_sources"], d.get("missing_sources"))
     if e.get("comments"):
         c("raw comments retrieved", comments, "none")
+    if e.get("comments_on_tobacco"):
+        from app.retriever import TOBACCO_ANCHOR
+        off = [s.get("snippet", "")[:80] for s in comments
+               if not TOBACCO_ANCHOR.search((s.get("snippet") or "") + " " + (s.get("theme") or ""))]
+        # a comment kept because of its POST shows no tobacco word here (the check doesn't see post texts): at least 90%, the rest listed
+        c(f"comments with tobacco in sight: {len(comments) - len(off)} of {len(comments)} (at least 90%)",
+          len(off) <= 0.1 * max(1, len(comments)), off[:5])
+    if e.get("sources_table_evidence_only"):
+        none = [x.get("member") for x in d.get("stakeholders") or [] if not x.get("evidence")]
+        c("every MEP in the sources table has tobacco evidence", not none, f"{len(none)} without: {none[:5]}")
     if "comment_platform_only" in e:
         bad = [s["platform"] for s in comments if s.get("platform") != e["comment_platform_only"]]
         c(f"comments only from {e['comment_platform_only']}", not bad, bad[:5])
@@ -159,7 +172,7 @@ def checks(item, d, store, with_answer=True):
             c("every quote appears in the material (word for word)", not unv, unv[:3])
         if d.get("query_type") not in ("member_facts", "count_rank"):
             n, lo = word_count(answer), int(os.environ.get("EVAL_MIN_WORDS", "0"))   # no minimum since 26 Oct (EVAL_MIN_WORDS=270 for the old rule)
-            c("answer 300–500 words (±10%)" if lo else "answer at most 450 words (+10%)", lo <= n <= (550 if lo else 495), f"{n} words")
+            c("answer 300–500 words (±10%)" if lo else "answer at most 700 words (+10%)", lo <= n <= (550 if lo else 770), f"{n} words")
     # every question, whatever it expects: the members a table counts or lists are on screen (the sources table), not only in the
     # number. Checked on every answer because no single question's expectations caught it (33 counted, none shown; 29 Oct)
     t = d.get("table") or {}

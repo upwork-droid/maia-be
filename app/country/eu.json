@@ -82,7 +82,11 @@
       ["snus", "oral tobacco", "snuff"],
       ["harm reduction", "reduced-risk", "less harmful alternatives", "smoke-free products", "Schadensminderung", "réduction des risques", "riduzione del danno", "reducción de daños"],
       ["Tobacco Products Directive", "TPD", "tobacco directive", "TPD revision"],
-      ["tobacco excise", "tobacco tax", "Tobacco Excise Directive", "TED", "excise duties"]
-    ]
+      ["tobacco excise", "tobacco tax", "tobacco taxes", "excise on tobacco", "Tobacco Excise Directive", "TED"]
+    ],
+    "anchor_stems": ["tobacc", "cigar", "smok", "nicotin", "vape", "vapes", "vaping", "vaper", "e-cig", "snus", "iqos", "heets", "juul",
+                     "tabak", "zigarett", "rauch", "tabac", "clope", "fumeur", "tabacc", "sigarett", "fumo", "fumator", "tabaco", "cigarrill",
+                     "fumar", "tyto", "papieros", "palacz", "tupak", "tobak", "röka", "rök", "cigaret", "tutun", "țigar", "dohány", "cigi",
+                     "kouř", "kuřá", "fajč", "τσιγ", "καπν", "тютюн", "цигар", "tabák", "duhan", "dūm", "rūk", "tubak", "tupakoi"]
   }
 }

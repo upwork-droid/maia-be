@@ -142,7 +142,7 @@ def rate_limit(request: Request, bucket=""):
 # ---------------------------------------------------------------- who sees what the AI made of a question
 # Kept in the question log, sent to admins only. Left out here on the server: a field the page merely doesn't draw would still reach every
 # user's browser. The rest of `meta` is what the panel needs to work (the sources, the list, who the conversation is about).
-AI_READING = ("query_type", "router", "standalone_question", "filters_used", "who", "unclear_names", "scope", "scope_drops", "intent", "topic_stats")
+AI_READING = ("query_type", "router", "standalone_question", "filters_used", "who", "unclear_names", "scope", "scope_drops", "intent", "topic_stats", "cuts")
 TABLE_READING = ("sql", "relevance")
 SOURCE_READING = ("via", "earlier")   # where each source came from (prompts.source_origin): admins only
 
@@ -202,7 +202,7 @@ async def prepare(body: ChatIn, trace=None):
         "stakeholders": res.get("stakeholders") or [], "overview": bool(res.get("overview")), "result_shape": res.get("shape"),
         "scope": res.get("scope"),
         "scope_drops": len(res.get("scope_drops") or []),
-        "coverage": res.get("coverage"),
+        "coverage": res.get("coverage"), "cuts": res.get("cuts") or [],   # every limit that cut something (retriever.note_cut)
         "intent": {k: rt.get(k) for k in ("about_tobacco", "own_words", "limits", "change", "about_earlier_answer", "explain_listed_members", "topic_keywords", "table", "evidence_types", "tobacco_seat", "caucus")},
     }
     if res.get("overview"):   # the topic counts guide the answer ([T] in its context) but aren't shown: the stakeholder table is

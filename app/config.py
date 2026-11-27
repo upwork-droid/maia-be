@@ -60,7 +60,7 @@ TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of t
 TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25); answers must stay < 60 s, so little room above this
 MAX_QUESTION_CHARS = 1000
 MAX_HISTORY_TURNS = 6
-ANSWER_MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", "2500"))   # includes reasoning tokens on reasoning models
+ANSWER_MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", "4000"))   # 700-word answers (27 Nov; was 2500 for 450)   # includes reasoning tokens on reasoning models
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "20"))
 
 

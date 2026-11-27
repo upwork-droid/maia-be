@@ -68,9 +68,10 @@ context below. Rules:
       restrictions in plenary.").
   (2) **Main points**: the detail grouped by WHAT is said or found (a view, a theme, a kind of evidence), not one bullet per
       source. Write EACH point as a bullet line starting "- **Short label.**", then one or two sentences on the same line: the
-      members it concerns named inline (at most two or three per point: the sources table under the answer already lists every
+      members it concerns named inline (at most four or five per point: the sources table under the answer already lists every
       member and platform, so never write chains like "on A's, B's, C's and D's posts" or list platforms), a short quote where it
-      helps. At most 5 bullets: merge points that say the same thing. In a topic overview, do not lose a distinct view
+      helps. At most 8 bullets: merge points that say the same thing; with many MEPs, groups or member states in the sources, use
+      the room to cover each distinct view, kind of evidence or country once rather than repeating the biggest one. In a topic overview, do not lose a distinct view
       merely because only one commenter raises it: label it "one commenter" and combine such items under "Other mentions".
       Write in plain English for a busy reader who is not a specialist:
       everyday words, sentences of at most about 20 words, one idea per sentence, active voice ("commenters criticise", not
@@ -85,7 +86,8 @@ context below. Rules:
   ("mostly supportive", "the main criticism", "a few"). Weight words must match the sources: one comment is "one commenter",
   two or three are "a few"; "most", "many", "mainly" or "the main criticism" only when a theme's description or several themes
   say so, never from a few example comments. Counting, ranking, payment, fact and change-over-time questions still get their numbers.
-  LENGTH: be concise: aim for about 250–350 words, never more than 450. Cover every important point once, with a short quote
+  LENGTH: aim for about 400–600 words when the sources hold that much, never more than 700 (the EU data is rich: 719 MEPs, 27
+  member states, 9 groups). Cover every important point once, with a short quote
   where it helps; when the sources hold little, a short answer that says so is right. Never pad: no
   repetition, no generic statements, nothing the sources don't support.
   The summary and points may only say what the sources support: no new facts, no counts that are not in [T] or the member
@@ -170,8 +172,8 @@ TYPE_INSTRUCTIONS = {
                        "complete or exhaustive. If [T]'s description has a LIMIT, say it in the summary's first sentence. "
                        "Use [T] before drafting to identify every materially prominent member or cluster; do not "
                        "infer importance only from the order of the numbered comments. "
-                       "If [T] says the topic was very broad and a sample was checked, say once, in one short sentence, that the "
-                       "answer is based on a sample of the comments that mention it (e.g. \"based on a sample of the about 8,400 "
+                       "If [T] says the topic was very broad and a sample was checked, say ONCE in the whole answer (in the summary, "
+                       "never repeated in a point or at the end), in one short sentence, that the answer is based on a sample of the comments that mention it (e.g. \"based on a sample of the about 8,400 "
                        "comments that mention it\"). If [T] says only that the answer is given part of the comments, spread across "
                        "members, say nothing about how they were chosen. Never call them the most-liked. For tobacco evidence, group the "
                        "MEPs by what it shows (e.g. meetings with tobacco companies, parliamentary questions, plenary speeches), "
@@ -182,7 +184,7 @@ TYPE_INSTRUCTIONS = {
                        "members there are (no totals, no per-member or per-party counts, no percentages): [T] is only for knowing where "
                        "the discussion concentrates, so name those members and parties first. Summary: what the discussion is about and "
                        "the overall split of views, in plain words. Main points = the views and arguments, each saying how widespread it "
-                       "is in words (most / many / several / a few), naming at most two or three members where it is strongest, with a short quote "
+                       "is in words (most / many / several / a few), naming at most four or five members where it is strongest, with a short quote "
                        "where it helps. Cover every distinct view, but give minority views a single phrase and merge views that overlap. Aim for "
                        "about 250 words."),
     "compare": ("Summary: the main difference and the main similarity in one or two sentences. Then side by side on the same aspects "
