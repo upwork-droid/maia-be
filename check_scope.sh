@@ -7,7 +7,7 @@
 cd "$(dirname "$0")" || exit 1
 PY=../.venv/bin/python
 T=$(date +%Y%m%d_%H%M%S); mkdir -p reports
-$PY -m pytest tests/test_store.py tests/test_eu_filters.py tests/test_pipeline.py tests/test_offline.py tests/test_api_login.py -q -p no:cacheprovider \
+$PY -m pytest tests/test_store.py tests/test_eu_filters.py tests/test_pipeline.py tests/test_offline.py tests/test_api_login.py tests/test_router_schema.py -q -p no:cacheprovider \
   > "reports/check_scope_$T.log" 2>&1
 LAST=$(tail -1 "reports/check_scope_$T.log"); echo "offline: $LAST"
 case "$LAST" in *failed*|*error*|"") echo "FAILED: offline tests (reports/check_scope_$T.log)"; exit 1;; esac

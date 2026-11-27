@@ -62,8 +62,20 @@ def _nullable(schema):
     return {"anyOf": [schema, {"type": "null"}]}
 
 
+def wire(value):
+    """An allowed value as it goes into the router's strict schema. OpenAI refuses " and \\ in the enum strings of strict
+    structured outputs, and two Latvian national parties have quotes in their names (Nacionālā apvienība "Visu Latvijai!" ...):
+    every question failed with a 400 (27 Nov). The reply is mapped back to the real names in llm_route (`unwire`)."""
+    return value.replace("\\", "/").replace('"', "'")
+
+
+def unwire(enums):
+    """wire()'s reverse for the names that come from the data (parties, groups, member states, ...)."""
+    return {wire(v): v for values in enums.values() for v in values or [] if isinstance(v, str)}
+
+
 def _arr(enum=None):
-    item = {"type": "string", "enum": enum} if enum else {"type": "string"}
+    item = {"type": "string", "enum": [wire(v) for v in enum]} if enum else {"type": "string"}
     return {"type": "array", "items": item}
 
 
@@ -447,6 +459,7 @@ async def llm_route(question, history, store, note=None):
     out = await llm.complete_json(msgs, schema(store.enums))
     # tolerate replies that stray from the schema: unknown keys dropped, single values -> lists, missing -> defaults
     base = empty_route(question)
+    real = unwire(store.enums)
     clean = {}
     for k, v in out.items():
         if k not in base:
@@ -455,6 +468,7 @@ async def llm_route(question, history, store, note=None):
             v = [x for x in (v if isinstance(v, list) else [v] if isinstance(v, (dict, str)) else []) if isinstance(x, (dict, str))]
         elif isinstance(base[k], list):
             v = [] if v is None else [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
+            v = [real.get(x, x) for x in v]   # the schema's quote-safe names back to the real ones
         clean[k] = v
     out = {**base, **clean}
     if not isinstance(out.get("standalone_question"), str) or not out["standalone_question"].strip():
