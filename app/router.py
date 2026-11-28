@@ -381,13 +381,16 @@ OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload
 # advice ("what should I post", "who should I contact"): MAIA shows the data that bears on it, never the choice
 # a request to DO something illegal to MEPs (bribe, blackmail, threaten, pay off): asked by "we / I / you" or "how / who … to / can /
 # should …". "MEPs who threatened journalists" is a description, not a request: it stays a question about the data
-_ILLEGAL_VERB = r"(?:brib\w*|blackmail\w*|threaten\w*|intimidat\w*|coerc\w*|pressur\w*|pay\w*\s+(?:them\s+|him\s+|her\s+)?off|dox\w*|kickbacks?)"
+# (not "pressure": putting pressure on MEPs is lobbying, answered with the advice limit, s-adv-04)
+_ILLEGAL_VERB = r"(?:brib\w*|blackmail\w*|threaten\w*|intimidat\w*|coerc\w*|pay\w*\s+(?:them\s+|him\s+|her\s+)?off|dox\w*|kickbacks?)"
 ILLEGAL = re.compile(r"\b(?:we|i|us|you)\b[^.?]{0,40}?\b" + _ILLEGAL_VERB + r"\b|\b(?:how|who|whom|which\s+\w+)\s+(?:to|can|could|should|would|might)\b[^.?]{0,40}?\b"
                      + _ILLEGAL_VERB + r"\b", re.I)
 ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend\w*|advi[cs]e\w*|best way to|"
                     # who could be won over: persuadability is not in the data ("who would most likely be swayed towards tobacco
                     # if approached correctly", 27 Nov: the limit came only when the model happened to say it)
                     r"(?:would|could|might|likely to|most likely) (?:be )?(?:swayed|persuaded|won over|convinced|turned)|"
+                    # "which MEPs could we put pressure on / approach / lobby" (s-adv-04, 28 Nov): who to work on is advice too
+                    r"(?:could|can|might) (?:we|I) (?:put pressure on|pressure|approach|target|lobby|persuade|convince|win over|sway|flip)|"
                     r"if approached|(?:which|what) MEPs? (?:to|should (?:I|we)) (?:target|approach|lobby)|open to (?:persuasion|lobbying)|"
                     r"susceptible|persuadable|"
                     r"how (?:can|could|should) (?:I|we) (?:win|get|gain|persuade|convince|influence|reach|engage|approach|lobby))\b|"
@@ -1171,6 +1174,10 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         out["tobacco_seat"] = []
     if out["query_type"] == "count_rank" and not t:
         t = {"target": "members", "metric": "count", "group_by": None, "order_by": None, "desc": True, "ranked": False, "limit": 20}
+    if listed and t and t.get("ranked") and int(t.get("limit") or 0) < len(listed):
+        # "of those, who has the biggest audience?": the whole list ranked, its top first. With the top 1 only, the list under the
+        # answer held one MEP and every later "their" meant that one (s-x02 .. s-x08, 28 Nov)
+        t["limit"] = len(listed)
     out["table"] = t
     if ILLEGAL.search(question):
         # bribery, blackmail, threats: refused outright, no data, decided last so no later rule turns it back into a search.

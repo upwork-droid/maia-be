@@ -826,6 +826,13 @@ def run_table(store, spec, f):
             + (f", ordered by {spec.get('order_by')}" if o and metric == "list" and not g else "")
             + ("; filters: " + "; ".join(f"{k}={v}" for k, v in used.items()) if used else "; all members"))
     desc += desc_note
+    cap = INST.get("comments_cap_per_platform")
+    capped = [r for r in rows if cap and any(r.get(k) == cap for k in ("platform_comments", "comments"))]
+    if capped:
+        # the comment analysis keeps at most this many comments per MEP and platform: "who gets the most Facebook comments?" was
+        # three MEPs tied at 50,000 (s-x02, 28 Nov). Their real numbers are higher and unknown here
+        desc += (f"; {len(capped)} of these rows are at the analysis cap of {cap:,} comments per MEP and platform: their real "
+                 "counts are higher and can't be ranked against each other")
     if metric == "list" and spec.get("order_by") == "comments_total" and not spec.get("desc", True) and rows and total_rows <= len(rows):
         low = min((r.get("comments_total") or 0) for r in rows)
         # the fewest first: say what the bottom is, so "which have no analysed comments?" can be answered "none" (h-neg-02)
