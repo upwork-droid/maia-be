@@ -1,0 +1,160 @@
+"""A long question in parts, searched in sequence (the user's design, 28 Nov 2026): "We're preparing for the excise talks: which
+groups voted against, how many of them have industry ties, and what do commenters on their pages say about taxes?" got ONE
+question type, one search, and "What was found does not show …" for the other parts (s-long-01, -02, -06).
+
+  1. should_split: long (WORDS_MIN+ words), several questions, a numbered list, or an advice / strategy question. Short questions
+     are never split, so they behave exactly as before.
+  2. split: one router-model call (strict JSON) -> at most MAX_PARTS standalone parts. A strategy question ("which MEPs should we
+     approach?") becomes the background questions the data can answer: how they voted, their evidence, roles, what they post,
+     what commenters say. MAIA still doesn't choose (the advice limit).
+  3. each part goes through the normal router and search. A part that builds on an earlier one ("of those …") gets the earlier
+     parts as conversation history, with their "[Listed under this answer …]" lists, so the chat rules resolve it; a part that
+     doesn't is searched at the same time as the others. The user's ticked filters apply to every part.
+  4. no part starts after START_BY_S seconds (the answer still has to be written: 90 s in all). A part that wasn't searched, or
+     found nothing, or needs a name made clear, says so in its block, and the answer says so in its section.
+  5. merge: one context with a PART block each (numbered k.n so the parts never collide), the sources and the sources table of
+     all parts together (each part's material passed the gate under that part's own scope).
+"""
+import asyncio
+import re
+import time
+
+from . import config, llm, prompts
+from .answer import fixed_reply
+from .router import ADVICE
+
+WORDS_MIN = int(getattr(config, "PARTS_WORDS_MIN", 35))
+MAX_PARTS = 4
+START_BY_S = float(getattr(config, "PARTS_START_BY_S", 60))
+LISTED = "[Listed under this answer, in order:"
+SEVERAL = re.compile(r"\?[^?]{8,}\?|\(\s*[1-9a-d]\s*\)|(?:^|\s)[1-4][.)]\s|;\s|\b(?:firstly|secondly|thirdly)\b|\bas well as\b.*\?", re.S | re.I)
+
+SPLIT_SYSTEM = """You split a user's question to a research chatbot about Members of the European Parliament into the separate
+questions the chatbot must search for. The chatbot's data: each MEP's profile (party, EP group, member state, committees), their
+tobacco evidence (meetings, parliamentary questions, plenary speeches, press; industry-aligned or tobacco-control, with strength),
+their roll-call votes on tobacco files (the excise recast, the general arrangements for excise, the smoke-free recommendation),
+their own posts on LinkedIn, X and Facebook, and what commenters write on their social media (themes, stances, examples).
+
+Rules:
+- One part per distinct thing asked. A question that asks one thing is ONE part: then set split false.
+- Every part is a standalone question in the user's language: no "it", "they", "those" without saying who or what, EXCEPT when a
+  part works on the result of an earlier part ("of those MEPs, …"): then write it as a follow-up ("Of those MEPs, which …") and set
+  uses_previous true.
+- Keep every condition the user gave (country, group, party, platform, period, tobacco side) in each part it applies to.
+- A question asking MAIA to choose, recommend, target or advise ("who should we approach", "who is persuadable", "what message
+  works", "who would a campaign hurt"): MAIA doesn't choose. Write instead the 2-4 BACKGROUND questions the data can answer that
+  the user needs to decide themselves (for example how the MEPs concerned voted, their tobacco evidence, their roles or committees,
+  what they say or post on the topic, how commenters react). Never write a part that asks MAIA to pick or rank people for a purpose.
+- At most 4 parts, in the order the user asked them. Never add topics the user didn't ask about (strategy background excepted).
+Reply with JSON only."""
+
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["split", "parts"],
+          "properties": {"split": {"type": "boolean"},
+                         "parts": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                                              "required": ["question", "uses_previous"],
+                                                              "properties": {"question": {"type": "string"},
+                                                                             "uses_previous": {"type": "boolean"}}}}}}
+
+
+def should_split(question):
+    q = question or ""
+    return len(q.split()) >= WORDS_MIN or bool(SEVERAL.search(q)) or bool(ADVICE.search(q))
+
+
+async def split(question, history):
+    """-> the parts ([{question, uses_previous}], 2..MAX_PARTS) or [] (ask it as one question). A failed call = one question."""
+    recent = [h for h in history[-4:] if h.get("role") in ("user", "assistant")]
+    conv = "\n".join(f"{h['role']}: {(h.get('content') or '')[:600]}" for h in recent)
+    msgs = [{"role": "system", "content": SPLIT_SYSTEM},
+            {"role": "user", "content": (f"Conversation so far:\n{conv}\n\n" if conv else "") + f"Question: {question}"}]
+    try:
+        out = await llm.complete_json(msgs, SCHEMA, name="parts")
+    except Exception:   # noqa: BLE001 - the question is then answered as one
+        return []
+    parts = [p for p in out.get("parts") or [] if (p.get("question") or "").strip()][:MAX_PARTS]
+    if not out.get("split") or len(parts) < 2:
+        return []
+    parts[0]["uses_previous"] = False
+    return parts
+
+
+def _listed(res):
+    names = "; ".join(f"{i}. {s['member']}" for i, s in enumerate(res.get("stakeholders") or [], 1))
+    return f"\n\n{LISTED} {names}]" if names else ""
+
+
+async def run(parts, history, store, search, t0):
+    """Search each part: search(question, history, known, pending, focus) -> (rt, res). A part that uses the previous ones waits
+    for them and gets them as history; the others run at once. -> [{part, rt, res, fixed, skipped, ms}] in the parts' order."""
+    done, tasks, state = [None] * len(parts), {}, {"known": None, "pending": None, "focus": None}
+
+    async def one(i, hist, known, pending, focus):
+        if time.perf_counter() - t0 > START_BY_S:
+            return {"part": parts[i], "rt": None, "res": None, "fixed": None, "skipped": True, "ms": 0}
+        t = time.perf_counter()
+        rt, res = await search(parts[i]["question"], hist, known, pending, focus)
+        return {"part": parts[i], "rt": rt, "res": res, "fixed": fixed_reply(rt, res), "skipped": False,
+                "ms": round((time.perf_counter() - t) * 1000)}
+
+    for i, p in enumerate(parts):
+        if p.get("uses_previous") and i:
+            for j in range(i):   # everything before it first, then it sees their lists
+                if done[j] is None:
+                    done[j] = await tasks[j]
+            hist = list(history)
+            for d in done[:i]:
+                if d["res"] is not None:
+                    hist += [{"role": "user", "content": d["part"]["question"]},
+                             {"role": "assistant", "content": f"(answer to: {d['part']['question']})" + _listed(d["res"])}]
+            last = next((d for d in reversed(done[:i]) if d["rt"]), None)
+            known = (last["rt"].get("known_names") if last else None) or {}
+            pending = (last["rt"].get("pending_names") if last else None) or {}
+            focus = (last["rt"].get("focus_members") if last else None) or []
+            done[i] = await one(i, hist[-2 * config.MAX_HISTORY_TURNS:], known, pending, focus)
+        else:
+            tasks[i] = asyncio.create_task(one(i, history, None, None, None))
+    for i in range(len(parts)):
+        if done[i] is None:
+            done[i] = await tasks[i]
+    return done
+
+
+_MARK = re.compile(r"\[(M?\d+|T)\]")
+
+
+def merge(results, people_index):
+    """-> (context, sources, res-like dict for the answer step). Each part's block is numbered k.n; a part that found nothing, needs
+    a name made clear or wasn't searched says so in its block."""
+    blocks, sources = [], []
+    for k, r in enumerate(results, 1):
+        head = f"=== PART {k}: {r['part']['question']}"
+        if r["skipped"]:
+            blocks.append(f"{head}\n(Not searched: the time for this question ran out. Say so in this part's section and suggest "
+                          "asking it on its own.)")
+            continue
+        if r["fixed"]:
+            blocks.append(f"{head}\n(No material for this part: {r['fixed']} Say so in this part's section.)")
+            continue
+        ctx, srcs = prompts.build_context(r["res"], people_index)
+        ctx = _MARK.sub(lambda m: f"[{k}.{m.group(1)}]", ctx)
+        for s in srcs:
+            s["n"] = f"{k}.{s['n']}"
+            s["part"] = k
+        sources += srcs
+        blocks.append(f"{head}\n{ctx}" if ctx.strip() else f"{head}\n(Nothing was found for this part. Say so in this part's section.)")
+    used = [r["res"] for r in results if r["res"] is not None and not r["fixed"]]
+    res = {"shape": "parts", "query_type": "parts", "overview": False, "missing_sources": [],
+           "sources_used": list(dict.fromkeys(s for x in used for s in x.get("sources_used") or [])),
+           "suggested_sources": list(dict.fromkeys(s for x in used for s in x.get("suggested_sources") or []))}
+    return "\n\n".join(blocks), sources, res
+
+
+def stakeholders(results):
+    """The sources table of all parts: each member once, in the order the parts found them."""
+    out, seen = [], set()
+    for r in results:
+        for s in ((r["res"] or {}).get("stakeholders") or []) if not r["fixed"] else []:
+            if s.get("member_id") not in seen:
+                seen.add(s.get("member_id"))
+                out.append(s)
+    return out

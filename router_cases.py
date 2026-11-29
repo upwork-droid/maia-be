@@ -319,6 +319,40 @@ def shapes_cases(store, n):
     return [c for v in by_kind.values() for c in v[:n]]
 
 
+# ---------------------------------------------------------------- the parts cases: a long question searched in parts (--answers)
+def parts_cases(store, n):
+    members = store.members
+    short = lambda g: (re.search(r"\(([^()]+)\)\s*$", g) or [None, g.split()[0]])[1]   # noqa: E731
+    adj = {s: a for a, s in (C["institution"].get("member_state_adjectives") or {}).items()}
+    marks = (C.get("votes") or {}).get("final_vote_marks") or []
+    final = " OR ".join("v.file LIKE %s" for _ in marks)
+    sr = "Structure and rates of excise duty applied to tobacco and tobacco related products (recast)"
+
+    def nums(where, params):
+        strong = store.pool.rows(f"SELECT count(*) AS n FROM members m WHERE m.tobacco_seat = 'Industry ties · strong' AND {where}", params)[0]["n"]
+        against = store.pool.rows(f"SELECT count(*) AS n FROM votes v JOIN members m USING (member_id) WHERE split_part(v.file, ' — ', 1) = %s "
+                                  f"AND ({final}) AND v.position = 'against' AND {where}", [sr] + [f"%{x}%" for x in marks] + params)[0]["n"]
+        return strong, against
+    cases = []
+    for g in ("European People's Party (EPP)", "Patriots for Europe (PfE)", "European Conservatives and Reformists (ECR)",
+              "Progressive Alliance of Socialists and Democrats (S&D)", "Renew Europe", "Greens/European Free Alliance (Greens/EFA)"):
+        s_, a_ = nums("m.ep_group = %s", [g])
+        cases.append({"kind": "a long question in parts (EP group)", "note": short(g), "turns": [{
+            "q": f"For a briefing on the {short(g)}: how many of its MEPs have strong tobacco industry ties, how did its MEPs vote on the "
+                 f"final text of the tobacco excise recast, and what do commenters on their Facebook pages say about tobacco taxes?",
+            "split_min": 3, "answer_has": [s_, a_], "max_s": 90}]})
+    for st_ in ("Italy", "Germany", "Poland", "France", "Spain", "Czechia"):
+        s_, a_ = nums("m.member_state_name = %s", [st_])
+        cases.append({"kind": "a long question in parts (member state)", "note": st_, "turns": [{
+            "q": f"We're preparing for the excise talks and need the {adj[st_]} delegation: how many {adj[st_]} MEPs have strong industry "
+                 f"ties? How many {adj[st_]} MEPs voted against the final text of the tobacco excise recast? And what do commenters say "
+                 f"to {adj[st_]} MEPs about tobacco taxes?", "split_min": 3, "answer_has": [s_, a_], "max_s": 90}]})
+    by_kind = collections.defaultdict(list)
+    for c in cases:
+        by_kind[c["kind"]].append(c)
+    return [c for v in by_kind.values() for c in v[:n]]
+
+
 def effective(store, fu):
     """Who a turn covers: its members (a list carried from the conversation), narrowed by every who-filter (as scope.py does)."""
     out = set(fu.get("member_ids") or store.by_id)
@@ -370,6 +404,18 @@ def run_case(client, store, case, answers=False):
                 bad.append(f"period should be {t['period']}; got {got}")
             if t.get("found") and (fixed or "").startswith("I found nothing"):
                 bad.append(f"found nothing: {fixed[:80]}")
+        if "split_min" in t and len(meta.get("parts") or []) < t["split_min"]:
+            bad.append(f"should be searched in {t['split_min']}+ parts; got {len(meta.get('parts') or [])} ({meta.get('query_type')})")
+        if meta.get("parts") and any(p.get("skipped") for p in meta["parts"]):
+            bad.append("parts not searched in time: " + "; ".join(p["question"][:50] for p in meta["parts"] if p.get("skipped")))
+        WORDS_N = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+        for v in t.get("answer_has") or []:
+            ans = meta.get("answer") or ""
+            word = WORDS_N[v] if v < len(WORDS_N) else None
+            if not re.search(rf"(?<![\d,.]){v}(?![\d,])", ans) and f"{v:,}" not in ans and not (word and re.search(rf"\b{word}\b", ans, re.I)):
+                bad.append(f"the answer lacks the data's {v}")
+        if t.get("max_s") and (meta.get("timings_ms") or {}).get("total", 0) > t["max_s"] * 1000:
+            bad.append(f"took {(meta.get('timings_ms') or {}).get('total') / 1000:.0f} s")
         tb = meta.get("table") or {}
         if "table_members" in t and (tb.get("totals") or {}).get("members") != t["table_members"]:
             bad.append(f"the table should cover {t['table_members']} MEPs; totals {tb.get('totals')} ({(tb.get('description') or 'no table')[:120]})")
@@ -396,6 +442,7 @@ def run_case(client, store, case, answers=False):
         if (fixed or "").startswith(NO_MATCH):
             bad.append(f"fixed reply: {fixed[:120]}")
         out.append({"q": t["q"], "ok": not bad, "got": "; ".join(bad), "chose": names(store, chosen), "asked": names(store, offered),
+                    "answer": (meta.get("answer") or "")[:3000] if answers else None, "ms": (meta.get("timings_ms") or {}).get("total"),
                     "standalone": meta.get("standalone_question"), "type": meta.get("query_type")})
         if answers:
             carry(st, t["q"], meta)   # what the panel keeps, from the real answer (eval_questions.carry)
@@ -435,7 +482,7 @@ def report(what, cases, path):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["names", "lists", "votes", "dates", "shapes"])
+    ap.add_argument("what", choices=["names", "lists", "votes", "dates", "shapes", "parts"])
     ap.add_argument("--n", type=int, default=12, help="at most this many cases per kind")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--answers", action="store_true", help="each turn with its real answer (~$0.025 a turn): follow-ups read what MAIA wrote")
@@ -444,7 +491,8 @@ if __name__ == "__main__":
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
     with TestClient(main.app, raise_server_exceptions=False, headers={"X-Auth-Roles": "eu-admin"}) as client:   # as eval_questions: the admin view (filters_used)
         store = main.STATE["store"]
-        make = {"names": names_cases, "lists": lists_cases, "votes": votes_cases, "dates": dates_cases, "shapes": shapes_cases}[a.what]
+        make = {"names": names_cases, "lists": lists_cases, "votes": votes_cases, "dates": dates_cases, "shapes": shapes_cases,
+                "parts": parts_cases}[a.what]
         cases = [dict(c, run=r + 1) for c in make(store, a.n) for r in range(a.repeat)]
         print(f"{len(cases)} cases, {sum(len(c['turns']) for c in cases)} turns", flush=True)
         done = []

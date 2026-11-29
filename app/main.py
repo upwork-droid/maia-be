@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import answer, auth, config, prompts, quotes, retriever, router, usage_store, verify
+from . import answer, auth, config, parts, prompts, quotes, retriever, router, usage_store, verify
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
 from .store import Store
 
@@ -178,12 +178,19 @@ async def prepare(body: ChatIn, trace=None):
     ticked = body.sources if body.sources != "auto" else "auto"
     who_ticked = any(getattr(body.filters, k, None) not in (None, []) for k in ("party", "ep_group", "member_state", "tobacco_seat", "member_id", "tobacco_searched"))
     focus_choice = "all" if "members" in body.ignore else body.focus_choice   # ✕ on the member under an answer: this question isn't about them
-    rt = await router.route(body.question.strip(), history, store, body.known_names, body.pending_names, body.focus_members, focus_choice, who_ticked,
-                            body.filters.member_id, body.cleared_filters)
-    timings["route"] = round((time.perf_counter() - t0) * 1000)
     user_filters = {k: v for k, v in body.filters.model_dump().items() if v not in (None, [])}
     if focus_choice in store.by_id:
         user_filters.pop("member_id", None)   # the user just chose who this is about, in the pop-up
+    question = body.question.strip()
+    if parts.should_split(question) and not focus_choice and not body.pending_names:
+        # a long or strategic question: its parts, searched in sequence (app/parts.py). Short ones never get here
+        pieces = await parts.split(question, history)
+        timings["split"] = round((time.perf_counter() - t0) * 1000)
+        if pieces:
+            return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace)
+    rt = await router.route(question, history, store, body.known_names, body.pending_names, body.focus_members, focus_choice, who_ticked,
+                            body.filters.member_id, body.cleared_filters)
+    timings["route"] = round((time.perf_counter() - t0) * 1000) - timings.get("split", 0)
     # the search runs in a worker thread with its own event loop: the index and database reads are blocking, and on one CPU a
     # broad topic can take tens of seconds; off the main loop, other questions and the health check keep being answered
     res = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt, user_filters, ticked, body.ignore, body.member_from))
@@ -216,6 +223,54 @@ async def prepare(body: ChatIn, trace=None):
         trace.update(route=rt, res=res, context=context)
     log.info("req=%s q=%r type=%s by=%s sources=%s n=%d timings=%s", meta["request_id"], body.question[:200], res["query_type"], rt.get("by"),
              res["sources_used"], len(sources), timings)
+    return meta, fixed, msgs, t0
+
+
+async def prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace=None):
+    """prepare() for a question in parts: each part routed and searched (in sequence where it builds on an earlier one), one context
+    with a PART block each, one answer. The meta event carries the parts, the sources of all of them and one sources table."""
+    async def search(q, hist, known, pending, focus):
+        rt = await router.route(q, hist, store, body.known_names if known is None else known, {} if pending is None else pending,
+                                body.focus_members if focus is None else focus, None, who_ticked, body.filters.member_id, body.cleared_filters)
+        res = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt, user_filters, ticked, body.ignore, body.member_from))
+        if res.get("scope_drops"):
+            log.warning("scope gate dropped %d items (part %r): %s", len(res["scope_drops"]), q[:80], res["scope_drops"][:5])
+        return rt, res
+    results = await parts.run(pieces, history, store, search, t0)
+    context, sources, mres = parts.merge(results, STATE["people_index"])
+    if router.ADVICE.search(question):   # the parts are background questions: the advice limit is the whole question's
+        context = f"LIMIT: {router.LIMIT_ADVICE}\n\n{context}"
+    timings["parts"] = [{"question": r["part"]["question"][:120], "ms": r["ms"], "skipped": r["skipped"]} for r in results]
+    timings["search"] = round((time.perf_counter() - t0) * 1000)
+    ran = [r for r in results if r["rt"] is not None]
+    first = ran[0] if ran else None
+    last = ran[-1] if ran else None
+    focus = list(dict.fromkeys(i for r in ran for i in (r["rt"].get("focus_members") or [])))
+    meta = {
+        "request_id": uuid.uuid4().hex[:16], "query_type": "parts", "router": "parts", "sources_used": mres["sources_used"],
+        "suggested_sources": mres["suggested_sources"], "missing_sources": [], "standalone_question": question,
+        "filters_used": {k: v for k, v in ((first["res"] or {}).get("filters_used") or {}).items() if v not in (None, [])} if first else {},
+        "sources": sources, "table": next((r["res"].get("table") for r in ran if r["res"] and r["res"].get("table") and not r["fixed"]), None),
+        "has_comments": store.has_comments, "timings_ms": timings,
+        "who": [w for r in ran for w in (r["rt"].get("who") or [])], "unclear_names": {k: v for r in ran for k, v in (r["rt"].get("ambiguous") or {}).items()},
+        "known_names": (last["rt"].get("known_names") if last else None) or body.known_names, "pending_names": {},
+        "focus_members": focus if 0 < len(focus) <= 10 else [], "confirm": None,
+        "stakeholders": parts.stakeholders(results), "overview": False, "result_shape": "parts",
+        "scope": (first["res"] or {}).get("scope") if first else None,
+        "scope_drops": sum(len((r["res"] or {}).get("scope_drops") or []) for r in ran),
+        "coverage": None, "cuts": [c for r in ran for c in ((r["res"] or {}).get("cuts") or [])],
+        "parts": [{"question": r["part"]["question"], "query_type": (r["rt"] or {}).get("query_type"), "skipped": r["skipped"],
+                   "no_material": bool(r["fixed"]), "sources": sum(1 for s in sources if s.get("part") == k)} for k, r in enumerate(results, 1)],
+        "intent": {"parts": [p["question"] for p in pieces]},
+    }
+    if all(r["fixed"] for r in ran) and ran and all((r["rt"] or {}).get("query_type") == "out_of_scope" for r in ran):
+        fixed, msgs = ran[0]["fixed"], None   # every part outside what MAIA holds: the one refusal, not four
+    else:
+        fixed = None
+        msgs = answer.messages(question, history, {"standalone_question": question}, mres, context)
+    if trace is not None:
+        trace.update(route={"parts": pieces, "routes": [r["rt"] for r in results]}, res={"parts": [r["res"] for r in results]}, context=context)
+    log.info("req=%s q=%r parts=%d timings=%s", meta["request_id"], question[:200], len(pieces), {k: v for k, v in timings.items() if k != "parts"})
     return meta, fixed, msgs, t0
 
 
@@ -307,17 +362,22 @@ def sse(event, data):
 async def chat_stream(body: ChatIn, request: Request):
     """Server-Sent Events: meta (sources first) -> delta* (answer text) -> done | error."""
     rate_limit(request)
-    try:
-        meta, fixed, msgs, t0 = await prepare(body)
-    except Exception as e:   # noqa: BLE001
-        msg = service_error(e)
-
-        async def failed():   # the panel shows it with a Retry button (same as a failure mid-answer)
-            await log_question(request, body, None, "", "could not be answered")
-            yield sse("error", {"message": msg})
-        return StreamingResponse(failed(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     async def events():
+        # the search runs while the stream is already open: a question in parts can search for a minute, and a keep-alive every
+        # 10 s keeps every proxy on the way from closing a silent connection (nginx: 90 s between reads)
+        task = asyncio.create_task(prepare(body))
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=10)
+            if done:
+                break
+            yield ": searching\n\n"
+        try:
+            meta, fixed, msgs, t0 = task.result()
+        except Exception as e:   # noqa: BLE001 - the panel shows it with a Retry button (same as a failure mid-answer)
+            await log_question(request, body, None, "", "could not be answered")
+            yield sse("error", {"message": service_error(e)})
+            return
         yield sse("meta", for_viewer(meta, request))
         t1 = time.perf_counter()
         parts, info = [], {}

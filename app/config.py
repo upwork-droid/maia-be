@@ -58,6 +58,10 @@ TOPIC_JUDGE_PARALLEL = int(os.environ.get("TOPIC_JUDGE_PARALLEL", "20"))   # rel
 TOPIC_MAX_CANDIDATES = int(os.environ.get("TOPIC_MAX_CANDIDATES", "3000"))   # was 1200; above it the most-liked are checked and
 #                                                                              the on-topic count is an estimate (see topic_overview)
 TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of those, drawn at random (fair estimate)
+# a long or strategic question in parts (app/parts.py): from how many words it is split, and the time after which no part starts
+# (the answer is written after: 90 s in all, the user's limit, 28 Nov; nginx allows 90 s between reads, Cloud Run 120 s)
+PARTS_WORDS_MIN = int(os.environ.get("PARTS_WORDS_MIN", "35"))
+PARTS_START_BY_S = float(os.environ.get("PARTS_START_BY_S", "60"))
 TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25); answers must stay < 60 s, so little room above this
 MAX_QUESTION_CHARS = 1000
 MAX_HISTORY_TURNS = 6

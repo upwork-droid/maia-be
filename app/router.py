@@ -391,6 +391,10 @@ ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend\w*|advi[cs]e\w*
                     r"(?:would|could|might|likely to|most likely) (?:be )?(?:swayed|persuaded|won over|convinced|turned)|"
                     # "which MEPs could we put pressure on / approach / lobby" (s-adv-04, 28 Nov): who to work on is advice too
                     r"(?:could|can|might) (?:we|I) (?:put pressure on|pressure|approach|target|lobby|persuade|convince|win over|sway|flip)|"
+                    # choosing for a purpose in other words (s-adv-02, -03, -05, 28 Nov): the limit, and the background parts
+                    r"if you (?:had|have|were) to (?:pick|choose|name)|\bswing (?:MEPs|members|voters|votes)\b|\bprioriti[sz]e\b|"
+                    r"\b(?:would|will) (?:work|land|resonate) best\b|\bwhich (?:message|argument|framing)s? (?:would|will|should|works?|to use)\b|\bmost exposed\b|"
+                    r"\b(?:a|our|the) campaign would\b|"
                     r"if approached|(?:which|what) MEPs? (?:to|should (?:I|we)) (?:target|approach|lobby)|open to (?:persuasion|lobbying)|"
                     r"susceptible|persuadable|"
                     r"how (?:can|could|should) (?:I|we) (?:win|get|gain|persuade|convince|influence|reach|engage|approach|lobby))\b|"
@@ -720,6 +724,8 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
         follows = True if out.get("about_earlier_answer") else out.get("follows_member")
         if follows is True:
             return list(focus), None, True   # what else the question sets (a filter, an evidence type) narrows this member's material
+        if follows is None and not history_reference(question) and not POINTS_AT_MEMBER.search(question) and out.get("topic_keywords"):
+            follows = False   # a topic question that points back at nobody covers everyone: it asked "is this still about …?" (h-d06)
         if follows is False or out["query_type"] == "out_of_scope":
             return described, None, False
         if has_filter or people or (out["query_type"] == "count_rank" and (out.get("table") or {}).get("metric") == "list"):
@@ -1050,6 +1056,11 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # "what did <member> post on Instagram last week?" was answered as if posts existed for other weeks (KAI, 20 Nov). MAIA has
         # the posts themselves on those platforms: a question limited to them needs no limit
         out["limits"].append(LIMIT_OWN_POSTS)
+    if POSTS_MOST_ABOUT.search(question) and not COMMENTERS.search(question) and out["query_type"] != "count_rank" \
+            and "own_posts" not in (out.get("point_type") or []):
+        # the same question read as a topic search searched the comments (5 cases of 9, 28 Nov): it is about their own posts
+        out["point_type"] = list(dict.fromkeys([x for x in out.get("point_type") or [] if x != "posts_about"] + ["own_posts"]))
+        out["suggested_sources"] = list(dict.fromkeys(list(out.get("suggested_sources") or []) + ["posts"]))
     if out["query_type"] == "count_rank" and (TOP_POSTS.search(question) or (POSTS_MOST_ABOUT.search(question) and not COMMENTERS.search(question))):
         # (a top-posts question names comments as the measure, "the most comments": not a question about commenters, h-f11)
         out["query_type"] = "topic_search" if POSTS_MOST_ABOUT.search(question) else "overview"
@@ -1126,6 +1137,8 @@ async def route(question, history, store, known_names=None, pending_names=None, 
     if t and (t.get("target") in (None, "members")):
         if EVIDENCE_HOLDERS.search(question) and not any(out.get(k) for k in ("point_type", "tobacco_side", "strength", "evidence_types")):
             out["point_type"] = ["evidence", "plenary"]   # "every MEP with tobacco evidence": those who have some (listed all 719)
+            if not re.search(r"\b(?:strong|some|mixed|control|industry|met|meeting|unclear)\b", question, re.I):
+                out["tobacco_seat"] = []   # read as a list of tobacco categories it covered 163 of the 165 with evidence (28 Nov)
         if NO_COMMENTS.search(question) and not t.get("order_by"):
             # no filter holds "no analysed comments": rank by the comment count, fewest first, so the zeros (or their absence)
             # show; the answer said the data has no comment-analysis status (h-neg-02)

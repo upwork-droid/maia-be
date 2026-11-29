@@ -771,6 +771,11 @@ def run_table(store, spec, f):
             cols.append(f"(SELECT COUNT(*) FROM members m2 WHERE {g2} = {g}) AS all_members")
         order = sum_name if t["sum"] and metric in ("sum", "list") else "n"
         sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g} ORDER BY {order} {direction} LIMIT {limit}"
+        if target == "votes" and gb in ("party", "ep_group", "member_state"):
+            # votes per group are per position too: "which groups voted against?" got one number per group, for and against
+            # added together (s-long-01, s-long-05, 28 Nov)
+            cols.insert(1, "v.position AS position")
+            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g}, v.position ORDER BY {g}, n DESC LIMIT {max(limit, 300)}"
         total_rows = q(f"SELECT COUNT(DISTINCT {g}) AS k FROM {t['from']}{wsql}", params)[0]["k"]
         rows = q(sql, params)
     elif metric == "list":

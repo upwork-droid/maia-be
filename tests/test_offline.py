@@ -45,7 +45,7 @@ except psycopg.OperationalError:
 
 from fastapi.testclient import TestClient   # noqa: E402
 
-from app import answer, config, llm, main, prompts, quotes, retriever as R, router, scope as S, store as ST, usage_store, verify  # noqa: E402
+from app import answer, config, llm, main, parts, prompts, quotes, retriever as R, router, scope as S, store as ST, usage_store, verify  # noqa: E402
 
 # the sample (maia-ingest --members): by the Parliament's number, so no name is written into the test
 AALTOLA, ZALIMAS, ALLIONE, ANDERSON, BUGALHO = "256810", "256807", "256869", "197475", "257081"
@@ -69,6 +69,13 @@ async def stub_llm_route(question, history, store, note=None):
     out.pop("member_ids", None)
     out["by"] = "stub"
     return out
+
+
+PARTS = {}   # question -> the parts the stub splitter returns (none: the question is asked as one, as for every short question)
+
+
+async def stub_split(question, history):
+    return PARTS.get(question, [])
 
 
 async def stub_embed(self, text):
@@ -97,7 +104,8 @@ TEST_SETTINGS = {"CHAT_MODEL": "stub-model", "ROUTER_MODEL": "stub-model", "RATE
 
 @pytest.fixture(scope="module")
 def c():
-    saved = (router.llm_route, ST.Store.embed_query, answer.stream, R.judge_topic, verify.check, usage_store._store)
+    saved = (router.llm_route, ST.Store.embed_query, answer.stream, R.judge_topic, verify.check, usage_store._store, parts.split)
+    parts.split = stub_split
     saved_cfg = {k: getattr(config, k) for k in TEST_SETTINGS}
     router.llm_route, ST.Store.embed_query, answer.stream, R.judge_topic, verify.check = stub_llm_route, stub_embed, stub_stream, stub_judge, stub_verify
     usage_store._store = None
@@ -105,7 +113,7 @@ def c():
         setattr(config, k, v)
     with TestClient(main.app, headers=ADMIN_H) as client:
         yield client
-    router.llm_route, ST.Store.embed_query, answer.stream, R.judge_topic, verify.check, usage_store._store = saved
+    router.llm_route, ST.Store.embed_query, answer.stream, R.judge_topic, verify.check, usage_store._store, parts.split = saved
     for k, v in saved_cfg.items():
         setattr(config, k, v)
 
@@ -393,6 +401,41 @@ def test_focus_and_lists(ask, name):
     ROUTES["and the second one?"] = {"query_type": "public_opinion", "listed_ref": {"which": "positions", "positions": [2]}}
     d = ask("and the second one?", history=[{"role": "user", "content": "q"}, {"role": "assistant", "content": listed}])
     assert d["filters_used"]["member_ids"] == [BUGALHO]
+
+
+def test_question_in_parts(ask, name, st):
+    """A long question in parts (app/parts.py): each part routed and searched, a part on an earlier one's result ("of those")
+    gets that result's list as history, one context with a PART block each, the sources of all parts, one answer."""
+    q = "For our board: how many MEPs have strong industry ties? And of those, what do commenters criticise them for?"
+    first, second = "How many MEPs have strong industry ties?", "Of those MEPs, what do commenters criticise them for?"
+    PARTS[q] = [{"question": first, "uses_previous": False}, {"question": second, "uses_previous": True}]
+    ROUTES[second] = {"query_type": "public_opinion", "sentiment": ["critical"], "listed_ref": {"which": "all", "positions": []}}
+    seen = {}
+    real = router.route
+
+    async def spy(question, history, *a, **k):
+        seen[question] = history
+        return await real(question, history, *a, **k)
+    router.route = spy
+    try:
+        d = ask(q)
+    finally:
+        router.route = real
+    assert d["query_type"] == "parts" and [p["question"] for p in d["parts"]] == [first, second]
+    assert parts.LISTED in (seen[second][-1]["content"] if seen.get(second) else ""), "the second part did not get the first one's list"
+    strong = {m["member_id"] for m in st.members if m["tobacco_seat"] == "Industry ties · strong"}
+    assert set(d["filters_used"].get("member_ids") or []) <= strong or not d["filters_used"].get("member_ids")
+    ctx = LAST["msgs"][-1]["content"]
+    assert "=== PART 1: " + first in ctx and "=== PART 2: " + second in ctx
+    assert all(str(s["n"]).split(".")[0] in ("1", "2") for s in d["sources"])
+    old = parts.START_BY_S
+    parts.START_BY_S = -1   # no time left: every part says it wasn't searched, and the answer still comes
+    try:
+        d = ask(q)
+    finally:
+        parts.START_BY_S = old
+    assert all(p["skipped"] for p in d["parts"]) and "Not searched" in LAST["msgs"][-1]["content"]
+    assert not parts.should_split("How many MEPs have strong industry ties?")   # a short question is never split
 
 
 # ---------------------------------------------------------------- the scope and its gate
