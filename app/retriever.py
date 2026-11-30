@@ -21,9 +21,9 @@ from .scope import (PLATFORM_MEASURES, PLENARY_SUMMARY, STAT_EXPR, describes_gro
                     fetch_wider, filters_applied, in_period, keep_items, period_of, platform_rows, platforms_of, read_evidence, read_votes,
                     record_allows, stance_on, table_sql, table_target, theme_where, tobacco_filter_on, unapplied,
                     without_stance, asked_stances, with_period)
-from .shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, SENTIMENT_TO_STANCE
+from .shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, POST_TOPICS, SENTIMENT_TO_STANCE
 from .scope import stance_first, text_sources_for
-from .shared import is_abbreviation
+from .shared import OWN_POST_WORDS, is_abbreviation
 from .store import words_sql
 
 
@@ -1282,8 +1282,8 @@ FACTS = [
 
 # ---------------------------------------------------------------- text strategies (Chroma / topic search): the first that fits
 def _is_topic(c):
-    # members' own words (router own_words) are their tobacco records: the topic search then reads those alone (19 Nov)
-    texts = {"comments", "comment_cards"} | ({"tobacco"} if c.route.get("own_words") else set())
+    # members' own words (router own_words) are their tobacco records and, in MAIA, their own posts: the topic search reads those
+    texts = {"comments", "comment_cards"} | ({"tobacco", "posts"} if c.route.get("own_words") else set())
     return bool(c.route.get("topic_keywords")) and c.qt in TOPIC_TYPES and bool(texts & set(c.text_sources))
 
 
@@ -1300,7 +1300,7 @@ async def _text_topic(c, emb):
     c.res["overview"] = True
     if c.route.get("own_words") and not c.route.get("about_tobacco") and "description" in table:   # (none when the check didn't finish)
         table["description"] += (". LIMIT: members' own words in this data are their tobacco records (plenary speeches, meetings, "
-                                 "news, statements), so this topic appears in them only where it touches tobacco")
+                                 f"news, statements) and their own posts on {OWN_POST_WORDS}: the topic appears only where they wrote about it")
     if c.res["table"] is None and (comments or cards):
         c.res["table"] = table
     c.res["member_scope"] = c.named
@@ -1336,6 +1336,13 @@ async def _text_tobacco(c, emb):
         every = [evidence_card(c.store.by_id[mid], e) for mid in c.named for e in read_evidence(c.store, c.f, [mid])]
         sent = {p["id"] for p in every}
         cards = every + [p for p in cards if p["id"] not in sent]
+    if comments and TOBACCO_ANCHOR is not None:
+        # the comments the meaning search adds keep the topic search's anchor: tobacco in the comment, its theme or the post it was
+        # written under. A question on vapes brought "Are you an MEP?" and the like (s-y05, 30 Nov)
+        rows = {p["id"]: {"text_en": p["text"], "text_original": p["md"].get("text_original"), "theme_key": p["md"].get("theme_key")} for p in comments}
+        kept = _anchored(c.store, rows, TOBACCO_ANCHOR)
+        note_cut("tobacco anchor on a tobacco position's comments", len(comments), len(kept), "tobacco")
+        comments = [p for p in comments if p["id"] in kept]
     order = {"strong": 0, "some": 1}
     cards.sort(key=lambda p: order.get(p["md"].get("strength"), 2))
     return cards, comments
@@ -1508,35 +1515,56 @@ def background(ctx):
 OWN_POSTS_EACH = 4    # a named MEP: their posts closest to the question (their platform cards come whole)
 OWN_POSTS_K = 8       # nobody named: the posts closest to the question across the MEPs in scope
 OWN_POSTS_WORDS = 20  # a topic: posts that contain its words, at most this many
+OWN_TOPICS_K = 8      # nobody named: the post topics closest to the question (one per MEP, platform and topic; 30 Nov)
+OWN_TOPICS_WORDS = 12  # a topic: post topics whose label or description contains its words, at most this many
+TOPIC_POSTS = 2       # each Facebook / X post topic found: its posts closest to the question, as examples
+
+
+def _cards(got):
+    return [{"kind": "card", "id": i, "text": d, "md": m, "distance": None} for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])]
 
 
 def own_posts(ctx, emb):
-    """The MEPs' own posts and platform cards, the same way for every question type: a named MEP's platform cards whole (as their
-    member card is) and their posts closest to the question; otherwise the closest posts and cards in the scope, within the relevance
-    band and EXTRA_MAX_DISTANCE (most MEPs have no posts here: nothing near is better than filler); a topic adds the posts that
-    contain its words. What stays is decided by the gate's rules (scope.RULES, kind "post"): platform, period, point type, stance."""
+    """The MEPs' own posts, their post topics and platform cards, the same way for every question type: a named MEP's platform cards
+    and post topics whole (as their member card is) and their posts closest to the question; otherwise the closest posts, topics and
+    cards in the scope, within the relevance band and EXTRA_MAX_DISTANCE (most MEPs have no posts here: nothing near is better than
+    filler); a topic adds the posts and post topics that contain its words. A Facebook / X post topic found brings its posts closest
+    to the question (LinkedIn topics have no post list). What stays is decided by the gate's rules (scope.RULES, kind "post"):
+    platform, period (a topic, like a card, covers the whole period), point type, stance."""
     st, f, route = ctx.store, ctx.f, ctx.route
     if "posts" not in ctx.scope.sources or ctx.scope.ids == [] or PLATFORM_POSTS not in st.cols:
         return []
     out = []
     named = ctx.named if 0 < len(ctx.named) <= NAMED_MAX else []
     if named:
-        got = st.cols[PLATFORM_CARDS].get(where=post_where(f, named))
-        out += [{"kind": "card", "id": i, "text": d, "md": m, "distance": None} for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])]
+        out += _cards(st.cols[PLATFORM_CARDS].get(where=post_where(f, named)))
+        if POST_TOPICS in st.cols:
+            out += _cards(st.cols[POST_TOPICS].get(where=post_where(f, named)))
         for mid in named:
             out += _query(st, PLATFORM_POSTS, emb, post_where(f, [mid]), OWN_POSTS_EACH)
     else:
         near = _query(st, PLATFORM_POSTS, emb, post_where(f, ctx.ids), OWN_POSTS_K) + \
-            _query(st, PLATFORM_CARDS, emb, post_where(f, ctx.ids), OWN_POSTS_K // 2)
+            _query(st, PLATFORM_CARDS, emb, post_where(f, ctx.ids), OWN_POSTS_K // 2) + \
+            _query(st, POST_TOPICS, emb, post_where(f, ctx.ids), OWN_TOPICS_K)
         out += [p for p in relevant(sorted(near, key=lambda p: p["distance"])) if p["distance"] <= config.EXTRA_MAX_DISTANCE]
     words = route.get("topic_keywords") or []
-    if words:   # every post that names the topic (whole words; the database finds candidates, the regex keeps whole words)
+    if words:   # every post and post topic that names the topic (whole words; the database finds candidates, the regex keeps whole words)
         rx = _kw_regex(words)
         got = st.cols[PLATFORM_POSTS].get(where=post_where(f, named or ctx.ids), where_document={"$contains_any": words},
                                           limit=5 * OWN_POSTS_WORDS)
-        hits = [{"kind": "card", "id": i, "text": d, "md": m, "distance": None}
-                for i, d, m in zip(got["ids"], got["documents"], got["metadatas"]) if rx.search(d or "")]
-        out += hits[:OWN_POSTS_WORDS]
+        out += [p for p in _cards(got) if rx.search(p["text"] or "")][:OWN_POSTS_WORDS]
+        if POST_TOPICS in st.cols:   # the label and description only: the record's text starts with the MEP's name and party
+            got = st.cols[POST_TOPICS].get(where=post_where(f, named or ctx.ids), where_document={"$contains_any": words},
+                                           limit=5 * OWN_TOPICS_WORDS)
+            out += [p for p in _cards(got) if rx.search(p["text"].split("|", 2)[-1])][:OWN_TOPICS_WORDS]
+    topics = [p["id"] for p in keep_items(f, out) if p["md"].get("category") == "post_topic" and p["md"].get("platform_key") != "linkedin"]
+    if topics:   # each topic's posts closest to the question: what the MEP actually wrote under it
+        by_topic = _query(st, PLATFORM_POSTS, emb, _and([post_where(f, named or ctx.ids), _in("topic_key", topics)]), TOPIC_POSTS * len(topics))
+        each = collections.Counter()
+        for p in by_topic:
+            each[p["md"].get("topic_key")] += 1
+            if each[p["md"].get("topic_key")] <= TOPIC_POSTS:
+                out.append(p)
     seen, kept = set(), []
     for p in keep_items(f, out):
         if p["id"] not in seen:
@@ -1718,6 +1746,17 @@ def _finish(ctx):
         res["stakeholders"] = stakeholders(store, res["comments"], res["passages"])
     else:   # the topic overview's sources table counts everything kept on the topic: it passes the same gate
         res["stakeholders"] = [s for s in res["stakeholders"] if scope.ids is None or s["member_id"] in scope.ids]
+        # … plus what the answer also read that the topic's count doesn't hold: the MEPs' own posts, evidence and comments passed in
+        # by other paths. An answer built on their posts had an empty sources table (c-p03, 30 Nov)
+        read = {r["member_id"]: r for r in stakeholders(store, res["comments"], res["passages"])}
+        for r in res["stakeholders"]:
+            extra = read.pop(r["member_id"], None)
+            if extra:
+                for k in ("posts", "comments", "card"):
+                    if extra.get(k) and not r.get(k):
+                        r[k] = extra[k]
+                r["evidence"] = r.get("evidence") or extra.get("evidence") or []
+        res["stakeholders"] += [r for r in read.values() if scope.ids is None or r["member_id"] in scope.ids]
     if res.get("table"):
         # members a table lists are sources too: "how many LDP members have strong ties" gave the 33 nowhere on screen (the text
         # names only a few, by the rule that the sources table lists everyone, and the raw table isn't shown)

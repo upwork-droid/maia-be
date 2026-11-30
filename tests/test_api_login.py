@@ -63,3 +63,19 @@ def test_without_secret_requests_pass_as_they_are(monkeypatch, tmp_path):
     monkeypatch.setenv("USAGE_DIR", str(tmp_path))
     r = TestClient(main.app).get("/api/admin/feedback?format=json", headers={"X-Auth-Roles": "eu-admin"})
     assert r.status_code == 200   # local runs only: deploy sets MAIA_REQUIRE_LOGIN=1, which refuses to start without the secret
+
+
+def test_maia_closed_to_all_but_its_roles(client, monkeypatch):
+    """MAIA_ROLES (30 Nov 2026): while MAIA is open only to the admins, an eu-user's chat call is refused (403) and the tab stays
+    hidden (health says enabled false); an admin gets through; with no setting, every dashboard user does."""
+    from app import config
+    monkeypatch.setattr(config, "MAIA_ROLES", frozenset({"eu-admin"}))
+    client.cookies.set(auth.COOKIE, cookie(["eu-user"]))
+    r = client.post("/api/chat", json={"question": "How many MEPs are there?"})
+    assert r.status_code == 403 and r.json().get("error") == "maia_not_enabled"
+    assert main.may_use_maia({"roles": ["eu-user"]}) is False and main.may_use_maia({"roles": ["eu-admin"]}) is True
+    client.cookies.clear()
+    client.cookies.set(auth.COOKIE, cookie(["eu-admin"]))
+    assert client.get("/api/health").json().get("enabled") is True   # (the gate only: no question, so no model call)
+    monkeypatch.setattr(config, "MAIA_ROLES", frozenset())
+    assert main.may_use_maia({"roles": ["eu-user"]}) is True

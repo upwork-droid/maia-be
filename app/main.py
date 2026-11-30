@@ -83,10 +83,19 @@ async def who_from_cookie(request: Request, call_next):
         u = auth.current_user(request)
         if not u:
             return JSONResponse({"error": "login_required"}, status_code=401)
+        if not may_use_maia(u):   # a dashboard user MAIA isn't open to yet (config.MAIA_ROLES)
+            return JSONResponse({"error": "maia_not_enabled"}, status_code=403)
         headers = [(k, v) for k, v in request.scope["headers"] if k not in (b"x-auth-user", b"x-auth-roles")]
         headers += [(b"x-auth-user", (u.get("email") or u["sub"]).encode()), (b"x-auth-roles", ",".join(u["roles"]).encode())]
         request.scope["headers"] = headers
     return await call_next(request)
+
+
+def may_use_maia(u):
+    """MAIA_ROLES empty: every dashboard user; else one of those roles. u: the session payload (or None)."""
+    if not config.MAIA_ROLES:
+        return True
+    return bool(u and set(r.lower() for r in u.get("roles") or []) & config.MAIA_ROLES)
 
 
 class Turn(BaseModel):
@@ -195,6 +204,15 @@ async def prepare(body: ChatIn, trace=None):
     # the search runs in a worker thread with its own event loop: the index and database reads are blocking, and on one CPU a
     # broad topic can take tens of seconds; off the main loop, other questions and the health check keep being answered
     res = await search_with_fallback(store, rt, user_filters, ticked, body)
+    if nothing_found(rt, res) and not router.ILLEGAL.search(question) and not body.pending_names:
+        # asks that need different filters, read as one search, can exclude each other: "do it for the Italian MEPs and add what
+        # they post about on Facebook" (the votes and criticism carried over) combined commenters' criticism with their own posts and
+        # Facebook with the tobacco records, and found nothing (c-q03, 30 Nov). The router's self-contained question, in parts
+        t1 = time.perf_counter()
+        pieces = await parts.split(rt["standalone_question"], history)
+        timings["split"] = round((time.perf_counter() - t1) * 1000)
+        if pieces:
+            return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace)
     if res.get("scope_drops"):   # a path collected material outside the scope; the gate removed it (fails the tests)
         log.warning("scope gate dropped %d items: %s", len(res["scope_drops"]), res["scope_drops"][:5])
     timings.update(res["timings"])
@@ -225,6 +243,16 @@ async def prepare(body: ChatIn, trace=None):
     log.info("req=%s q=%r type=%s by=%s sources=%s n=%d timings=%s", meta["request_id"], body.question[:200], res["query_type"], rt.get("by"),
              res["sources_used"], len(sources), timings)
     return meta, fixed, msgs, t0
+
+
+def nothing_found(rt, res):
+    """A search that found no material at all, where the reply would be a dead end rather than a question back or a stated limit
+    (who is meant, a period that can't be read, a list narrowed to nobody, a contradiction, out of scope)."""
+    if res.get("passages") or res.get("comments") or res.get("members") or res.get("table") or res.get("no_members") or res.get("bad_date"):
+        return False
+    if rt.get("confirm") or rt.get("contradiction") or rt.get("ambiguous") or res.get("query_type") == "out_of_scope":
+        return False
+    return bool((rt.get("standalone_question") or "").strip())
 
 
 REFUSED_WORDS = {"sentiment": "a stance", "platform": "a platform", "date": "a period", "tobacco_side": "a tobacco side",
@@ -551,12 +579,16 @@ async def filters():
 
 
 @app.get("/api/health")
-async def health():
+async def health(request: Request):
     store = STATE.get("store")
     if not store:
         return JSONResponse({"ok": False}, status_code=503)
     counts = store.counts()
-    return {"ok": True, "question_log": STATE.get("usage"), "own_posts": STATE.get("own_posts"), "cards": counts.get(CARDS, 0), "comments": counts.get(COMMENTS, 0), "chat_model": bool(config.CHAT_MODEL),
+    # enabled: whether the person asking may use MAIA, so the panel shows the MAIA tab only to them (config.MAIA_ROLES). Without
+    # SESSION_SECRET (a local run with no login) everyone may
+    secret = auth.settings().session_secret
+    enabled = may_use_maia(auth.current_user(request)) if secret else True
+    return {"ok": True, "enabled": enabled, "question_log": STATE.get("usage"), "own_posts": STATE.get("own_posts"), "cards": counts.get(CARDS, 0), "comments": counts.get(COMMENTS, 0), "chat_model": bool(config.CHAT_MODEL),
             "build": {"cards_sha": (store.cols[CARDS].metadata or {}).get("source_sha", "")[:12],
                       "comments_sha": ((store.cols[COMMENTS].metadata or {}).get("source_sha", "") if store.has_comments else "")[:12]}}
 

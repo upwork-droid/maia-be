@@ -6,6 +6,7 @@ the history as the panel does (the assistant's turn is the fixed reply, or a sta
   ../.venv/bin/python -u router_cases.py names --n 10     # at most 10 cases per kind (a quick look)
   ../.venv/bin/python -u router_cases.py names --repeat 3 # each case 3 times: the router varies (a choice failed 2 runs in 8)
   ../.venv/bin/python -u router_cases.py lists            # a list, then narrowing it, a correction ("no, I meant …"), follow-ups
+  ../.venv/bin/python -u router_cases.py topics           # the topics of the MEPs' own posts: one MEP's, a topic's posts, who posts about it
 Cost: one router call per turn (gpt-6-luna, ~$0.0005) + a query embedding: a run of ~150 turns is ~$0.10 on OpenAI.
 --answers: every turn with its real answer and source check (~$0.025 a turn), for follow-ups that lean on what the answer said
 (a stand-in answer made "no, I meant the Lega ones" pass on code that fails it 5 runs in 10 with the real answer).
@@ -422,6 +423,35 @@ def deadends_cases(store, n):
     return [c for v in by_kind.values() for c in v[:n]]
 
 
+# ---------------------------------------------------------------- post topics: the topics of the MEPs' own posts (maia-db 021, 30 Nov)
+def topics_cases(store, n):
+    """Expected topics from post_topics_search (the dashboard's topics), never from the code under test."""
+    rows = store.pool.rows("SELECT topic_key, member_id, platform, platform_key, label, posts FROM api.post_topics_search "
+                           "ORDER BY md5(topic_key)")   # a fixed, spread-out order
+    by = collections.defaultdict(list)
+    for r in rows:
+        by[(r["member_id"], r["platform"])].append(r)
+    cases, used = [], set()
+    for (mid, plat), ts in by.items():
+        if len(ts) < 3 or mid not in store.by_id or (mid, plat) in used:
+            continue
+        used.add((mid, plat))
+        name = store.by_id[mid]["name_en"]
+        cases.append({"kind": "an MEP's post topics on a platform", "note": f"{name}, {plat}", "turns": [
+            {"q": f"What does {name} post about on {plat}?", "members": [mid], "topics_all": sorted(t["topic_key"] for t in ts)}]})
+        top = max(ts, key=lambda t: t["posts"] or 0)
+        if top["platform_key"] != "linkedin" and (top["posts"] or 0) >= 5:
+            cases.append({"kind": "a topic's posts, as a follow-up", "note": f"{name}, {plat}: {top['label']}", "turns": [
+                {"q": f"What does {name} post about on {plat}?", "members": [mid]},
+                {"q": f"show me some of those posts about {top['label'].lower()}", "members": [mid], "topic_posts": top["topic_key"]}]})
+        cases.append({"kind": "who posts about a topic", "note": f"{top['label']} ({plat})", "turns": [
+            {"q": f"Which MEPs post about {top['label'].lower()} on {plat}?", "not_refused": True, "any_topic": plat}]})
+    by_kind = collections.defaultdict(list)
+    for c in cases:
+        by_kind[c["kind"]].append(c)
+    return [c for v in by_kind.values() for c in v[:n]]
+
+
 def effective(store, fu):
     """Who a turn covers: its members (a list carried from the conversation), narrowed by every who-filter (as scope.py does)."""
     out = set(fu.get("member_ids") or store.by_id)
@@ -511,6 +541,15 @@ def run_case(client, store, case, answers=False):
             own = [x for x in meta.get("sources") or [] if x.get("point_type") == "own_posts" and x.get("platform") == t["own_posts"]]
             if not own and not fixed:
                 bad.append(f"no own posts or platform cards from {t['own_posts']} among the sources")
+        srcs = meta.get("sources") or []
+        if "topics_all" in t:
+            got = {x["id"] for x in srcs if x.get("category") == "post_topic"}
+            if not set(t["topics_all"]) <= got:
+                bad.append(f"should bring all {len(t['topics_all'])} post topics; brought {len(got & set(t['topics_all']))}")
+        if "topic_posts" in t and not [x for x in srcs if x.get("category") == "post" and x.get("topic_key") == t["topic_posts"]]:
+            bad.append(f"no post of the topic {t['topic_posts']} among the sources ({sum(1 for x in srcs if x.get('category') == 'post')} posts)")
+        if t.get("any_topic") and not [x for x in srcs if x.get("category") == "post_topic" and x.get("platform") == t["any_topic"]]:
+            bad.append(f"no {t['any_topic']} post topic among the sources")
         if "positions" in t:
             got = {(f"{r['vote_file']}|{r['position']}" if r.get("vote_file") else r.get("position")): r.get("n")
                    for r in tb.get("rows") or [] if r.get("position")}
@@ -565,7 +604,7 @@ def report(what, cases, path):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["names", "lists", "votes", "dates", "shapes", "parts", "deadends"])
+    ap.add_argument("what", choices=["names", "lists", "votes", "dates", "shapes", "parts", "deadends", "topics"])
     ap.add_argument("--n", type=int, default=12, help="at most this many cases per kind")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--answers", action="store_true", help="each turn with its real answer (~$0.025 a turn): follow-ups read what MAIA wrote")
@@ -575,7 +614,7 @@ if __name__ == "__main__":
     with TestClient(main.app, raise_server_exceptions=False, headers={"X-Auth-Roles": "eu-admin"}) as client:   # as eval_questions: the admin view (filters_used)
         store = main.STATE["store"]
         make = {"names": names_cases, "lists": lists_cases, "votes": votes_cases, "dates": dates_cases, "shapes": shapes_cases,
-                "parts": parts_cases, "deadends": deadends_cases}[a.what]
+                "parts": parts_cases, "deadends": deadends_cases, "topics": topics_cases}[a.what]
         cases = [dict(c, run=r + 1) for c in make(store, a.n) for r in range(a.repeat)]
         print(f"{len(cases)} cases, {sum(len(c['turns']) for c in cases)} turns", flush=True)
         done = []

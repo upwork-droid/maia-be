@@ -19,7 +19,7 @@ from psycopg.rows import dict_row
 from . import config
 from .country import C, LANG
 from .names import NOT_BARE, WORDS, NameIndex, clean_name, name_key, surname_parts
-from .shared import (CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, PARTY_TITLE_EN, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, Embedder,
+from .shared import (CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, PARTY_TITLE_EN, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, POST_TOPICS, Embedder,
                      is_abbreviation, normalise_name)
 
 # party titles as the router words them -> the Japanese titles as printed (exact match: 幹事長 is not 副幹事長 or 幹事長代理)
@@ -450,6 +450,7 @@ SEARCH = {
     COMMENTS: dict(view="comments_search", key=["member_id", "platform_key", "comment_key"], coarse=True),
     PLATFORM_CARDS: dict(view="platform_cards_search", key=["card_id"]),
     PLATFORM_POSTS: dict(view="platform_posts_search", key=["platform_key", "post_id"]),
+    POST_TOPICS: dict(view="post_topics_search", key=["topic_key"]),
 }
 
 

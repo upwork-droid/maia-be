@@ -43,6 +43,7 @@ PLATFORM_CARDS = "platform_cards"   # MAIA: per-platform cards (LinkedIn first)
 OWN_POST_PLATFORMS = tuple(C["institution"].get("own_post_platforms", []))
 OWN_POST_WORDS = and_list(OWN_POST_PLATFORMS)   # "LinkedIn, X and Facebook"
 PLATFORM_POSTS = "platform_posts"   # MAIA: single posts (LinkedIn first)
+POST_TOPICS = "post_topics"   # MAIA: the topics of an MEP's own posts on one platform (maia-db 021), as the dashboard shows them
 
 # A keyword written in capitals, 2-5 letters (WHO, US, CAP, NATO, EU), is an abbreviation: it matches only in capitals, or "WHO"
 # would bring every "who" (62,651 of 0.8M comments against 1,134 "WHO"). Costs the few lower-case spellings ("Nato": 4%, "eu": 1%).

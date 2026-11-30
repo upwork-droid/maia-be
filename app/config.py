@@ -1,5 +1,6 @@
 """Runtime settings, all from environment variables (Cloud Run: --set-env-vars / --set-secrets; locally: maia-be/.env)."""
 import os
+import re
 
 from . import shared  # noqa: F401  (loads maia-be/.env)
 
@@ -60,6 +61,12 @@ TOPIC_MAX_CANDIDATES = int(os.environ.get("TOPIC_MAX_CANDIDATES", "3000"))   # w
 TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of those, drawn at random (fair estimate)
 # a long or strategic question in parts (app/parts.py): from how many words it is split, and the time after which no part starts
 # (the answer is written after: 90 s in all, the user's limit, 28 Nov; nginx allows 90 s between reads, Cloud Run 120 s)
+# who may use MAIA (30 Nov 2026): dashboard roles, comma-separated. Empty = everyone with a dashboard login. While MAIA is
+# closed (before and around the 2 Dec demo) it is "eu-admin": the dashboard stays open to all, the MAIA tab and the chat only
+# to the admins. Opening it: gcloud run services update maia-be --update-env-vars "MAIA_ROLES=eu-admin eu-user" (or remove it)
+# (roles separated by commas, semicolons or spaces: Cloud Run's --set-env-vars splits on commas, so "eu-admin eu-user" there;
+# opening MAIA to everyone with a dashboard login: gcloud run services update maia-be --remove-env-vars MAIA_ROLES)
+MAIA_ROLES = frozenset(r.lower() for r in re.split(r"[,;\s]+", os.environ.get("MAIA_ROLES", "")) if r)
 PARTS_WORDS_MIN = int(os.environ.get("PARTS_WORDS_MIN", "35"))
 PARTS_START_BY_S = float(os.environ.get("PARTS_START_BY_S", "60"))
 TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25); answers must stay < 60 s, so little room above this

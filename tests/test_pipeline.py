@@ -154,6 +154,35 @@ def test_topic_words_find_posts(st):
     assert hits and all(re.search(r"defen[cs]e", p["text"], re.I) for p in hits if p.get("via") == "own posts" and p["distance"] is None)
 
 
+def test_named_mep_gets_all_their_post_topics(st):
+    """30 Nov: the topics of an MEP's own posts are records of their own (maia-db 021), as the dashboard shows them."""
+    mid = st.q("SELECT member_id FROM post_topics_search GROUP BY member_id ORDER BY count(*) DESC LIMIT 1")[0]["member_id"]
+    res, context = run(st, route(st, "overview", member_ids=[mid]))
+    topics = [p for p in own(res["passages"]) if p["md"]["category"] == "post_topic"]
+    assert len(topics) == st.q("SELECT count(*) AS n FROM post_topics_search WHERE member_id = ?", [mid])[0]["n"] > 0
+    assert all(p["md"]["member_id"] == mid for p in topics) and not res.get("scope_drops")
+    assert next(r for r in res["stakeholders"] if r["member_id"] == mid)["posts"]   # counted in "Own posts on"
+    # a period: a topic covers the whole period, so it leaves (as a platform card does)
+    dated, _ = run(st, route(st, "overview", member_ids=[mid], date_from="2026-03-01", date_to="2026-06-30"))
+    assert not [p for p in own(dated["passages"]) if p["md"]["category"] == "post_topic"]
+
+
+def test_topic_words_find_post_topics_and_their_posts(st):
+    """A topic's words find the post topics that name it (label or description, never the MEP's name) on every platform; a
+    Facebook / X topic found brings its own posts."""
+    row = st.q("SELECT label, member_id FROM post_topics_search WHERE platform_key <> 'linkedin' AND posts > 2 ORDER BY posts DESC LIMIT 1")
+    if not row:
+        pytest.skip("no Facebook / X post topic in the sample")
+    word = max(re.findall(r"[A-Za-z]{6,}", row[0]["label"]), key=len)
+    res, _ = run(st, route(st, "topic_search", topic_keywords=[word.lower()]))
+    topics = [p for p in own(res["passages"]) if p["md"]["category"] == "post_topic"]
+    assert topics and all(re.search(word, p["text"].split("|", 2)[-1], re.I) for p in topics if p["distance"] is None)
+    keys = {p["id"] for p in topics if p["md"]["platform_key"] != "linkedin"}
+    under = [p for p in own(res["passages"]) if p["md"]["category"] == "post" and p["md"].get("topic_key") in keys]
+    assert under, "a Facebook / X topic brings its posts"
+    assert all(sum(1 for q in under if q["md"]["topic_key"] == k) <= R.TOPIC_POSTS for k in keys)
+
+
 # ---------------------------------------------------------------- votes, country background, checked notes (step 4)
 ADMIN = os.environ.get("MAIA_ADMIN_URL", "postgresql://postgres:maia-local@localhost:5433/maia_test")   # local only: a test note
 

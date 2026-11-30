@@ -19,7 +19,7 @@ except psycopg.OperationalError:
     pytest.skip("the tests' database isn't there (maia-db: bash local_db.sh start && bash local_db.sh test-db)", allow_module_level=True)
 
 from app import store as S   # noqa: E402
-from app.shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_POSTS   # noqa: E402
+from app.shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_POSTS, POST_TOPICS   # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -66,7 +66,8 @@ def test_names(st):
 
 def test_counts_and_metadata(st):
     counts = st.counts()
-    assert counts[CARDS] > 0 and counts[COMMENTS] > 0 and counts[PLATFORM_CARDS] > 0 and counts[PLATFORM_POSTS] > 0
+    assert counts[CARDS] > 0 and counts[COMMENTS] > 0 and counts[PLATFORM_CARDS] > 0 and counts[PLATFORM_POSTS] > 0 \
+        and counts[POST_TOPICS] > 0
     assert st.cols[CARDS].metadata["embed_dims"] == 1024 and st.cols[CARDS].metadata["source_sha"]
 
 

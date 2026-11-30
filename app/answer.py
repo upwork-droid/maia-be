@@ -2,7 +2,7 @@
 import re
 
 from . import config, llm, prompts
-from .shared import without_sources_line
+from .shared import OWN_POST_WORDS, without_sources_line
 from .scope import describe_filters  # noqa: F401
 from .country import INST
 
@@ -56,9 +56,14 @@ def fixed_reply(route, res):
     if res["no_members"]:
         start = res.get("no_members_from") or {}
         ids = [i for i in start.get("members") or [] if i in STORE_BY_ID()]
-        if len(ids) > 1 and start.get("fields"):
-            field = start["fields"][0]
-            attr = {"member_state": "member_state_name"}.get(field, field)
+        attr_of = lambda f: {"member_state": "member_state_name"}.get(f, f)   # noqa: E731
+        wanted_of = lambda f: (res.get("filters_used") or {}).get(f) or []   # noqa: E731
+        # the condition that empties the list: the first that NONE of its members meets ("None of the 7 is from France / Italy"
+        # was said of 7 French and Italian MEPs; the tobacco category had emptied it, 30 Nov)
+        emptier = [f for f in start.get("fields") or [] if not any(STORE_BY_ID()[i].get(attr_of(f)) in wanted_of(f) for i in ids)]
+        if len(ids) > 1 and emptier:
+            field = emptier[0]
+            attr = attr_of(field)
             counts = {}
             for i in ids:
                 v = STORE_BY_ID()[i].get(attr) or "unknown"
@@ -71,8 +76,8 @@ def fixed_reply(route, res):
         return prompts.NO_MEMBERS.format(who=describe_filters(res["filters_used"]))
     if not (res["passages"] or res["comments"] or res["members"] or res["table"]):
         if route.get("own_words"):   # what members themselves say: their tobacco records hold nothing on it (19 Nov)
-            return ("Members' own words in this data are their tobacco records (plenary speeches, meetings, news, statements), and none "
-                    "of them is about this. You can ask what commenters say about it instead.")
+            return ("Members' own words in this data are their tobacco records (plenary speeches, meetings, news, statements) and their "
+                    f"own posts on {OWN_POST_WORDS}, and none of them is about this. You can ask what commenters say about it instead.")
         matched = res.get("matched") or []
         if matched:
             names = ", ".join(m["name_en"] for m in matched[:10]) + (" …" if len(matched) > 10 else "")

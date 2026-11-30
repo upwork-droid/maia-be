@@ -1,0 +1,289 @@
+<title>MAIA Platform Map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column; each stage of the pipeline is a section with the same four parts (what, where, numbers, weak points),
+   then one ranked backlog table. Tokens: a parliament blue for structure, amber for "needs work", green for "holds". */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --ink: #172030; --muted: #586477; --line: #d9dfe8;
+  --accent: #23468f; --accent-bg: #e7ecf8; --warn: #8a5300; --warn-bg: #fbefd9; --ok: #1f6d43; --ok-bg: #e2f2e8; --code-bg: #eef1f5;
+  --ui: "Source Sans 3", "Segoe UI", system-ui, sans-serif; --head: "Source Serif 4", Georgia, serif; --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f141c; --surface: #161d28; --ink: #e5eaf2; --muted: #9aa6b8; --line: #283244;
+  --accent: #9cb4ff; --accent-bg: #1e2945; --warn: #e8b55a; --warn-bg: #2e2412; --ok: #6fd3a0; --ok-bg: #13291e; --code-bg: #121924; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f141c; --surface: #161d28; --ink: #e5eaf2; --muted: #9aa6b8; --line: #283244;
+  --accent: #9cb4ff; --accent-bg: #1e2945; --warn: #e8b55a; --warn-bg: #2e2412; --ok: #6fd3a0; --ok-bg: #13291e; --code-bg: #121924; color-scheme: dark }
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--ink); font: 16px/1.6 var(--ui); padding: 28px 16px 64px; }
+main { max-width: 980px; margin: 0 auto; display: grid; gap: 28px; }
+h1 { font: 700 2rem/1.15 var(--head); margin: 0; text-wrap: balance }
+h2 { font: 700 1.35rem/1.25 var(--head); margin: 0; text-wrap: balance }
+h3 { font: 700 .74rem var(--ui); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 }
+p, li { max-width: 72ch }
+p { margin: 0 }
+.lede { color: var(--muted); font-size: 1.05rem }
+code, .mono { font-family: var(--mono); font-size: .84em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.fact { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 2px; min-width: 0 }
+.fact b { font: 600 1.15rem var(--mono); font-variant-numeric: tabular-nums }
+.fact span { color: var(--muted); font-size: .88rem }
+section.stage { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: grid; gap: 12px; min-width: 0 }
+.stage header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: baseline }
+.stage header .where { font: .8rem var(--mono); color: var(--muted) }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 22px; }
+@media (max-width: 760px) { .cols { grid-template-columns: 1fr } }
+.cols > div { display: grid; gap: 6px; min-width: 0; align-content: start }
+ul { margin: 0; padding-left: 18px; display: grid; gap: 4px }
+.weak li::marker { color: var(--warn) }
+.holds li::marker { color: var(--ok) }
+.pill { display: inline-block; font: 600 .72rem var(--ui); padding: 1px 8px; border-radius: 999px; letter-spacing: .02em; white-space: nowrap }
+.p-v10 { color: var(--warn); background: var(--warn-bg) } .p-v11 { color: var(--accent); background: var(--accent-bg) }
+.p-later { color: var(--muted); background: var(--code-bg) } .p-ops { color: var(--ok); background: var(--ok-bg) }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface) }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; min-width: 760px }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line) }
+th { background: var(--code-bg); color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .05em }
+td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap }
+.flow { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; overflow-x: auto }
+.note { color: var(--muted); font-size: .9rem }
+a { color: var(--accent) }
+nav { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .92rem }
+</style>
+
+<main>
+  <header style="display:grid;gap:8px">
+    <h3>MAIA · MEP Analysis Intelligence Assistant · 30 Nov 2026</h3>
+    <h1>MAIA platform map</h1>
+    <p class="lede">Every stage from the EU pipeline's data to the answer on the dashboard: what it does, where it lives, the numbers, and
+      what needs work. The ranked backlog at the end collects the improvements with effort, cost and the release they belong to.</p>
+    <nav><a href="#flow">Flow</a><a href="#data">1 Data</a><a href="#ingest">2 Loading</a><a href="#db">3 Database</a><a href="#router">4 Reading the question</a>
+      <a href="#parts">5 Long questions</a><a href="#scope">6 Filters and gate</a><a href="#search">7 Search</a><a href="#answer">8 Answer</a>
+      <a href="#fe">9 Dashboard panel</a><a href="#deploy">10 Deploy</a><a href="#tests">11 Tests</a><a href="#backlog">Backlog</a></nav>
+  </header>
+
+  <div class="facts">
+    <div class="fact"><b>719</b><span>MEPs (684 with analysed comments)</span></div>
+    <div class="fact"><b>12.09M</b><span>comments, one vector each</span></div>
+    <div class="fact"><b>327,821</b><span>own posts (FB 168k, X 134k, LinkedIn 24k)</span></div>
+    <div class="fact"><b>21,415</b><span>comment themes (all 6 platforms)</span></div>
+    <div class="fact"><b>4,632</b><span>platform cards (LinkedIn, X, Facebook)</span></div>
+    <div class="fact"><b>430 · 16,156</b><span>tobacco evidence items · roll-call votes</span></div>
+    <div class="fact"><b>47 GB</b><span>maia-db (comments 44 GB)</span></div>
+    <div class="fact"><b>~$0.02–0.06</b><span>per question (OpenAI); 12–40 s</span></div>
+  </div>
+
+  <section id="flow" style="display:grid;gap:10px">
+    <h2>Flow</h2>
+    <div class="flow"><pre class="mermaid">
+flowchart LR
+  subgraph EU["EU_TPD_dashboard (the pipeline)"]
+    A1["comments: clean, tag, cap 50k, cluster → clusters.csv"]
+    A2["own posts: post_topics (X, FB) + LinkedIn"]
+    A3["build_map.py → member_cards.jsonl, hosting data"]
+    A4["export_platform_cards.py → platform_cards.jsonl"]
+    A5["3_tobacco_ties: evidence, votes, searched"]
+  end
+  subgraph ING["maia-ingest"]
+    B1["load tables"] --> B2["vectors: text-embedding-3-large, 1024"]
+  end
+  subgraph DB["maia-db (Postgres 17 + pgvector)"]
+    C1["comments · themes · cards · platform_cards · platform_posts · members · evidence · votes …"]
+  end
+  subgraph BE["maia-be (Cloud Run)"]
+    D0{"long or strategic?"} -->|yes| D1["split into parts (≤6)"]
+    D0 -->|no| D2["router: model + rules"]
+    D1 --> D2
+    D2 --> D3["scope: the filters, one place"]
+    D3 --> D4["search: tables · topic search · records · posts"]
+    D4 --> D5["gate"] --> D6["context"] --> D7["answer (streamed)"] --> D8["source check"]
+  end
+  subgraph FE["dashboard container"]
+    E1["nginx + Auth0 login"] --> E2["MAIA panel (maia-fe)"]
+  end
+  EU --> ING --> DB --> BE --> FE
+    </pre></div>
+    <p class="note">The dashboard and MAIA read the same pipeline outputs. The dashboard is the ground truth: <code>dashboard_check.py</code>
+      measures whether MAIA puts in front of the answer what the dashboard shows.</p>
+  </section>
+
+  <section class="stage" id="data">
+    <header><h2>1 · Data from the EU pipeline</h2><span class="where">EU_TPD_dashboard/1_social_media, 3_tobacco_ties, 5_member_analysis, 2_dashboard</span></header>
+    <div class="cols">
+      <div><h3>What it holds</h3><ul>
+        <li>Comments: cleaned, tagged, capped and clustered per MEP and platform into themes (label, description, stance, share).</li>
+        <li>Own posts on LinkedIn, X and Facebook, with topic clusters (<code>post_topics.py</code>: the same method as the comment themes).</li>
+        <li>Tobacco evidence (meetings, questions, plenary, press) with side and strength; the dashboard's tobacco category per MEP.</li>
+        <li>Roll-call votes on three tobacco files; committees; platform stats (posts, reactions).</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li><b>Follower counts are empty</b> for every MEP and platform in <code>hosting/data/meps.csv</code>.</li>
+        <li><b>Gender is empty</b> for every MEP.</li>
+        <li><b>Comments are capped at 50,000</b> per MEP and platform: 46 accounts sit at the cap (31 on Facebook).</li>
+        <li><b>Votes cover the 12 searched countries only</b> (512 of 719 MEPs).</li>
+        <li><code>edge_cases</code> is empty (meant to be written by hand).</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="ingest">
+    <header><h2>2 · Loading and vectors</h2><span class="where">maia-ingest/maia_ingest: sources.py, load.py, platform_cards.py, vectors.py</span></header>
+    <div class="cols">
+      <div><h3>How each kind is loaded</h3><ul>
+        <li><b>Comments:</b> every comment a row with its theme key and one vector (12.09M). Themes are rows of their own (21,415) with exact counts.</li>
+        <li><b>Comment cards</b> (loved for, criticised for, themes): 19,451 records from <code>member_cards.jsonl</code>, one vector each.</li>
+        <li><b>Platform cards:</b> 4,632 records from <code>platform_cards.jsonl</code> (posts_about, top_posts, tobacco, who_engages), one vector per <i>whole card</i>.</li>
+        <li><b>Own posts:</b> 327,821 rows, one vector each, no topic key.</li>
+        <li>Vectors: <code>text-embedding-3-large</code> at 1,024 dimensions; Batch API or direct; a cache so nothing is paid twice.</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li><b>A posts_about card is one blended vector</b> (~1,600 characters, up to 6 topics): a question about one topic matches it weakly.</li>
+        <li><b>Post topics are not loaded as data</b>: they exist only as text inside the card; each post's topic (<code>post_topics/&lt;platform&gt;/members/</code>) is not loaded, so posts have no topic path and no exact counts per topic.</li>
+        <li>New deliveries are loaded from the Mac through the Cloud SQL proxy; ingestion as a service (a Cloud Run job) is still a plan.</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="db">
+    <header><h2>3 · Database</h2><span class="where">maia-db: migrations 001–020, local_db.sh, load_to_cloud.sh, reorder.sh</span></header>
+    <div class="cols">
+      <div class="holds"><h3>What holds</h3><ul>
+        <li>Postgres 17 + pgvector; a binary-quantised index over the 12M comment vectors, re-checked exactly on the nearest 400.</li>
+        <li>Read through <code>api</code> views, so the backend reads KAI's vocabulary; read-only user <code>maia_read</code>.</li>
+        <li>Comments reordered by MEP and platform for fast per-MEP searches.</li>
+        <li>Cloud SQL <code>maia-db</code> (2 vCPU / 8 GB, private IP, proxy-only access) is created; the load script makes it bigger for the restore and back.</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li>Recall of the index is 95.2% at the top 14 on average, lower for count questions: <code>VECTOR_CANDIDATES</code> 400 → 1,000 is planned.</li>
+        <li>Cloud SQL runs all the time once loaded: about $0.15/h (~$110/month); it can be stopped between uses.</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="router">
+    <header><h2>4 · Reading the question</h2><span class="where">maia-be/app/router.py, names.py, country/eu.json</span></header>
+    <div class="cols">
+      <div class="holds"><h3>What it does</h3><ul>
+        <li>One router-model call (<code>gpt-6-luna</code>, strict JSON): the question type, who, filters, table, topic words, period.</li>
+        <li>Then rules that make the reading reliable whatever the model wrote: names (shared surnames, accents, choices, corrections, families, plurals), lists on screen and corrections, votes (file, final vote, position), open periods, exclusions, contradictions, whole groups, "do the same for the other …", advice and illegal requests.</li>
+        <li>Every rule is tested with cases generated from the data through the real router (<code>router_cases.py</code>).</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li><b>The rules have grown fast</b> (about 40 safety nets added since 27 Nov, each for a way the model varies). They work, but <code>router.py</code> is 1,300 lines: grouping them into one rules module per subject would make them easier to trace.</li>
+        <li>A word that is also a place or a common word ("Milan", "Tânger") can be read as that word.</li>
+        <li>"Which of the two" after many turns can lose one of the two.</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="parts">
+    <header><h2>5 · Long questions in parts</h2><span class="where">maia-be/app/parts.py, main.prepare_parts</span></header>
+    <div class="cols">
+      <div class="holds"><h3>What it does</h3><ul>
+        <li>A long, several-question or strategy question is split into at most 6 parts; each part goes through the normal router and search.</li>
+        <li>A part on an earlier part's result waits and gets its list; the others run at the same time. No part starts after 60 s; answers within 90 s.</li>
+        <li>A strategy question becomes the background questions (votes, evidence, roles, posts, commenters); MAIA doesn't choose.</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li><b>Results of different parts can't be combined into one table</b> ("one row per group: members, ties, control, votes"): each part has its own table.</li>
+        <li>Some parts come back thin, so one ask of a long request is answered vaguely. The complex set is at 21/30.</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="scope">
+    <header><h2>6 · Filters and the gate</h2><span class="where">maia-be/app/scope.py</span></header>
+    <div class="cols">
+      <div class="holds"><h3>What holds</h3><ul>
+        <li>Every filter is read in one place; the router and the panel only set them.</li>
+        <li>The gate removes anything a search path collected outside the filters and counts it as a bug.</li>
+        <li>0 leaks across every path × every filter (the no-leak matrix, now with questions in parts too); 0 gate drops in the snapshot.</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li>No "not" in the filters: exclusions are turned into "every value but these" by the router. Fine for groups and states; a long list for parties.</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="search">
+    <header><h2>7 · Search</h2><span class="where">maia-be/app/retriever.py, store.py</span></header>
+    <div class="cols">
+      <div class="holds"><h3>Paths</h3><ul>
+        <li><b>Tables (SQL):</b> members, evidence, themes, accounts, votes; counts, lists, rankings, per group; votes by file, final vote, position and group.</li>
+        <li><b>Topic search:</b> three nets (words, meaning, themes), the tobacco anchor, and a relevance check on every candidate.</li>
+        <li><b>Member records:</b> profile, committees, tobacco evidence, votes, platform figures.</li>
+        <li><b>Own posts and platform cards</b>, the earlier answer's sources, country background.</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li>A table has one measure from one table: "posts the most but gets commented least" needs two.</li>
+        <li>Own posts have no topic net (see 2).</li>
+        <li>A four-topic question takes up to 47 s (the relevance check has 30 s).</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="answer">
+    <header><h2>8 · Answer and source check</h2><span class="where">maia-be/app/prompts.py, answer.py, verify.py, quotes.py</span></header>
+    <div class="cols">
+      <div class="holds"><h3>What holds</h3><ul>
+        <li><code>gpt-6.1-sol</code>, streamed; summary first, then points; up to ~700 words; leads with what was found.</li>
+        <li>Limits said plainly; the data says it has no X only when it truly doesn't (<code>data_never_holds</code>: commenters' identities, followers, payments).</li>
+        <li>Every quote checked word for word; every claim checked against the material and repaired.</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li><b>The sources table lists every MEP whose material was read</b>, cited or not (23 rows for a briefing that names 13). Option: cited first, the rest under "Also read, not cited".</li>
+        <li>Long answers occasionally repeat a sentence.</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="fe">
+    <header><h2>9 · Dashboard panel</h2><span class="where">maia-fe/panel, maia-fe/nginx, EU_TPD_dashboard/2_dashboard/template/tail.html</span></header>
+    <div class="cols">
+      <div class="holds"><h3>What it does</h3><ul>
+        <li>The MAIA tab: chat, filters and "Search in", history in the browser, the sources table (now with "Own posts on"), the Admin view (question log, "Missed something?").</li>
+        <li>Behind the dashboard's own Auth0 login; maia-be checks the signed session cookie itself.</li>
+        <li><code>MAIA_ROLES=eu-admin</code>: MAIA only for the admins until it is opened (one setting).</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li>Conversation history lives only in the browser (lost on another device).</li>
+        <li>A panel change needs the dashboard page rebuilt (<code>build_map.py</code>) and the dashboard redeployed.</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="deploy">
+    <header><h2>10 · Releases and deploy</h2><span class="where">maia-fe/run_local.sh, maia-be/deploy_cloudrun.sh, EU_TPD_dashboard/hosting/deploy_cloudrun.sh, maia-db/load_to_cloud.sh</span></header>
+    <div class="cols">
+      <div class="holds"><h3>What holds</h3><ul>
+        <li>The local copy is the real two containers with the real login (<code>run_local.sh start</code>); <code>smoke_test.py</code> checks it through nginx.</li>
+        <li>A release save keeps both images, the database dump (only when the data changed), a release record and tags.</li>
+        <li>maia-be on Cloud Run: internal only, scales to zero, refuses to deploy uncommitted code or a failing <code>check_scope.sh</code>.</li></ul></div>
+      <div class="weak"><h3>Weak points</h3><ul>
+        <li><b>The deploy builds from source again</b>, so the deployed image isn't byte-for-byte the tested one: deploy the saved release images instead.</li></ul></div>
+    </div>
+  </section>
+
+  <section class="stage" id="tests">
+    <header><h2>11 · Tests (latest full run, 29 Nov; a new round runs on 30 Nov)</h2><span class="where">maia-be: eval_*.jsonl, router_cases.py, dashboard_check.py, retrieval_snapshot.py, check_scope.sh, smoke_test.py</span></header>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Check</th><th>What it covers</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Gate set</td><td>102 questions over every kind of question (the v1.0 gate)</td><td class="num">101/102</td></tr>
+        <tr><td>Hard set</td><td>35 hard questions + 6 chats of 10–12 turns, two on Facebook</td><td class="num">101/102</td></tr>
+        <tr><td>Strategic set</td><td>long, strategic and confusingly worded questions</td><td class="num">42/44</td></tr>
+        <tr><td>Complex set</td><td>long requests: several asks, tables, pasted text, 2 chats</td><td class="num">21/30</td></tr>
+        <tr><td>Generated cases</td><td>names, lists, votes, dates, shapes, dead ends, parts (real router)</td><td class="num">all pass but 3 known name limits</td></tr>
+        <tr><td>dashboard_check</td><td>349 cases: what the dashboard shows reaches the answer</td><td class="num">100%</td></tr>
+        <tr><td>check_scope</td><td>90 offline + login tests, no-leak matrix, snapshot replay</td><td class="num">green</td></tr>
+        <tr><td>smoke_test</td><td>the running stack through nginx (local now, deployed later)</td><td class="num">10/10</td></tr>
+      </tbody></table></div>
+  </section>
+
+  <section id="backlog" style="display:grid;gap:10px">
+    <h2>Backlog, ranked</h2>
+    <p class="note">Release: <span class="pill p-v10">v1.0</span> before the demo · <span class="pill p-v11">v1.1</span> after it · <span class="pill p-later">later</span> · <span class="pill p-ops">ops</span> no code.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>#</th><th>Improvement</th><th>Why (evidence)</th><th>Where</th><th>Effort · cost</th><th>Release</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td>Deploy the saved release images, not a fresh build</td><td>The deployed version must be the tested one</td><td>deploy scripts</td><td>~30 min</td><td><span class="pill p-v10">v1.0</span></td></tr>
+        <tr><td class="num">2</td><td>Sources table: MEPs cited in the answer first, the rest under "Also read, not cited"</td><td>23 rows for a briefing naming 13</td><td>retriever, panel</td><td>~1 h</td><td><span class="pill p-v10">your call</span></td></tr>
+        <tr><td class="num">3</td><td>Split posts_about cards into one record per topic</td><td>One blended vector for up to 6 topics matches one topic weakly</td><td>EU export, maia-ingest</td><td>~2 h · &lt;$0.10 vectors</td><td><span class="pill p-v11">v1.1</span></td></tr>
+        <tr><td class="num">4</td><td>Load post topics as data: a topic per post, a topic table, the topic net for posts</td><td>Posts have no topic path and no exact counts (comments do)</td><td>maia-db migration, maia-ingest, retriever</td><td>~½ day</td><td><span class="pill p-v11">v1.1</span></td></tr>
+        <tr><td class="num">5</td><td>Combine parts' results into one table (cross-part tables, intersections)</td><td>Complex set 21/30; "one row per group with four measures" fails</td><td>parts.py, retriever</td><td>~1 day</td><td><span class="pill p-v11">v1.1</span></td></tr>
+        <tr><td class="num">6</td><td>Tables with two measures from two tables</td><td>"posts the most but commented least" refused</td><td>retriever run_table</td><td>~½ day</td><td><span class="pill p-v11">v1.1</span></td></tr>
+        <tr><td class="num">7</td><td>Recall for count questions: <code>VECTOR_CANDIDATES</code> 400 → 1,000</td><td>Recall below 95% for counts</td><td>config, measured with completeness.py</td><td>~1 h + a recall run</td><td><span class="pill p-v11">v1.1</span></td></tr>
+        <tr><td class="num">8</td><td>Group the router's rules into one module per subject</td><td>~40 safety nets in 1,300 lines are hard to trace</td><td>router.py</td><td>~1 day, no behaviour change</td><td><span class="pill p-v11">v1.1</span></td></tr>
+        <tr><td class="num">9</td><td>Fill followers and gender; write edge cases</td><td>Empty in the dashboard's data</td><td>EU pipeline</td><td>pipeline work</td><td><span class="pill p-later">later</span></td></tr>
+        <tr><td class="num">10</td><td>Ingestion as a service (upload → plan → run → go live)</td><td>Loads run from the Mac through the proxy</td><td>maia-ingest, Cloud Run job</td><td>days</td><td><span class="pill p-later">later</span></td></tr>
+        <tr><td class="num">11</td><td>Speed of many-topic questions</td><td>Up to 47 s for four tobacco topics</td><td>retriever topic search</td><td>~½ day</td><td><span class="pill p-later">later</span></td></tr>
+        <tr><td class="num">12</td><td>Names that are places or words; "which of the two" after many turns</td><td>Known limits in the generated cases and the hard set</td><td>router.py, names.py</td><td>~½ day</td><td><span class="pill p-later">later</span></td></tr>
+        <tr><td class="num">13</td><td>Conversation history on the server, not only in the browser</td><td>Lost on another device</td><td>maia-be, panel</td><td>~1 day</td><td><span class="pill p-later">later</span></td></tr>
+        <tr><td class="num">14</td><td>Stop Cloud SQL when MAIA isn't used; open MAIA to users</td><td>~$110/month always on; MAIA_ROLES=eu-admin now</td><td>gcloud settings</td><td>minutes</td><td><span class="pill p-ops">ops</span></td></tr>
+        <tr><td class="num">15</td><td>A valid ICA key for the "what the relevance check rejects" measure</td><td>The check has never run</td><td>maia-be/.env, completeness.py</td><td>minutes</td><td><span class="pill p-ops">ops</span></td></tr>
+      </tbody></table></div>
+  </section>
+</main>

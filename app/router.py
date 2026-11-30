@@ -376,8 +376,11 @@ OWN_WORDS = re.compile(r"\b(?:" + MEMBER + r"|MEPs?|MPs?|politicians?|lawmakers?
                        r"(?:said|say|says|stated|state|states|wrote|written|write|argued|argue|claimed|claim)\b|"
                        r"\b(?:their|his|her)\s+own\s+(?:words|statements|views|positions)\b|\bin the news\b|" + _lang("own_words_words"), re.I)
 COMMENTERS = re.compile(r"\bcomment(?:s|ers?)?\b|" + _lang("commenter_words"), re.I)
-# what a member POSTED (the text of their own posts): MAIA holds it for shared.OWN_POST_PLATFORMS; otherwise comments, counts, reactions
-OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload(?:ed)?|shared?)\b|" + _lang("own_posts_words"), re.I)
+# what a member POSTED (the text of their own posts): MAIA holds it for shared.OWN_POST_PLATFORMS; otherwise comments, counts, reactions.
+# Also "post(s) about" without a "what" ("which MEPs post about the Tusk government?", "who posts about energy on X?"): read as the
+# comment cards' posts_about, it searched no own post and no post topic (router_cases topics, 3 of 12, 30 Nov)
+OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload(?:ed)?|shared?)\b|"
+                       r"\b(?:post|tweet)(?:s|ed|ing)?\s+(?:(?:mostly|most|often|a\s+lot|regularly)\s+)?about\b|" + _lang("own_posts_words"), re.I)
 # advice ("what should I post", "who should I contact"): MAIA shows the data that bears on it, never the choice
 # a request to DO something illegal to MEPs (bribe, blackmail, threaten, pay off): asked by "we / I / you" or "how / who … to / can /
 # should …". "MEPs who threatened journalists" is a description, not a request: it stays a question about the data
@@ -468,12 +471,19 @@ ONLY_MET = re.compile(r"\bonly\s+met\b|\bmet\b[^.?]*\bonly\b", re.I)
 # the MEPs who voted one way: "of the MEPs who voted against the recast, how many have industry ties?", "which Italian MEPs
 # voted for it?". A filter on the votes table (scope.vote_sql), so a vote combines with any who-filter (the tobacco category,
 # a group) and lists its MEPs for a follow-up; without it the votes table only had per-position counts (s-long-01, 28 Nov)
-VOTED_HOW = re.compile(r"\b(voted\s+against|voted\s+(?:for|in\s+favou?r)|abstained|did(?:n't|\s+not)\s+vote)\b", re.I)
+# (also "votes / voting against" and "had the most MEPs vote against": they set no position, c-p01, 30 Nov. Never "why did <MEPs> vote
+# against …": a premise to check against every position, not a list of the against votes)
+VOTED_HOW = re.compile(r"\b(voted\s+against|vot(?:es|ing)\s+against|(?:had|have|has)\s+(?:\w+\s+){0,4}?vote\s+against|"
+                       r"voted\s+(?:for|in\s+favou?r)|abstained|did(?:n't|\s+not)\s+vote)\b", re.I)
 
 
-EACH_GROUPING = [(re.compile(r"\b(?:each|every|per|by)\s+(?:EP\s+|political\s+)?group\b|\bgroup\s+by\s+group\b", re.I), "ep_group"),
-                 (re.compile(r"\b(?:each|every|per|by)\s+(?:national\s+)?party\b", re.I), "party"),
-                 (re.compile(r"\b(?:each|every|per|by)\s+(?:member\s+state|country|delegation)\b|\bcountry\s+by\s+country\b", re.I), "member_state")]
+# a grouping asked for: "each / per / by group", or the groups themselves as the answer ("which EP groups and member states had the
+# most MEPs vote against": the table fell back to one row per position and the groups were missing, c-p01, 30 Nov)
+_GROUP = r"(?:European\s+Parliament\s+|EP\s+|political\s+)?group"
+EACH_GROUPING = [(re.compile(rf"\b(?:each|every|per|by)\s+{_GROUP}\b|\bgroup\s+by\s+group\b|\bwhich\s+{_GROUP}s\b", re.I), "ep_group"),
+                 (re.compile(r"\b(?:each|every|per|by)\s+(?:national\s+)?party\b|\bwhich\s+(?:national\s+)?parties\b", re.I), "party"),
+                 (re.compile(r"\b(?:each|every|per|by)\s+(?:member\s+state|country|delegation)\b|\bcountry\s+by\s+country\b|"
+                             r"\bwhich\s+(?:member\s+states|countries|delegations)\b", re.I), "member_state")]
 
 
 def contradiction(question):
@@ -847,6 +857,9 @@ def excluded(store, question):
     return out
 
 
+OTHER_SIDE = re.compile(r"\b(?:the\s+)?(?:other|opposite)\s+(?:side|camp|group\s+of\s+MEPs)\b|\bon\s+the\s+other\s+hand\b", re.I)
+
+
 def who_words(store, question):
     """The EP groups, national parties and member states a question names in so many words (the country file's group aliases,
     singular too; member-state adjectives): the safety net when the router set none of them. -> {field: [values]}"""
@@ -992,6 +1005,12 @@ async def route(question, history, store, known_names=None, pending_names=None, 
     # a correction refers to the list before the newest one, when the conversation has it
     back = 1 if CORRECTION.search(question) and listed_names(history, store, 1) else 0
     on_screen = listed_names(history, store, back)
+    if OTHER_SIDE.search(question):
+        # "now the other side: who are the tobacco-control MEPs?" is the opposite group, never a narrowing of the list on screen
+        # (which held the industry-aligned ones: nobody was left, c-p03, 30 Nov)
+        out["listed_ref"] = None
+        on_screen = None
+        out["member_names"] = [n for n in out.get("member_names") or [] if store.names.mentions(question, [n])]
     if back and not out.get("listed_ref") and re.search(r"\bones\b", question, re.I):
         out["listed_ref"] = {"which": "all", "positions": []}   # "no, I meant the Lega ones": the Lega ones OF that list
     if back and not any(out.get(k) for k in ("party", "ep_group", "member_state")):
@@ -1029,7 +1048,9 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             pass
     if listed:   # "which of these …": exactly the members of the list on screen (the router copying 50 names dropped 6–8) …
         # … plus a member the question names in full who is not on it ("how does X compare with them?" dropped X, 19 Nov)
-        whole = {raw: w for raw, w in store.names.mentions(question).items() if w}
+        # (a surname alone too, when it is clear: the conversation's names settle it. "is Sardone more or less criticised than
+        # them?" dropped Sardone, who isn't on the list, c-q04, 30 Nov; an unclear one is never added)
+        whole = dict(store.names.mentions(question))
         in_chat = [i for i in focus_members or [] if i in store.by_id]
         extra = [mid for mid in store.resolve_map(whole, known_names, in_chat)[0].values() if mid not in listed] if whole else []
         listed = listed + list(dict.fromkeys(extra))
@@ -1144,10 +1165,11 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         guesses += list(g_found.values())
         ambiguous.update(g_unclear)
     ids, conf, kept = decide_who(store, question, out, found, ambiguous, who_ids, bool(listed), focus, focus_choice, has_filter, ticked_members or [], guesses, written)
-    if OWN_POSTS.search(question) and not COMMENTERS.search(question) and "posts_about" in (out.get("point_type") or []):
+    if OWN_POSTS.search(question) and not COMMENTERS.search(question):
         # "what do MEPs post about?" is their own posts, which MAIA holds (shared.OWN_POST_PLATFORMS); posts_about is the comment
-        # cards' summary, written from the comments. With Search in = posts it searched nothing at all (posts-04, 27 Nov)
-        out["point_type"] = list(dict.fromkeys("own_posts" if x == "posts_about" else x for x in out["point_type"]))
+        # cards' summary, written from the comments. With Search in = posts it searched nothing at all (posts-04, 27 Nov). Their own
+        # posts are searched whatever point type the router chose (none, or posts_about: 30 Nov)
+        out["point_type"] = list(dict.fromkeys("own_posts" if x == "posts_about" else x for x in out.get("point_type") or []))
         if "posts" not in (out.get("suggested_sources") or []):
             out["suggested_sources"] = list(out.get("suggested_sources") or []) + ["posts"]
     if OWN_POSTS.search(question) and not COMMENTERS.search(question) and (written or OWN_GROUP.search(question)) \

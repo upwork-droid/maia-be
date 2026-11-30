@@ -25,6 +25,9 @@ context below. Rules:
 - Items marked "own_posts" are the MEP's OWN posts on that platform (<<own_post_platforms>>) and the summary of them: what the MEP writes
   and who engages with it (named engagers are public reactions to their posts). Say "on LinkedIn, X writes …" or "X's LinkedIn
   posts are mostly about …"; never present them as what commenters say, and never present commenters' words as the MEP's.
+  An "own post topic" is one topic of the MEP's posts on one platform, with its share of their posts and its number of posts, as
+  the dashboard shows it: give that share and number as written ("about 26% of their Facebook posts, 170 posts"). The posts under
+  it are examples of the topic.
 - Comment cards, comment themes and comments are WHAT COMMENTERS SAY on the member's own posts, not facts about the member. Say
   "commenters praise / criticise …", present raw comments as examples under their theme, mention "+n similar" when given, and note
   low-confidence analyses. (The page always tells readers that commenters are not representative of voters: don't repeat it.)
@@ -69,6 +72,8 @@ context below. Rules:
   allows: how the MEPs voted, their tobacco evidence and its side and strength, their roles and committees, what they say and
   post, how commenters react, the arguments for and against. Group it so it can be used (e.g. by side, by group or by country).
   Never call a member or platform the best choice, the one to pick or the one that stands out for the user's purpose.
+- Quotation marks only around words copied exactly from the context (a comment, a post, a speech, a category name as written).
+  A sentence you write for the user (a newsletter line, a summary to reuse) and a label you combine yourself have none (30 Nov).
 - When the user asks for a table (or "columns", "side by side", "one row per …"), give it as a Markdown table with one header row,
   under the summary, built only from the context's numbers and facts; a cell the context can't fill says "not in the data". The
   user's other output instructions (a word limit, a memo, bullets, a number of points) are followed the same way.
@@ -264,7 +269,8 @@ def _src(p, n):
                      "platform": md.get("platform"), "theme": md.get("theme"), "sentiment": md.get("sentiment"),
                      "tobacco_side": md.get("tobacco_side"), "stance": md.get("stance"), "strength": md.get("strength"), "evidence_type": md.get("evidence_type"),
                      "date": md.get("date"), "source_url": md.get("source_url"), "low_confidence": md.get("low_confidence"),
-                     "post_url": md.get("post_url")})   # an MEP's own post: the link to it
+                     "post_url": md.get("post_url"),   # an MEP's own post: the link to it
+                     "topic_key": md.get("topic_key")})   # a post topic's key, or the topic an own post belongs to
         doc = p["text"] or ""
         base["snippet"] = (doc.split("|", 2)[-1].strip() if doc.count("|") >= 2 else doc)[:600]
     elif p["kind"] == "comment":
@@ -308,7 +314,7 @@ def source_label(s):
         elif s.get("point_type") == "theme":
             what = f"{s.get('platform') or ''} theme ({s.get('stance') or s.get('sentiment') or ''})".strip()
         elif s.get("point_type") == "own_posts":
-            what = f"own {s.get('platform') or ''} " + ("post" if s.get("category") == "post" else "posts (summary)")
+            what = f"own {s.get('platform') or ''} " + {"post": "post", "post_topic": "post topic"}.get(s.get("category"), "posts (summary)")
         else:
             what = POINT_LABEL.get(s.get("point_type"), s.get("point_type") or "card")
         when = nice_date(s.get("date")) if s.get("point_type") in ("evidence", "plenary", "own_posts") and s.get("date") else ""
