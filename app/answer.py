@@ -7,8 +7,19 @@ from .scope import describe_filters  # noqa: F401
 from .country import INST
 
 
+def STORE_BY_ID():
+    """The members by id (the running store), for the replies that name a list's members."""
+    from .main import STATE   # imported here: main imports this module
+    return STATE["store"].by_id if STATE.get("store") else {}
+
+
 def fixed_reply(route, res):
     """Answers that need no LLM call (out of scope, no matching members, unclear name). None = call the LLM."""
+    if route.get("contradiction"):
+        a, b = route["contradiction"]
+        adj = {v: k for k, v in (INST.get("member_state_adjectives") or {}).items()}
+        return (f"No MEP is both {adj.get(a, a)} and from {b}: each MEP sits for one member state. Did you mean the {adj.get(a, a)} MEPs, "
+                f"the MEPs from {b}, or both groups side by side?")
     conf = route.get("confirm")
     if conf and (conf["kind"] == "focus" or route.get("member_ids")):
         return conf["question"]
@@ -43,6 +54,20 @@ def fixed_reply(route, res):
     if res["query_type"] == "out_of_scope":
         return prompts.OUT_OF_SCOPE
     if res["no_members"]:
+        start = res.get("no_members_from") or {}
+        ids = [i for i in start.get("members") or [] if i in STORE_BY_ID()]
+        if len(ids) > 1 and start.get("fields"):
+            field = start["fields"][0]
+            attr = {"member_state": "member_state_name"}.get(field, field)
+            counts = {}
+            for i in ids:
+                v = STORE_BY_ID()[i].get(attr) or "unknown"
+                counts[v] = counts.get(v, 0) + 1
+            breakdown = ", ".join(f"{k} ({v})" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
+            wanted = (res.get("filters_used") or {}).get(field) or []
+            words = {"party": "is in", "ep_group": "is in the", "member_state": "is from", "tobacco_seat": "is in the tobacco group"}[field]
+            return prompts.NO_MEMBERS_IN_LIST.format(n=len(ids), listed="on that list" if len(ids) > 10 else "(" + ", ".join(STORE_BY_ID()[i]["name_en"] for i in ids) + ")",
+                                                     field_words=f"{words} {' / '.join(wanted)}", breakdown=breakdown)
         return prompts.NO_MEMBERS.format(who=describe_filters(res["filters_used"]))
     if not (res["passages"] or res["comments"] or res["members"] or res["table"]):
         if route.get("own_words"):   # what members themselves say: their tobacco records hold nothing on it (19 Nov)

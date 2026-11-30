@@ -36,7 +36,7 @@ from app.names import NOT_BARE, name_key, surname_parts  # noqa: E402
 from app.store import name_parts  # noqa: E402
 from eval_questions import FIXED_PREFIXES, carry, panel_history  # noqa: E402  (what the panel sends: the two newest lists, the newest sources)
 
-NO_MATCH = "No MEPs match"
+NO_MATCH = ("No MEPs match", "There are no", "None of the")
 WHO_FILTERS = ("party", "ep_group", "member_state", "tobacco_seat")
 
 
@@ -235,17 +235,22 @@ def votes_cases(store, n):
 
     def expected(files, final=True, where="", params=()):
         cond = " OR ".join("v.file LIKE %s" for _ in marks)
-        sql = (f"SELECT v.position, count(*) AS n FROM votes v JOIN members m USING (member_id) WHERE split_part(v.file, ' — ', 1) = ANY(%s) "
-               f"AND {'' if final else 'NOT '}({cond}){where} GROUP BY 1")
+        sql = (f"SELECT split_part(v.file, ' — ', 1) AS f, v.position, count(*) AS n FROM votes v JOIN members m USING (member_id) "
+               f"WHERE split_part(v.file, ' — ', 1) = ANY(%s) AND {'' if final else 'NOT '}({cond}){where} GROUP BY 1, 2")
         rows = store.pool.rows(sql, [files] + [f"%{x}%" for x in marks] + list(params))
-        return {r["position"]: r["n"] for r in rows}
+        # several files: per file and position ("file|position"), as the table splits them; one file: per position
+        return {(f"{r['f']}|{r['position']}" if len(files) > 1 else r["position"]): r["n"] for r in rows}
+    def members_on_all(pos, files):   # distinct MEPs (two files: one MEP can abstain on both)
+        cond = " OR ".join("v.file LIKE %s" for _ in marks)
+        return store.pool.rows(f"SELECT count(DISTINCT v.member_id) AS n FROM votes v WHERE split_part(v.file, ' — ', 1) = ANY(%s) AND ({cond}) "
+                               f"AND v.position = %s", [files] + [f"%{x}%" for x in marks] + [pos])[0]["n"]
     cases = []
     for key, (said, files) in VOTE_ASKED.items():
         cases.append({"kind": "how MEPs voted on a file", "note": said, "turns": [{"q": f"How did MEPs vote on {said}?", "positions": expected(files)}]})
         cases.append({"kind": "the amendments, when asked", "note": said, "turns": [
             {"q": f"How did MEPs vote on the amendments to {said}?", "positions": expected(files, final=False)}]})
-        cases.append({"kind": "how many abstained", "note": said, "turns": [
-            {"q": f"How many MEPs abstained on {said}?", "positions": expected(files)}]})
+        cases.append({"kind": "how many abstained", "note": said, "turns": [   # one position asked: those MEPs counted
+            {"q": f"How many MEPs abstained on {said}?", "table_members": members_on_all("abstention", files)}]})
         for state in ("Germany", "Italy", "Poland"):
             cases.append({"kind": "one member state's MEPs", "note": f"{state}, {said}", "turns": [
                 {"q": f"How did {adj[state]} MEPs vote on {said}?", "positions": expected(files, where=" AND m.member_state_name = %s", params=[state])}]})
@@ -255,6 +260,27 @@ def votes_cases(store, n):
         cases.append({"kind": "'why did … vote against' is the votes table", "note": said, "turns": [
             {"q": f"Why did the Renew MEPs vote against {said}?",
              "positions": expected(files, where=" AND m.ep_group = %s", params=["Renew Europe"])}]})
+        def members_on(pos, where="", params=()):
+            cond = " OR ".join("v.file LIKE %s" for _ in marks)
+            return store.pool.rows(f"SELECT count(DISTINCT v.member_id) AS n FROM votes v JOIN members m USING (member_id) WHERE "
+                                   f"split_part(v.file, ' — ', 1) = ANY(%s) AND ({cond}) AND v.position = %s{where}",
+                                   [files] + [f"%{x}%" for x in marks] + [pos] + list(params))[0]["n"]
+        if key != "tax":
+            cases.append({"kind": "a vote combined with a tobacco category", "note": f"against {said}, strong ties", "turns": [
+                {"q": f"Of the MEPs who voted against {said}, how many have strong tobacco industry ties?",
+                 "table_members": members_on("against", " AND m.tobacco_seat = %s", ["Industry ties · strong"])}]})
+            cases.append({"kind": "a vote combined with a tobacco category", "note": f"for {said}, strong ties", "turns": [
+                {"q": f"How many MEPs with strong industry ties voted for {said}?",
+                 "table_members": members_on("for", " AND m.tobacco_seat = %s", ["Industry ties · strong"])}]})
+            cases.append({"kind": "the MEPs who voted one way, listed", "note": f"Italian, for {said}", "turns": [
+                {"q": f"Which Italian MEPs voted for {said}?", "table_members": members_on("for", " AND m.member_state_name = %s", ["Italy"])}]})
+            cases.append({"kind": "the MEPs who voted one way, listed", "note": f"abstained, {said}", "turns": [
+                {"q": f"Which MEPs abstained on {said}?", "table_members": members_on("abstention")}]})
+        many = ["vote_file"] if len(files) > 1 else []
+        cases.append({"kind": "each group's votes, per position (and file)", "note": said, "turns": [
+            {"q": f"How did each EP group vote on {said}?", "table_keys": ["ep_group", "position"] + many}]})
+        cases.append({"kind": "each group's votes, per position (and file)", "note": f"member states, {said}", "turns": [
+            {"q": f"How did MEPs from each member state vote on {said}?", "table_keys": ["member_state", "position"] + many}]})
         cases.append({"kind": "commenters on the votes stay a comment search", "note": said, "turns": [
             {"q": f"What do commenters say about how MEPs voted on {said}?", "not_votes_table": True}]})
     by_kind = collections.defaultdict(list)
@@ -309,6 +335,20 @@ def shapes_cases(store, n):
         want = sorted(m["member_id"] for m in members if m["member_state_name"] == state and m["member_id"] in met)
         cases.append({"kind": "MEPs who met industry representatives", "note": state, "turns": [
             {"q": f"Which {adj[state]} MEPs met tobacco-industry representatives?", "no_met_only": True, "not_empty": bool(want)}]})
+    for g in groups[:5]:   # exclusions: every value but the one left out (the filters have no "not")
+        want = sorted(m["member_id"] for m in members if m["tobacco_seat"] == STRONG and m["ep_group"] != g)
+        cases.append({"kind": "an exclusion leaves the rest", "note": f"excluding {short(g)}", "turns": [
+            {"q": f"How many MEPs with strong tobacco industry ties are there per EP group, excluding the {short(g)}?", "effective": want}]})
+    for state in ("Hungary", "Italy", "Germany"):
+        cases.append({"kind": "an exclusion leaves the rest", "note": f"excluding {state}", "turns": [
+            {"q": f"Which MEPs with strong industry ties have the most analysed comments, excluding anyone from {state}?",
+             "effective": sorted(m["member_id"] for m in members if m["tobacco_seat"] == STRONG and m["member_state_name"] != state)}]})
+    for party in ("Lega", "FRATELLI D' ITALIA", "Prawo i Sprawiedliwość"):
+        ps = [m for m in members if m["party"] == party and m["tobacco_seat"] == STRONG]
+        if len(ps) >= 2:
+            cases.append({"kind": "'do the same for the other …' means the described MEPs", "note": party, "turns": [
+                {"q": f"What do commenters criticise {ps[0]['name_en']} for?", "members": [ps[0]["member_id"]]},
+                {"q": f"do the same for the other {party} MEPs with strong industry ties", "effective": sorted(m["member_id"] for m in ps[1:])}]})
     for topic in ("tobacco", "immigration", "energy prices"):
         for plat in ("Facebook", "X", "LinkedIn"):
             cases.append({"kind": "who posts most about a topic", "note": f"{topic} on {plat}", "turns": [
@@ -347,6 +387,35 @@ def parts_cases(store, n):
             "q": f"We're preparing for the excise talks and need the {adj[st_]} delegation: how many {adj[st_]} MEPs have strong industry "
                  f"ties? How many {adj[st_]} MEPs voted against the final text of the tobacco excise recast? And what do commenters say "
                  f"to {adj[st_]} MEPs about tobacco taxes?", "split_min": 3, "answer_has": [s_, a_], "max_s": 90}]})
+    by_kind = collections.defaultdict(list)
+    for c in cases:
+        by_kind[c["kind"]].append(c)
+    return [c for v in by_kind.values() for c in v[:n]]
+
+
+# ---------------------------------------------------------------- dead ends: an empty narrowing, a count a table can't take
+def deadends_cases(store, n):
+    members = store.members
+    adj = {s: a for a, s in (C["institution"].get("member_state_adjectives") or {}).items()}
+    short = lambda g: (re.search(r"\(([^()]+)\)\s*$", g) or [None, g.split()[0]])[1]   # noqa: E731
+    groups = list(C["parties"]["aliases"])
+    cases = []
+    for state in ("Italy", "Poland", "Sweden", "France", "Germany", "Czechia"):
+        base = [m for m in members if m["member_state_name"] == state and m["tobacco_seat"] == STRONG]
+        absent = [g for g in groups if not any(m["ep_group"] == g for m in base) and any(m["ep_group"] == g for m in members)]
+        if len(base) >= 2 and absent:
+            cases.append({"kind": "a list narrowed to nobody says what the list holds", "note": f"{state}, {short(absent[0])}", "turns": [
+                {"q": f"Which {adj[state]} MEPs have strong tobacco industry ties?", "effective": sorted(m["member_id"] for m in base)},
+                {"q": f"which of them are in the {short(absent[0])}?", "reply_starts": ("None of the",)}]})
+    pairs = [("Italy", "Poland"), ("Germany", "France"), ("Spain", "Portugal"), ("Sweden", "Denmark"), ("Greece", "Cyprus"), ("Czechia", "Slovakia")]
+    for a_, b_ in pairs:
+        cases.append({"kind": "a contradiction is said, never half-answered", "note": f"{adj[a_]} from {b_}", "turns": [
+            {"q": f"Which {adj[a_]} MEPs from {b_} have strong tobacco industry ties?", "reply_starts": ("No MEP is both",)}]})
+        cases.append({"kind": "'from' about something else is no contradiction", "note": f"{adj[a_]} MEPs, people from {b_}", "turns": [
+            {"q": f"Which {adj[a_]} MEPs met tobacco companies from {b_}?", "not_refused": True, "not_contradiction": True}]})
+    for g in groups[:6]:
+        for q in (f"How many {short(g)} MEPs are criticised on Facebook?", f"How many {short(g)} MEPs with tobacco evidence get mostly supportive comments?"):
+            cases.append({"kind": "a count no table takes is answered from the material", "note": q, "turns": [{"q": q, "not_refused": True}]})
     by_kind = collections.defaultdict(list)
     for c in cases:
         by_kind[c["kind"]].append(c)
@@ -417,12 +486,25 @@ def run_case(client, store, case, answers=False):
         if t.get("max_s") and (meta.get("timings_ms") or {}).get("total", 0) > t["max_s"] * 1000:
             bad.append(f"took {(meta.get('timings_ms') or {}).get('total') / 1000:.0f} s")
         tb = meta.get("table") or {}
+        if "table_keys" in t:
+            keys = set().union(*[set(r) for r in tb.get("rows") or [{}]])
+            if not set(t["table_keys"]) <= keys:
+                bad.append(f"the table should have {t['table_keys']}; it has {sorted(keys)} ({(tb.get('description') or 'no table')[:90]})")
+        if "effective_in" in t:
+            got = effective(store, fu)
+            if not set(got) <= set(t["effective_in"]) or len(got) < t.get("min_members", 1):
+                bad.append(f"should cover MEPs among {names(store, t['effective_in'])[:5]} (at least {t.get('min_members', 1)}); covered {len(got)} "
+                           + str(names(store, got)[:5]))
         if "table_members" in t and (tb.get("totals") or {}).get("members") != t["table_members"]:
             bad.append(f"the table should cover {t['table_members']} MEPs; totals {tb.get('totals')} ({(tb.get('description') or 'no table')[:120]})")
         if t.get("no_met_only") and any(str(x).startswith("Met ") for x in fu.get("tobacco_seat") or []):
             bad.append(f"the 'met only' category was stacked on: tobacco_seat={fu.get('tobacco_seat')}, evidence_types={fu.get('evidence_types')}")
-        if t.get("not_empty") and (fixed or "").startswith(("No MEPs match", "I found nothing")):
+        if t.get("not_empty") and (fixed or "").startswith(NO_MATCH + ("I found nothing",)):
             bad.append(f"found nobody: {fixed[:100]}")
+        if t.get("reply_starts") and not (fixed or "").startswith(t["reply_starts"]):
+            bad.append(f"should reply {t['reply_starts'][0]} …; got {(fixed or meta.get('answer') or '(an answer)')[:110]}")
+        if t.get("not_contradiction") and (fixed or "").startswith("No MEP is both"):
+            bad.append(f"read as a contradiction: {fixed[:90]}")
         if t.get("not_refused") and (fixed or "").startswith(("I can't give this number", "I found nothing")):
             bad.append(f"refused: {fixed[:100]}")
         if t.get("own_posts"):
@@ -430,7 +512,8 @@ def run_case(client, store, case, answers=False):
             if not own and not fixed:
                 bad.append(f"no own posts or platform cards from {t['own_posts']} among the sources")
         if "positions" in t:
-            got = {r.get("position"): r.get("n") for r in tb.get("rows") or [] if r.get("position")}
+            got = {(f"{r['vote_file']}|{r['position']}" if r.get("vote_file") else r.get("position")): r.get("n")
+                   for r in tb.get("rows") or [] if r.get("position")}
             if tb.get("target") != "votes" and "over votes" not in (tb.get("description") or ""):
                 bad.append(f"no votes table ({tb.get('description') or 'no table'}; type {meta.get('query_type')})")
             elif got != t["positions"]:
@@ -439,7 +522,7 @@ def run_case(client, store, case, answers=False):
             bad.append(f"a commenters' question became a votes table ({tb.get('description')[:100]})")
         if t.get("no_filters") and any(fu.get(k) for k in WHO_FILTERS):
             bad.append("a choice became a filter: " + ", ".join(f"{k}={fu[k]}" for k in WHO_FILTERS if fu.get(k)))
-        if (fixed or "").startswith(NO_MATCH):
+        if (fixed or "").startswith(NO_MATCH) and not t.get("reply_starts"):
             bad.append(f"fixed reply: {fixed[:120]}")
         out.append({"q": t["q"], "ok": not bad, "got": "; ".join(bad), "chose": names(store, chosen), "asked": names(store, offered),
                     "answer": (meta.get("answer") or "")[:3000] if answers else None, "ms": (meta.get("timings_ms") or {}).get("total"),
@@ -482,7 +565,7 @@ def report(what, cases, path):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["names", "lists", "votes", "dates", "shapes", "parts"])
+    ap.add_argument("what", choices=["names", "lists", "votes", "dates", "shapes", "parts", "deadends"])
     ap.add_argument("--n", type=int, default=12, help="at most this many cases per kind")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--answers", action="store_true", help="each turn with its real answer (~$0.025 a turn): follow-ups read what MAIA wrote")
@@ -492,7 +575,7 @@ if __name__ == "__main__":
     with TestClient(main.app, raise_server_exceptions=False, headers={"X-Auth-Roles": "eu-admin"}) as client:   # as eval_questions: the admin view (filters_used)
         store = main.STATE["store"]
         make = {"names": names_cases, "lists": lists_cases, "votes": votes_cases, "dates": dates_cases, "shapes": shapes_cases,
-                "parts": parts_cases}[a.what]
+                "parts": parts_cases, "deadends": deadends_cases}[a.what]
         cases = [dict(c, run=r + 1) for c in make(store, a.n) for r in range(a.repeat)]
         print(f"{len(cases)} cases, {sum(len(c['turns']) for c in cases)} turns", flush=True)
         done = []

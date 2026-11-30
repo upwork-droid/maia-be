@@ -24,7 +24,7 @@ from .answer import fixed_reply
 from .router import ADVICE
 
 WORDS_MIN = int(getattr(config, "PARTS_WORDS_MIN", 35))
-MAX_PARTS = 4
+MAX_PARTS = 6   # (4 lost the extra asks of an eight-point request, c-long-01, 28 Nov)
 START_BY_S = float(getattr(config, "PARTS_START_BY_S", 60))
 LISTED = "[Listed under this answer, in order:"
 SEVERAL = re.compile(r"\?[^?]{8,}\?|\(\s*[1-9a-d]\s*\)|(?:^|\s)[1-4][.)]\s|;\s|\b(?:firstly|secondly|thirdly)\b|\bas well as\b.*\?", re.S | re.I)
@@ -45,7 +45,9 @@ Rules:
   works", "who would a campaign hurt"): MAIA doesn't choose. Write instead the 2-4 BACKGROUND questions the data can answer that
   the user needs to decide themselves (for example how the MEPs concerned voted, their tobacco evidence, their roles or committees,
   what they say or post on the topic, how commenters react). Never write a part that asks MAIA to pick or rank people for a purpose.
-- At most 4 parts, in the order the user asked them. Never add topics the user didn't ask about (strategy background excepted).
+- At most 6 parts, in the order the user asked them. Asks that need the same data for the same MEPs go into ONE part ("their party,
+  group and committees"; "how they voted on the two files"). Never add topics the user didn't ask about (strategy background
+  excepted). An instruction about the answer's form (a table, a word limit, a memo) is not a part.
 Reply with JSON only."""
 
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["split", "parts"],

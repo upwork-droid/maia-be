@@ -302,7 +302,7 @@ def test_tobacco_topic_with_a_stance(ask):
 
 def test_no_members_and_unknown_names(ask):
     d = ask("Atlantis MEPs?")
-    assert d["answer"].startswith("No MEPs match") and "Atlantis" in d["answer"] and "['" not in d["answer"]
+    assert d["answer"].startswith("There are no") and "Atlantis" in d["answer"] and "['" not in d["answer"]
     d = ask("What do commenters say about John Smithers?")
     assert d["answer"].startswith("I couldn't find a member called")
     d = ask("What do commenters say about Jon Smith?")
@@ -322,10 +322,13 @@ def test_tables(ask, st):
     want = st.q("SELECT count(*) AS r, count(DISTINCT member_id) AS m FROM evidence WHERE evidence_type = 'Meeting: tobacco company'")[0]
     assert d["filters_used"]["evidence_types"] == ["Meeting: tobacco company"]   # not the trade associations' meetings
     assert d["table"]["totals"] == {"records": want["r"], "members": want["m"]}
-    d = ask("How did MEPs vote?")   # a vote question counts the final votes (27 Nov: all votes of all files were added together)
+    d = ask("How did MEPs vote?")   # the final votes, per file (27-28 Nov: all votes of all files were added together)
     final = " OR ".join("file LIKE ?" for _ in S.FINAL_VOTE_MARKS)
-    assert {r["position"]: r["n"] for r in d["table"]["rows"]} == {r["position"]: r["n"] for r in st.q(
-        f"SELECT position, count(*) AS n FROM votes WHERE {final} GROUP BY 1", [f"%{m}%" for m in S.FINAL_VOTE_MARKS])}
+    want = {(r["f"], r["position"]): r["n"] for r in st.q(f"SELECT split_part(file, ' — ', 1) AS f, position, count(*) AS n FROM votes "
+                                                          f"WHERE {final} GROUP BY 1, 2", [f"%{m}%" for m in S.FINAL_VOTE_MARKS])}
+    files = {f for f, _ in want}
+    got = {((r.get("vote_file") if len(files) > 1 else next(iter(files))), r["position"]): r["n"] for r in d["table"]["rows"]}
+    assert got == want
 
 
 def test_listed_members_evidence(ask):
@@ -618,6 +621,34 @@ FORBIDDEN = {"sentiment": ["overview", "counts", "evidence", "summary", "social"
              "date_from": ["overview", "counts", "summary", "social", "theme_stats"],
              "tobacco_side": ["overview", "counts", "summary", "social", "votes"], "strength": ["overview", "counts", "summary", "social", "votes"],
              "evidence_types": ["overview", "counts", "summary", "social", "votes"]}
+
+
+def test_no_leak_in_parts(c, st):
+    """A question in parts (app/parts.py) under every filter of the matrix: each part is its own route and search, so each
+    part's material is checked with the same independent reading (leaks) and the gate drops nothing. The parts are of different
+    kinds (a topic, members' opinion, a table) so the paths a long question takes are all crossed with the filters."""
+    q = "For the board: what do commenters say about Ukraine? And what are the members criticised for? And how many have strong ties?"
+    pieces = [{"question": "What do commenters say about Ukraine?", "uses_previous": False},
+              {"question": "What are the members criticised for?", "uses_previous": False},
+              {"question": "How many MEPs have strong industry ties?", "uses_previous": False}]
+    ROUTES[pieces[0]["question"]] = PATHS["_text_topic"]
+    ROUTES[pieces[1]["question"]] = PATHS["_text_opinion"]
+    PARTS[q] = pieces
+    bad = []
+    sendable = set(main.Filters.model_fields) | {"member_ids"}   # what the panel can send (no gender: the data has none)
+    for fname, (uf, srcs) in FILTERS.items():
+        if set(uf) - sendable:
+            continue
+        body = main.ChatIn(question=q, sources=srcs or "auto", filters={("member_id" if k == "member_ids" else k): v for k, v in uf.items()})
+        trace = {}
+        meta, fixed, _m, _t = c.portal.call(main.prepare, body, trace)
+        assert meta.get("query_type") == "parts", fname
+        for k, res in enumerate(trace["res"]["parts"], 1):
+            if res is None:
+                continue
+            found = leaks(st, res, uf, srcs or "auto") + [f"gate drop: {x["via"]}: {x["why"]}" for x in res.get("scope_drops") or []]
+            bad += [f"{fname} / part {k}: {x}" for x in found[:2]]
+    assert not bad, (len(bad), bad[:8])
 
 
 def test_final_text(c, st):

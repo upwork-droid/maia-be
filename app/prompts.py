@@ -69,6 +69,9 @@ context below. Rules:
   allows: how the MEPs voted, their tobacco evidence and its side and strength, their roles and committees, what they say and
   post, how commenters react, the arguments for and against. Group it so it can be used (e.g. by side, by group or by country).
   Never call a member or platform the best choice, the one to pick or the one that stands out for the user's purpose.
+- When the user asks for a table (or "columns", "side by side", "one row per …"), give it as a Markdown table with one header row,
+  under the summary, built only from the context's numbers and facts; a cell the context can't fill says "not in the data". The
+  user's other output instructions (a word limit, a memo, bullets, a number of points) are followed the same way.
 - Write for a reader who wants the overview first and the detail second. Shape every answer the same way:
   (1) **Summary**: at most 3 short sentences (about 60 words) that answer the question directly: the number, the overall picture, what stands out (e.g.
       "12 MEPs have mixed tobacco evidence, 7 of them in the EPP; most met tobacco companies but also spoke for smoking
@@ -221,7 +224,9 @@ OUT_OF_SCOPE = (f"I can only answer questions about what this dashboard holds on
                 f"tobacco evidence, what commenters say on their social media (on any topic), their {OWN_POST_WORDS} posts and their profile facts. "
                 "For example: \"Which EPP MEPs have strong tobacco industry ties?\" or \"What do commenters criticise the President of the "
                 "Parliament for?\" Choose \"Comments\" under \"Search in\" to search what commenters say about any topic.")
-NO_MEMBERS = "No MEPs match: {who}. Try again without one of these filters."
+NO_MEMBERS = "There are no {who} in the data (the count is 0)."
+# a narrowing of a list on screen that leaves nobody: what the list IS, instead of "try again without one of these filters"
+NO_MEMBERS_IN_LIST = "None of the {n} MEPs {listed} {field_words}: they are {breakdown}."
 
 
 JA_TEXT = re.compile(LANG["script_regex"])   # the local script (Japanese: hiragana, katakana, kanji)

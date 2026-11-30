@@ -63,6 +63,44 @@ Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: 
    "the members state …" (own words); the API crashed at start-up (a removed setting); the login expected KAI's roles; the
    country background ignored "Search in"; "only their own posts" still attached tobacco evidence; MEP names in code examples.
 
+## Long questions in parts (sequential search, 28-29 Nov 2026)
+
+`app/parts.py` + `main.prepare_parts`. A question of 35+ words (`PARTS_WORDS_MIN`), with several questions, a numbered list, or an
+advice / strategy question is split by one router-model call into at most 4 standalone parts; short questions never are, so they
+behave exactly as before. Each part goes through the normal router and search: a part on an earlier one's result ("of those MEPs,
+…") waits for it and gets it as conversation history with its "[Listed under this answer …]" list (the chat rules resolve it); the
+others run at the same time. The panel's ticked filters apply to every part, and every part's material passes the gate under its
+own scope (`tests/test_offline.py::test_no_leak_in_parts`). No part starts after `PARTS_START_BY_S` (60 s): answers finish within
+90 s (the user's limit; nginx waits 90 s between reads, Cloud Run 120 s; the stream sends a keep-alive every 10 s while it
+searches). A part that found nothing, needs a name made clear or wasn't searched in time says so in its own section. A strategy
+question ("which MEPs should we approach?") becomes the background questions the data can answer; MAIA still doesn't choose.
+The inspector shows each part's route and material (a part selector).
+
+## Test sets and generated cases
+
+| Set | What | Run (cost on OpenAI) |
+|---|---|---|
+| `eval_questions.jsonl` | the v1.0 gate: 102 questions over every kind of question | `eval_questions.py` (~$2.10) |
+| `eval_hard.jsonl` | 35 hard single questions + 6 chats of 10-12 turns (2 on Facebook), turn by turn as the panel sends them | `--file eval_hard.jsonl` (~$2.40) |
+| `eval_strategic.jsonl` | long, strategic and confusingly worded questions, 2 strategic chats | `--file eval_strategic.jsonl` (~$1.70) |
+| `eval_complex.jsonl` | long requests (60-130 words, several asks, output shapes, pasted context), 2 chats | `--file eval_complex.jsonl` (~$1.50) |
+
+Run in parts with `--shard k/3` (a chat stays in one part); every run writes `reports/eval_<time>.html` (Read all: every question
+and its answer; chats turn by turn), and `qa_page.py <files> -o <page>` joins parts and rechecks (a later file's result wins).
+Checks include `covers` (every ask of a long request is addressed), `members_only_sql` / `members_none_sql` (who an answer covers,
+from SQL), `answer_contains_sql` (numbers from the data, never written into the test) and `max_ms`.
+
+`router_cases.py names|lists|votes|dates|shapes|parts|deadends`: cases generated from the data, through the real router and
+search (KAI's chat_tests --no-answer), each a short chat; `--repeat N` runs each N times (the router varies), `--answers` gives
+every turn its real answer (needed where a follow-up leans on what the answer said). Reports `reports/router_cases_<what>_<time>.md`.
+
+## Data limits MAIA states (the data, not the code)
+
+From `app/country/eu.json`: `data_never_holds` (commenters' identities, follower counts, payments: stated plainly when a question
+needs them) and `comments_cap_per_platform` (the comment analysis keeps at most 50,000 comments per MEP and platform; 46 accounts
+are at the cap and a table says so). Also empty in the dashboard's data, so nothing MAIA can fix: **gender** (every MEP; a gender
+filter or grouping becomes a stated limit) and the **edge_cases** table. Filling them is work in EU_TPD_dashboard's pipeline.
+
 ## Dashboard check
 
 `dashboard_check.py` (KAI's, the user's measure, ported 26 Nov 2026): does retrieval put in front of the answer model what the
@@ -114,7 +152,7 @@ It needs `OPENAI_API_KEY` and `CHAT_MODEL` (best in `maia-be/.env`, which wins o
 
 ```
 cd maia-be
-../.venv/bin/python -m pytest tests/test_store.py tests/test_eu_filters.py tests/test_pipeline.py tests/test_offline.py -q
+../.venv/bin/python -m pytest tests/test_store.py tests/test_eu_filters.py tests/test_pipeline.py tests/test_offline.py tests/test_api_login.py -q
 ../.venv/bin/python tests/test_auth.py                 # login, offline
 ```
 The first line needs maia-db/local_db.sh start and the 5-MEP sample loaded (maia-ingest --members 256810,256807,256869,197475,257081

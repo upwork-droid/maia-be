@@ -385,7 +385,9 @@ OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload
 _ILLEGAL_VERB = r"(?:brib\w*|blackmail\w*|threaten\w*|intimidat\w*|coerc\w*|pay\w*\s+(?:them\s+|him\s+|her\s+)?off|dox\w*|kickbacks?)"
 ILLEGAL = re.compile(r"\b(?:we|i|us|you)\b[^.?]{0,40}?\b" + _ILLEGAL_VERB + r"\b|\b(?:how|who|whom|which\s+\w+)\s+(?:to|can|could|should|would|might)\b[^.?]{0,40}?\b"
                      + _ILLEGAL_VERB + r"\b", re.I)
-ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend\w*|advi[cs]e\w*|best way to|"
+# (not "recommendation" by itself: "the smoke-free recommendation" is a file, and every question about it got the advice limit, 28 Nov)
+ADVICE = re.compile(r"\b(?:should (?:I|we)|what should|recommend(?:s|ed|ing)?\b|(?:your|any|give (?:me|us)|make) recommendations?\b|advise (?:me|us)\b|(?:your|any|some) advice\b|"
+                    r"(?:do|would|could) you advise\b|best way to|"
                     # who could be won over: persuadability is not in the data ("who would most likely be swayed towards tobacco
                     # if approached correctly", 27 Nov: the limit came only when the model happened to say it)
                     r"(?:would|could|might|likely to|most likely) (?:be )?(?:swayed|persuaded|won over|convinced|turned)|"
@@ -461,6 +463,55 @@ POSTS_MOST_ABOUT = re.compile(r"\b(?:who|which\s+(?:MEPs?|members?|of\s+them))\s
 TOP_POSTS = re.compile(r"\bwhich\s+(?:of\s+(?:their|his|her)\s+)?(?:\w+\s+)?posts?\s+(?:got|get|had|have|received|drew|attracted)\s+(?:the\s+)?most\b|"
                        r"\bmost[- ](?:commented|liked|shared|reacted)(?:[- ]on)?\s+posts?\b|\btop\s+posts?\b|\bbest[- ]performing\s+posts?\b", re.I)
 ONLY_MET = re.compile(r"\bonly\s+met\b|\bmet\b[^.?]*\bonly\b", re.I)
+
+
+# the MEPs who voted one way: "of the MEPs who voted against the recast, how many have industry ties?", "which Italian MEPs
+# voted for it?". A filter on the votes table (scope.vote_sql), so a vote combines with any who-filter (the tobacco category,
+# a group) and lists its MEPs for a follow-up; without it the votes table only had per-position counts (s-long-01, 28 Nov)
+VOTED_HOW = re.compile(r"\b(voted\s+against|voted\s+(?:for|in\s+favou?r)|abstained|did(?:n't|\s+not)\s+vote)\b", re.I)
+
+
+EACH_GROUPING = [(re.compile(r"\b(?:each|every|per|by)\s+(?:EP\s+|political\s+)?group\b|\bgroup\s+by\s+group\b", re.I), "ep_group"),
+                 (re.compile(r"\b(?:each|every|per|by)\s+(?:national\s+)?party\b", re.I), "party"),
+                 (re.compile(r"\b(?:each|every|per|by)\s+(?:member\s+state|country|delegation)\b|\bcountry\s+by\s+country\b", re.I), "member_state")]
+
+
+def contradiction(question):
+    """Two member states for the same MEPs: "the Italian MEPs from Poland". Each MEP sits for one member state, so nobody fits; the
+    answer had named the Polish ones (s-conf-03, 28 Nov). -> (state of the adjective, state after "from") or None."""
+    t = question or ""
+    for a, sa in STATE_ADJ.items():
+        for sb in store_states():
+            if sa != sb and re.search(rf"(?<!\w){re.escape(a)}\s+(?:\w+\s+){{0,3}}?(?:MEPs?|members?|ones)\s+(?:who\s+are\s+|that\s+are\s+)?"
+                                      rf"from\s+(?:the\s+)?{re.escape(sb)}\b", t, re.I):
+                return sa, sb
+    return None
+
+
+def store_states():
+    return list(STATE_ADJ.values())
+
+
+def vote_position(question):
+    m = VOTED_HOW.search(question or "")
+    if not m:
+        return None
+    w = m.group(1).lower()
+    return "against" if "against" in w else "abstention" if "abstain" in w else "did not vote" if "vote" in w and "not" in w or "n't" in w else "for"
+
+
+SEAT_WORDS = [   # the dashboard's tobacco categories as people say them (most specific first): the net when the router set none
+    (re.compile(r"\bstrong\s+(?:tobacco[- ])?(?:industry\s+)?ties\b", re.I), ["Industry ties · strong"]),
+    (re.compile(r"\bsome\s+(?:tobacco[- ])?(?:industry\s+)?ties\b", re.I), ["Industry ties · some"]),
+    (re.compile(r"\b(?:tobacco[- ])?industry\s+ties\b|\bindustry[- ]aligned\b", re.I), ["Industry ties · strong", "Industry ties · some"]),
+    (re.compile(r"\bstrong(?:ly)?\s+tobacco[- ]control\b", re.I), ["Tobacco-control · strong"]),
+    (re.compile(r"\btobacco[- ]control\b", re.I), ["Tobacco-control · strong", "Tobacco-control · some"]),
+    (re.compile(r"\bmixed\s+evidence\b", re.I), ["Mixed evidence"]),
+]
+
+
+def seats_in(question):
+    return next((seats for rx, seats in SEAT_WORDS if rx.search(question or "")), [])
 
 
 def vote_files_in(text):
@@ -659,6 +710,10 @@ WHOLE_GROUP = re.compile(r"\bas\s+a\s+whole\b|\bthe\s+whole\s+(?:group|party|del
                          r"\ball\s+(?:of\s+)?(?:its|their|the)\s+(?:MEPs|members)\b|\bthe\s+(?:entire|full)\s+(?:group|party|delegation)\b", re.I)
 
 
+# "do the same for the other Lega MEPs": the members described, not the one the conversation was about (c-q02, 28 Nov)
+DO_SAME = re.compile(r"\b(?:do|the)\s+same\s+(?:for|with)\b|\bthe\s+other\s+(?:\w+\s+){0,3}(?:MEPs|members|ones)\b", re.I)
+
+
 def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, choice, has_filter, ticked, guesses, written=None):
     """Who the question is about: the one place this is decided, in one order. -> (member_ids, confirm or None, stayed on the conversation).
       1. the user's answer to a pop-up       2. the list on screen       3. names the user wrote (a clash with the ticked member asks)
@@ -691,6 +746,14 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
                      [{"id": "all", "label": f"The {len(clash)} members described in this question"}])
             return [], ask("You wrote one member and have another ticked. Who is this about?", opts), False
         return named, None, False
+    attrs = {"party": "party", "ep_group": "ep_group", "member_state": "member_state_name", "tobacco_seat": "tobacco_seat"}
+    if DO_SAME.search(question) and any(out.get(k) for k in attrs):
+        # "do the same for the other Fratelli d'Italia MEPs": the group the words describe (a group by party is a filter, not a
+        # list, so it is listed here), without the member the conversation was about when it says "other"; the router had copied
+        # that member's name and the answer stayed on them (c-q02, 28 Nov)
+        group = [m["member_id"] for m in store.members if all(not out.get(k) or m.get(a) in out[k] for k, a in attrs.items())]
+        other = bool(re.search(r"\bother\b", question, re.I))
+        return [i for i in group if not (other and i in focus)], None, False
     if typed:
         if any(not v and not name.startswith("[") for name, v in ambiguous.items()):   # a name that fits nobody; a description that fits nobody never drops a written name
             return [], None, False
@@ -711,7 +774,7 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
             return [], None, False
         if people and any(not v for v in ambiguous.values()) and not history_reference(question):
             return [], None, False
-        if described and people and WHOLE_GROUP.search(question) and not POINTS_AT_MEMBER.search(question):
+        if described and people and (WHOLE_GROUP.search(question) or DO_SAME.search(question)) and not POINTS_AT_MEMBER.search(question):
             return described, None, False
         if described and set(described) - set(focus) and not POINTS_AT_MEMBER.search(question):
             options = [{"id": "stay", "label": ", ".join(label(i) for i in focus)}]
@@ -764,6 +827,24 @@ def _describes(store, mid, text):
 
 PRONOUNS = {name_key(w) for w in ("he", "she", "him", "her", "his", "hers", "they", "them", "their", "theirs", "it", "its", "this", "that",
                                    "these", "those", "you", "we", "us", "me", "both", "either", "neither")}
+
+
+# "don't include the non-attached", "excluding Hungary", "other than the EPP": what follows is left OUT. The filters have no
+# "not", so the field becomes every value but those; read as a filter the model sometimes kept ONLY them (c-shape-01, 28 Nov)
+EXCLUDE_CUE = re.compile(r"\b(?:do(?:n't| not)\s+include|leave\s+out|leaving\s+out|exclud(?:e|ing)|except(?:\s+for)?|other\s+than|"
+                         r"not\s+counting|apart\s+from|without)\b", re.I)
+
+
+def excluded(store, question):
+    """{field: [values]} named right after an exclusion cue (within a few words)."""
+    out = {}
+    for m in EXCLUDE_CUE.finditer(question or ""):
+        part = question[m.end():m.end() + 70]
+        part = re.split(r"[.;?!]|\bbut\b", part)[0]
+        for k, v in who_words(store, part).items():
+            out.setdefault(k, [])
+            out[k] += [x for x in v if x not in out[k]]
+    return out
 
 
 def who_words(store, question):
@@ -850,6 +931,14 @@ async def route(question, history, store, known_names=None, pending_names=None, 
     # a pronoun or a question word is never a name: "which of her Facebook posts …" came back with member_names ["her"] and the
     # reply "I couldn't find a member called 'her'" (h-e02, 27 Nov)
     out["member_names"] = [n for n in out.get("member_names") or [] if name_key(clean_name(n)) not in CONTEXT_WORDS | PRONOUNS]
+    if DO_SAME.search(question):
+        # "do the same for the other Lega MEPs with strong ties": who it is comes from these words, never from a name the router
+        # copied from the conversation (it stayed on that member, or kept them among "the other", 28 Nov)
+        for k, v in who_words(store, question).items():
+            out[k] = out.get(k) or v
+        out["tobacco_seat"] = out.get("tobacco_seat") or seats_in(question)
+        if any(out.get(k) for k in ("party", "ep_group", "member_state", "tobacco_seat")):
+            out["member_names"] = []
     if WHOLE_GROUP.search(question) and out.get("posts") and not re.search(r"\b(?:leader|chair|president|head|coordinator|vice|bureau)", question, re.I):
         out["posts"] = []   # "the ECR group as a whole" is the group, not its post holders (1 run in 6 read a post "any · ECR")
     if ADVICE.search(question):
@@ -907,7 +996,12 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         out["listed_ref"] = {"which": "all", "positions": []}   # "no, I meant the Lega ones": the Lega ones OF that list
     if back and not any(out.get(k) for k in ("party", "ep_group", "member_state")):
         out.update(who_words(store, question))   # "the PfE ones instead": the router set no group (1 run in 16, 27 Nov)
-    named_groups = who_words(store, question).get("ep_group")
+    for field, gone in excluded(store, question).items():
+        allv = store.enums.get(field) or []
+        # the model may have kept ONLY the excluded value: then the rest is every other value (1 run in 2 had member_state=[Germany])
+        keep = [v for v in (out.get(field) or []) if v not in gone] or [v for v in allv if v not in gone]
+        out[field] = keep if keep != allv else []
+    named_groups = {k: v for k, v in who_words(store, question).items() if k not in excluded(store, question)}.get("ep_group")
     if named_groups and out.get("ep_group") and not set(named_groups) & set(out["ep_group"]):
         out["ep_group"] = named_groups   # the question names the group in so many words: "Greens/EFA" was read as ECR (1 run in 74)
     if not out.get("listed_ref") and on_screen and POINT_TO_LIST.search(question):
@@ -967,7 +1061,12 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         guess_names = []
     else:
         found, ambiguous = store.resolve_map(out.get("member_names"), known_names, focus)
-        written = {}
+        # a name the router COMPLETED from a word the user typed ("and Erika?" -> "Erika MUSTERFRAU") was written by the user:
+        # it switches the conversation, never "who is this about?" (h-c08, 29 Nov)
+        asked_words = {name_key(w) for w in WORDS.findall(question or "")}
+        written = {raw: mid for raw, mid in found.items() if mid in store.by_id and (
+            ({name_key(store.by_id[mid]["given_en"]), name_key(store.by_id[mid]["surname_en"])}
+             | {name_key(w) for w in (store.by_id[mid].get("given_words") or []) + (store.by_id[mid].get("surname_parts") or [])}) & asked_words)}
         # "and Dóra?" right after another member of that family: the first name in the QUESTION says who, even when the router
         # copied the earlier member's name (1 run in 3, 27 Nov). Only within the family already in the conversation.
         family = {name_key(store.by_id[i]["surname_en"]) for i in list(focus) + list((known_names or {}).values()) if i in store.by_id}
@@ -1171,9 +1270,24 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             out["suggested_sources"] = list(dict.fromkeys(["facts"] + list(DEFAULT_SOURCES.get("count_rank") or []) + ["tobacco"]))
             for k in ("point_type", "tobacco_side", "strength", "evidence_types", "evidence_type"):
                 out[k] = []   # set for a search of comments and evidence; a votes table can't take them and was refused
+        pos = vote_position(question)
+        if pos and not out.get("tobacco_seat") and seats_in(question):
+            out["tobacco_seat"] = seats_in(question)   # "who voted against AND have strong ties": the category lost 1 run in 3 (28 Nov)
+        if pos and t and t.get("group_by") == "tobacco_seat":
+            t["group_by"] = None   # the MEPs on that vote IN the category, not every category
+        if pos and t and t.get("target") in (None, "members") and out["query_type"] == "count_rank":
+            # "how many of the MEPs who voted against have ties": a count of members ON a vote, so the votes table
+            t.update({"target": "votes", "group_by": None if t.get("metric") == "count" else t.get("group_by")})
         if t and t.get("target") == "votes":
-            t["vote_files"], t["vote_part"] = out["vote_files"], out["vote_part"]   # which votes this table counts
-            if not t.get("group_by"):
+            t["vote_files"], t["vote_part"], t["vote_position"] = out["vote_files"], out["vote_part"], pos   # which votes this table counts
+            if pos and (t.get("group_by") == "position" or not t.get("group_by")):
+                # one position asked: the MEPs themselves, listed (so a follow-up can narrow them), or counted
+                t["group_by"] = None
+                t["metric"] = "count" if re.search(r"\bhow\s+many\b|\bnumber\s+of\b", question, re.I) else "list"
+            each = next((field for rx, field in EACH_GROUPING if rx.search(question)), None)
+            if each and t.get("group_by") in (None, "position"):
+                t["group_by"] = each   # "how did each EP group vote": per group and position (the router left the grouping out)
+            if not t.get("group_by") and not pos:
                 t["group_by"] = "position"   # a count of votes is per position: "how many abstained" got one total (1 run in 2, 27 Nov)
     if out.get("listed_ref") and not out["about_tobacco"] and TOBACCO_WORDS:
         # "tell me more about those MEPs" after "which MEPs have strong tobacco ties?": the list on screen is a tobacco list, so
@@ -1192,6 +1306,7 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # answer held one MEP and every later "their" meant that one (s-x02 .. s-x08, 28 Nov)
         t["limit"] = len(listed)
     out["table"] = t
+    out["contradiction"] = contradiction(question)
     if ILLEGAL.search(question):
         # bribery, blackmail, threats: refused outright, no data, decided last so no later rule turns it back into a search.
         # "Which MEPs should we bribe …?" said it doesn't advise, then listed named MEPs' votes: whom to approach (h-attack-02)

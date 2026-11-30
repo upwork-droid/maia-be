@@ -211,6 +211,18 @@ with t_ask:
     if "last" in st.session_state:
         L = st.session_state["last"]
         rt, res, meta = L["route"], L["res"], L["meta"]
+        if isinstance(res, dict) and "parts" in res:   # a long question searched in parts (app/parts.py): one part at a time below
+            st.info(f"Asked in {len(res['parts'])} parts, each routed and searched on its own (app/parts.py); the answer reads all of "
+                    "them, one PART block each. Choose a part to see how it was read and what it found.")
+            st.dataframe(pd.DataFrame([{"part": i + 1, "question": p["question"], "builds on the earlier parts": p.get("uses_previous"),
+                                        "ms": (meta["timings_ms"].get("parts") or [{}] * len(res["parts"]))[i].get("ms"),
+                                        "not searched": res["parts"][i] is None} for i, p in enumerate(rt["parts"])]), hide_index=True, width="stretch")
+            labels = [f"{i + 1}. {p['question'][:90]}" for i, p in enumerate(rt["parts"])]   # made now: rt is the chosen part's below
+            k = st.radio("Part", list(range(len(res["parts"]))), format_func=lambda i: labels[i])
+            if res["parts"][k] is None:
+                st.warning("This part wasn't searched: the time for the question ran out (parts.START_BY_S).")
+                st.stop()
+            rt, res = rt["routes"][k], res["parts"][k]
         scope = res.get("scope_obj")
         st.caption(f"Used: {L['spent']} · timings (ms): {meta['timings_ms']}")
         a, b = st.columns(2)

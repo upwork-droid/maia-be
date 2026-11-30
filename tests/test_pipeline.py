@@ -161,7 +161,10 @@ ADMIN = os.environ.get("MAIA_ADMIN_URL", "postgresql://postgres:maia-local@local
 def test_votes_table(st):
     f = R.build_scope(st, route(st, "count_rank"), {}, ["facts"]).f
     t = R.run_table(st, {"target": "votes", "metric": "count", "group_by": "position"}, f)
-    assert {r["position"]: r["n"] for r in t["rows"]} == {r["position"]: r["n"] for r in st.q("SELECT position, count(*) AS n FROM votes GROUP BY 1")}
+    got = {}
+    for r in t["rows"]:   # no file named: one row per file and position (28 Nov), added up here
+        got[r["position"]] = got.get(r["position"], 0) + r["n"]
+    assert got == {r["position"]: r["n"] for r in st.q("SELECT position, count(*) AS n FROM votes GROUP BY 1")}
     refused = R.run_table(st, {"target": "votes", "metric": "count"}, R.build_scope(st, route(st, "count_rank", platform=["X"]), {}, ["facts"]).f)
     assert "platform" in refused["not_applied"]   # a vote has no platform: the table is refused, never shown unfiltered
 

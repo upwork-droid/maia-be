@@ -37,6 +37,8 @@ Always: an LLM answer (not a fixed reply) must cite at least one source, and mus
   answer_not_contains  none of these strings appears (leaks: the instructions, admin fields)
   asks_first           a "which member do you mean?" (or another question back) instead of an answer
   max_ms               the whole turn takes at most this long
+  covers               {ask: [words]}: every ask of a long request is addressed (one of its words in the answer); the names of
+                       the asks missed are listed
 
 Chats (the hard set, eval_hard.jsonl): turns with the same "chat" run in order IN ONE CONVERSATION, as the panel sends them:
 the history holds MAIA's real earlier answers with the "[Listed under this answer …]" and "[Sources of this answer …]" lines,
@@ -64,7 +66,7 @@ os.environ.setdefault("CHAT_RETURN_CONTEXT", "1")   # keep what each answer was 
 from app import config, llm, main  # noqa: E402
 
 FIXED_PREFIXES = ("I can only answer", "Which member do you mean", "I couldn't find a member", "No member in the data matches",
-                  "No members match", "This is about", "I found nothing", "This covers", "Nothing in the comments",
+                  "No members match", "No MEPs match", "There are no", "None of the", "No MEP is both", "This is about", "I found nothing", "This covers", "Nothing in the comments",
                   "I can't give this number", "I can't tell which members", "I couldn't read the period", "Choose ")
 
 
@@ -192,6 +194,9 @@ def checks(item, d, store, with_answer=True):
             bad = (seen & allowed) if none else (seen - allowed)
             c(("none of the MEPs " if none else "every MEP meets ") + f"({e[key][:70]}…)", not bad,
               sorted(store.by_id[m]["name_en"] for m in bad if m in store.by_id)[:8])
+    if "covers" in e:
+        missed = [ask for ask, ws in e["covers"].items() if not any(plain(w).lower() in answer.lower() for w in ws)]
+        c(f"every ask addressed ({len(e['covers'])} asks)", not missed, "missed: " + "; ".join(missed))
     for s in e.get("answer_not_contains", []):
         c(f"answer does not contain '{s}'", plain(s).lower() not in answer.lower(), answer[:200])
     if e.get("asks_first"):

@@ -733,7 +733,7 @@ def run_table(store, spec, f):
     ranked_by = spec.get("order_by") if metric == "list" else None
     # every filter is applied there, and recorded. measure: what a sum or a ranking is computed from (a count ignores its order_by)
     if target == "votes":   # which votes the table counts: the spec's (router.py), for this table only
-        f = {**f, "vote_files": spec.get("vote_files") or [], "vote_part": spec.get("vote_part")}
+        f = {**f, "vote_files": spec.get("vote_files") or [], "vote_part": spec.get("vote_part"), "vote_position": spec.get("vote_position")}
     where, params, done = table_sql(target, f, ranked_by, measure=spec.get("order_by") if metric in ("sum", "list") else None)
     period = period_of(f)
     dated = "date" in done and target in ("evidence", "votes")   # the rows themselves have dates
@@ -771,11 +771,21 @@ def run_table(store, spec, f):
             cols.append(f"(SELECT COUNT(*) FROM members m2 WHERE {g2} = {g}) AS all_members")
         order = sum_name if t["sum"] and metric in ("sum", "list") else "n"
         sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g} ORDER BY {order} {direction} LIMIT {limit}"
+        many_files = target == "votes" and len([x for x in f.get("vote_files") or [] if x]) != 1
         if target == "votes" and gb in ("party", "ep_group", "member_state"):
             # votes per group are per position too: "which groups voted against?" got one number per group, for and against
             # added together (s-long-01, s-long-05, 28 Nov)
             cols.insert(1, "v.position AS position")
-            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g}, v.position ORDER BY {g}, n DESC LIMIT {max(limit, 300)}"
+            by, first = f"{g}, v.position", g
+            if many_files:   # and per file when the question covers several: never two files' votes added together
+                cols.insert(1, "split_part(v.file, ' — ', 1) AS vote_file")
+                by, first = f"split_part(v.file, ' — ', 1), {by}", f"split_part(v.file, ' — ', 1), {g}"
+            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {by} ORDER BY {first}, n DESC LIMIT {max(limit, 300)}"
+        elif target == "votes" and gb == "position" and many_files:
+            # "how did MEPs vote on the excise directive?" names two files: their final votes were added into one table (28 Nov)
+            cols.insert(0, "split_part(v.file, ' — ', 1) AS vote_file")
+            sql = (f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY split_part(v.file, ' — ', 1), {g} "
+                   f"ORDER BY split_part(v.file, ' — ', 1), n DESC LIMIT {max(limit, 60)}")
         total_rows = q(f"SELECT COUNT(DISTINCT {g}) AS k FROM {t['from']}{wsql}", params)[0]["k"]
         rows = q(sql, params)
     elif metric == "list":
@@ -1582,6 +1592,10 @@ async def retrieve(store, route, user_filters, requested_sources, ignore=(), mem
         route["scope_by_data"] = True
     if scope.ids == []:
         res["no_members"] = True
+        # what the empty scope started from: the members carried (a list on screen, the conversation's), and the who-fields that
+        # emptied it, so the reply says what the list holds (answer.fixed_reply)
+        res["no_members_from"] = {"members": list(scope.f.get("member_ids") or []),
+                                  "fields": [k for k in ("party", "ep_group", "member_state", "tobacco_seat") if scope.f.get(k)]}
         res["timings"]["sql"] = round((time.perf_counter() - t0) * 1000)
         return _finish(ctx)
     scope_ids = scope.named or (scope.ids if scope.ids and len(scope.ids) <= 40 else [])

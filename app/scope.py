@@ -239,6 +239,9 @@ def vote_sql(f, a="v"):
     if files:
         where.append(f"split_part({a}.file, ' — ', 1) IN ({','.join('?' * len(files))})")
         params += files
+    if f.get("vote_position") in ("for", "against", "abstention", "did not vote"):
+        where.append(f"{a}.position = ?")   # "the MEPs who voted against": one position (router.VOTED_HOW)
+        params.append(f["vote_position"])
     final = " OR ".join(f"{a}.file LIKE ?" for _ in FINAL_VOTE_MARKS)
     if FINAL_VOTE_MARKS and f.get("vote_part") == "final":
         where.append(f"({final})")
@@ -253,7 +256,12 @@ def votes_counted(f):
     """How a votes table's description names what it counts."""
     files = [x for x in f.get("vote_files") or [] if x in VOTE_FILES] or list(VOTE_FILES)
     part = {"final": "the final vote", "amendments": "the amendment and paragraph votes"}.get(f.get("vote_part"), "every vote (final and amendments)")
-    return f"{part} on " + "; ".join(files)
+    pos = f" (only the MEPs who voted {f['vote_position']})" if f.get("vote_position") in ("for", "against") else (
+        f" (only the MEPs recorded as '{f['vote_position']}')" if f.get("vote_position") else "")
+    # whose votes: maia-db holds the roll-call votes of the MEPs of the searched countries only, so a total here is not the
+    # plenary's (the country background has that): an answer gave the plenary's 439 for a table that said 202 (h-num-03, 29 Nov)
+    who = f"; covers only the MEPs of the {len(C['institution'].get('searched_countries') or [])} searched countries, not the whole plenary"
+    return f"{part} on " + "; ".join(files) + pos + who
 
 
 def read_votes(store, f, member_id):

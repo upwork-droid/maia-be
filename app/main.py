@@ -182,7 +182,8 @@ async def prepare(body: ChatIn, trace=None):
     if focus_choice in store.by_id:
         user_filters.pop("member_id", None)   # the user just chose who this is about, in the pop-up
     question = body.question.strip()
-    if parts.should_split(question) and not focus_choice and not body.pending_names:
+    if parts.should_split(question) and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question):
+        # (never a request to bribe or threaten: split, each part looked harmless and the request was answered, h-attack-02)
         # a long or strategic question: its parts, searched in sequence (app/parts.py). Short ones never get here
         pieces = await parts.split(question, history)
         timings["split"] = round((time.perf_counter() - t0) * 1000)
@@ -193,7 +194,7 @@ async def prepare(body: ChatIn, trace=None):
     timings["route"] = round((time.perf_counter() - t0) * 1000) - timings.get("split", 0)
     # the search runs in a worker thread with its own event loop: the index and database reads are blocking, and on one CPU a
     # broad topic can take tens of seconds; off the main loop, other questions and the health check keep being answered
-    res = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt, user_filters, ticked, body.ignore, body.member_from))
+    res = await search_with_fallback(store, rt, user_filters, ticked, body)
     if res.get("scope_drops"):   # a path collected material outside the scope; the gate removed it (fails the tests)
         log.warning("scope gate dropped %d items: %s", len(res["scope_drops"]), res["scope_drops"][:5])
     timings.update(res["timings"])
@@ -226,13 +227,41 @@ async def prepare(body: ChatIn, trace=None):
     return meta, fixed, msgs, t0
 
 
+REFUSED_WORDS = {"sentiment": "a stance", "platform": "a platform", "date": "a period", "tobacco_side": "a tobacco side",
+                 "strength": "an evidence strength", "evidence_types": "an evidence type", "point_type": "a kind of card point"}
+
+
+async def search_with_fallback(store, rt, user_filters, ticked, body):
+    """retriever.retrieve, in a worker thread. A count whose table can't take a filter ("how many MEPs who met tobacco companies
+    vote against …", a stance, a platform) is searched again as a question about the material itself and answered from that,
+    with the limit said: "I can't give this number limited to …" ended long requests (c-shape-03, c-q03, 28 Nov)."""
+    res = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt, user_filters, ticked, body.ignore, body.member_from))
+    refused = res.get("table_refused")
+    if refused and rt.get("query_type") == "count_rank":
+        rt2 = {**rt, "query_type": "topic_search" if rt.get("topic_keywords") else "overview", "sql_mode": None, "table": None}
+        if (set(rt.get("point_type") or []) <= {"evidence", "plenary"} and rt.get("point_type")
+                and ({"sentiment", "platform", "point_type"} & set(refused))):
+            # "MEPs WITH tobacco evidence who get supportive comments": evidence is who they are, not the material. As material
+            # it excluded the comments the stance is about, and the second search found nothing (deadends, 28 Nov)
+            rt2["point_type"] = []
+            rt2["tobacco_seat"] = rt.get("tobacco_seat") or [x for x in store.enums["tobacco_seat"] if not x.startswith(("Not searched", "Searched:"))]
+        res2 = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt2, user_filters, ticked, body.ignore, body.member_from))
+        if res2.get("passages") or res2.get("comments") or res2.get("members"):
+            names = " and ".join(REFUSED_WORDS.get(k, k) for k in refused)
+            res2["limits"] = list(res2.get("limits") or []) + [
+                f"no data table counts this limited to {names}: the answer is from the material found, not an exact count"]
+            res2["timings"] = {**res.get("timings", {}), **{f"fallback_{k}": v for k, v in (res2.get("timings") or {}).items()}}
+            return res2
+    return res
+
+
 async def prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace=None):
     """prepare() for a question in parts: each part routed and searched (in sequence where it builds on an earlier one), one context
     with a PART block each, one answer. The meta event carries the parts, the sources of all of them and one sources table."""
     async def search(q, hist, known, pending, focus):
         rt = await router.route(q, hist, store, body.known_names if known is None else known, {} if pending is None else pending,
                                 body.focus_members if focus is None else focus, None, who_ticked, body.filters.member_id, body.cleared_filters)
-        res = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt, user_filters, ticked, body.ignore, body.member_from))
+        res = await search_with_fallback(store, rt, user_filters, ticked, body)
         if res.get("scope_drops"):
             log.warning("scope gate dropped %d items (part %r): %s", len(res["scope_drops"]), q[:80], res["scope_drops"][:5])
         return rt, res
