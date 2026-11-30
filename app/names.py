@@ -57,7 +57,10 @@ CONTEXT_WORDS = {name_key(w) for w in CONTEXT_WORDS}
 
 
 class NameIndex:
-    def __init__(self, members):
+    def __init__(self, members, not_names=()):
+        # words that are never a bare or near-spelled name (the country's place words: "German MEPs" was read as an MEP whose surname
+        # is one letter off, 0.92 alike, 30 Nov); a full name still matches exactly
+        self.not_names = {name_key(w) for w in not_names}
         self.full, self.parts, self.surnames = (collections.defaultdict(list) for _ in range(3))
         self.given = set()
         self.japanese = {}
@@ -141,6 +144,8 @@ class NameIndex:
                 add(*hit.span(),len(WORDS.findall(raw)) > 1 or name_key(raw) in self.full)
         supplied_surnames = {name_key(clean_name(n).split()[-1]) for n in supplied or () if clean_name(n)}
         for i,key in enumerate(keys):
+            if key in self.not_names or (key.endswith('s') and key[:-1] in self.not_names):
+                continue
             if key in self.surnames:
                 first = preceding_given(i)
                 add(tokens[first].start(),tokens[i].end(),first != i)

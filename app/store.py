@@ -492,7 +492,9 @@ class Store:
             m["surname_ja"] = m["given_ja"] = ""
             # KAI's words, until the EU layer: the member state stands where KAI had the prefecture
             m["prefecture"], m["constituency"], m["pr_block"] = m["member_state_name"], None, None
-        self.names = NameIndex(self.members)
+        # never a name by itself: the member states and their adjectives (eu.json), in the singular and plural ("Germans")
+        adj = C["institution"].get("member_state_adjectives") or {}
+        self.names = NameIndex(self.members, not_names=list(adj) + list(adj.values()))
         self.evidence_types = [r["evidence_type"] for r in self.q(
             "SELECT DISTINCT evidence_type FROM evidence WHERE evidence_type IS NOT NULL")]
         self.enums = {

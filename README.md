@@ -98,8 +98,10 @@ every turn its real answer (needed where a follow-up leans on what the answer sa
 
 From `app/country/eu.json`: `data_never_holds` (commenters' identities, follower counts, payments: stated plainly when a question
 needs them) and `comments_cap_per_platform` (the comment analysis keeps at most 50,000 comments per MEP and platform; 46 accounts
-are at the cap and a table says so). Also empty in the dashboard's data, so nothing MAIA can fix: **gender** (every MEP; a gender
-filter or grouping becomes a stated limit) and the **edge_cases** table. Filling them is work in EU_TPD_dashboard's pipeline.
+are at the cap and a table says so). Also empty in the dashboard's data, so nothing MAIA can fix: the **edge_cases** table (work in
+EU_TPD_dashboard's pipeline). **Gender** comes from the European Parliament's open data since 30 Nov 2026 (EU_TPD_dashboard
+`1_social_media/mep_gender.py` -> build_map.py -> members.gender: 438 male, 280 female, 1 recorded as not known); router.py still
+turns a gender filter or grouping into a stated limit if the column is ever empty again.
 
 ## Dashboard check
 

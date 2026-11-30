@@ -706,8 +706,18 @@ def run_table(store, spec, f):
     if spec.get("metric") == "list" and spec.get("order_by") in STANCE_PCT and platforms_of(f):
         return platform_stance_table(store, spec, f)
     target = spec.get("target") if spec.get("target") in TARGETS else "members"
-    metric = spec.get("metric") if spec.get("metric") in ("count", "list", "sum") else "count"
+    metric = spec.get("metric") if spec.get("metric") in ("count", "list", "sum", "avg") else "count"
     target = table_target(store, target, f)   # make the table fit the question, whatever the router picked
+    # more member measures beside each MEP of a list ("for each, their share of critical comments and their evidence"): a list
+    # showed only the one it was ranked by, and the answer said the rest was "not shown" (c-shape-02, 30 Nov)
+    also = [k for k in dict.fromkeys(spec.get("also_show") or []) if k in MEMBER_STATS and k != spec.get("order_by")]
+    # an average of a member measure, per group or over all ("do women get more criticism than men?", "EPP or S&D?"): each MEP
+    # counts once, and how many have a value is said. Only over MEPs: over votes or evidence rows an MEP would count once per row
+    # (and the vote's own filters would be lost), so those stay counts (gender-01, 30 Nov)
+    measures = [k for k in dict.fromkeys([spec.get("order_by")] + also) if k in MEMBER_STATS] if metric == "avg" else []
+    averaged = metric == "avg" and target == "members" and bool(measures)
+    if metric == "avg" and not averaged:   # a count of those rows, without the measure (with it, the rule below made it a list of MEPs)
+        metric, spec["order_by"] = "count", None
     if target == "evidence" and spec.get("order_by") == "evidence_items" and metric == "list":
         spec["group_by"] = "member"   # ranking evidence means counting it per member
     if (target, spec.get("order_by")) in OWN_MEASURE:
@@ -721,8 +731,9 @@ def run_table(store, spec, f):
     if counted_groups and spec.get("order_by") in MEMBER_STATS:
         spec["order_by"] = None
     per_group = (spec.get("group_by") in ("party", "ep_group", "member_state") and spec.get("order_by") in GROUP_TOTALS
-                 and not counted_groups)
-    if spec.get("order_by") in MEMBER_STATS and (target != "members" or spec.get("group_by")) and not per_group and not counted_groups:
+                 and not counted_groups and not averaged)
+    if spec.get("order_by") in MEMBER_STATS and (target != "members" or spec.get("group_by")) and not per_group and not counted_groups \
+            and not averaged:
         target, metric = "members", "list"   # "most Instagram followers": rank the members table by that column
         spec["group_by"] = None
     t = TARGETS[target]
@@ -730,7 +741,9 @@ def run_table(store, spec, f):
         target, metric = "members", "list"
         t = {**TARGETS["members"], "sum": orders_expr(spec["order_by"], f), "sum_name": spec["order_by"]}
     limit = max(1, int(spec.get("limit") or 50) if spec.get("whole") else min(int(spec.get("limit") or 50), 100))
-    ranked_by = spec.get("order_by") if metric == "list" else None
+    # the measure a list ranks by, or an average averages: a stance asked with its own measure ("more criticised" + pct_critical) is
+    # that measure, not a filter the members table can't take (an average was refused and searched as material, 30 Nov)
+    ranked_by = spec.get("order_by") if metric in ("list", "avg") else None
     # every filter is applied there, and recorded. measure: what a sum or a ranking is computed from (a count ignores its order_by)
     if target == "votes":   # which votes the table counts: the spec's (router.py), for this table only
         f = {**f, "vote_files": spec.get("vote_files") or [], "vote_part": spec.get("vote_part"), "vote_position": spec.get("vote_position")}
@@ -762,7 +775,19 @@ def run_table(store, spec, f):
     totals = q(f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", params)[0]
 
     desc_note = ""
-    if g:   # grouped: always one aggregated row per group (count + members + sum), for lists too
+    if averaged:
+        avg_cols = [c for k in measures for c in (f"ROUND(AVG({orders_expr(k, f)})::numeric, 1) AS avg_{k}", f"COUNT({orders_expr(k, f)}) AS with_{k}")]
+        if g:
+            gb = spec["group_by"]
+            order = f"avg_{measures[0]} {direction} NULLS LAST" if spec.get("ranked") else f"members {direction}"
+            sql = f"SELECT {g} AS {gb}, COUNT(*) AS members, {', '.join(avg_cols)} FROM {t['from']}{wsql} GROUP BY {g} ORDER BY {order} LIMIT {limit}"
+            total_rows = q(f"SELECT COUNT(DISTINCT {g}) AS k FROM {t['from']}{wsql}", params)[0]["k"]
+        else:
+            sql, total_rows = f"SELECT COUNT(*) AS members, {', '.join(avg_cols)} FROM {t['from']}{wsql}", 1
+        rows = q(sql, params)
+        desc_note = (f" (average per MEP of {', '.join(measures)}: each MEP counts once; with_<measure> = the MEPs who have a value, "
+                     f"the others are left out of that average)")
+    elif g:   # grouped: always one aggregated row per group (count + members + sum), for lists too
         gb = spec["group_by"]
         cols = [f"{g} AS {gb}", "COUNT(*) AS n"] + (["COUNT(DISTINCT m.member_id) AS members"] if target != "members" and gb != "member" else []) + \
                ([f"SUM({t['sum']}) AS {sum_name}"] if t["sum"] else [])
@@ -789,7 +814,8 @@ def run_table(store, spec, f):
         total_rows = q(f"SELECT COUNT(DISTINCT {g}) AS k FROM {t['from']}{wsql}", params)[0]["k"]
         rows = q(sql, params)
     elif metric == "list":
-        cols = list(t["list"]) + ([f"{o} AS {spec['order_by']}"] if o and o not in t["list"] else [])
+        cols = list(t["list"]) + ([f"{o} AS {spec['order_by']}"] if o and o not in t["list"] else []) + \
+            [f"{orders_expr(k, f)} AS {k}" for k in also]
         if o and spec.get("order_by") not in TIE_STATS:
             # a ranking ranks only rows that have the value: NULLs sorted first (KAI, SQLite) made "who is the least criticised" list members
             # whose comments were never analysed (19 Nov). The rows left out are counted and said; the tie measures have their own rule
@@ -826,7 +852,8 @@ def run_table(store, spec, f):
         if target == "members" and 0 < (totals.get("members") or 0) <= COUNT_LISTS_MAX:
             # a short count also says WHO ("33 LDP members with strong ties": which?), so the answer can name them and a
             # follow-up ("tell me more about those members") has the list to refer to; the totals line stays the count
-            sql = f"SELECT {', '.join(t['list'])} FROM {t['from']}{wsql} ORDER BY {t.get('default_order') or 'm.people_index ASC'}"
+            sql = (f"SELECT {', '.join(list(t['list']) + [f'{orders_expr(k, f)} AS {k}' for k in also])} FROM {t['from']}{wsql} "
+                   f"ORDER BY {t.get('default_order') or 'm.people_index ASC'}")
             rows = q(sql, params)
             total_rows = len(rows)
         elif target in ("evidence", "votes") and 0 < (totals.get("members") or 0) <= COUNT_LISTS_MAX:
@@ -837,7 +864,7 @@ def run_table(store, spec, f):
             total_rows = len(rows)
     columns = list(rows[0].keys()) if rows else []
     used = filters_applied(f, done)
-    desc = (f"{'grouped by ' + spec['group_by'] if g else metric} over {target}"
+    desc = (f"{'grouped by ' + spec['group_by'] if g else metric} over {target}" + (", averages" if averaged and g else "")
             + (f", ordered by {spec.get('order_by')}" if o and metric == "list" and not g else "")
             + ("; filters: " + "; ".join(f"{k}={v}" for k, v in used.items()) if used else "; all members"))
     desc += desc_note

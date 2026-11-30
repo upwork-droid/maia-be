@@ -1,10 +1,12 @@
 """The answer step: one chat call over the numbered context, streamed token by token."""
 import re
+import unicodedata
 
 from . import config, llm, prompts
 from .shared import OWN_POST_WORDS, without_sources_line
 from .scope import describe_filters  # noqa: F401
 from .country import INST
+from .store import name_parts
 
 
 def STORE_BY_ID():
@@ -135,6 +137,26 @@ def cut_reason(info, text):
     if (info or {}).get("finish_reason") == "length":
         return "This answer is cut off: it reached the length limit for one answer. Retry, or ask for a part of it at a time."
     return None
+
+
+def named_first(text, rows):
+    """The sources table, the MEPs the answer names first (30 Nov): each row gets named true / false, and the named ones lead, each
+    group in its own order. The panel shows the named ones as the table and the rest under "Also read, not cited"; the "[Listed
+    under this answer …]" line of the next turn follows the same order, so "the first two" are the first two shown. The answers
+    cite no source numbers, so naming is the measure: the full name, or the surname when no other row has it. Unchanged: a
+    ranking (its order is the answer), and a table whose rows are all or none named (nothing to split)."""
+    if not rows or not text or any(r.get("rank") for r in rows):
+        return rows
+    # accents and apostrophes left out on both sides: the data writes "<NAME>A'" where an answer writes "<Name>à"
+    fold = lambda s: "".join(c for c in unicodedata.normalize("NFKD", s.lower()) if not unicodedata.combining(c) and c not in "'’`")  # noqa: E731
+    low = fold(text)
+    surname = {r["member_id"]: fold(name_parts(r["member"])[1]) for r in rows}
+    shared = {s for s in surname.values() if list(surname.values()).count(s) > 1}
+    said = lambda w: bool(w) and re.search(rf"(?<!\w){re.escape(w)}(?!\w)", low) is not None   # noqa: E731
+    out = [{**r, "named": said(fold(r["member"])) or (surname[r["member_id"]] not in shared and said(surname[r["member_id"]]))} for r in rows]
+    if all(r["named"] for r in out) or not any(r["named"] for r in out):
+        return rows
+    return [r for r in out if r["named"]] + [r for r in out if not r["named"]]
 
 
 def check_citations(text, sources):

@@ -368,6 +368,8 @@ async def chat(body: ChatIn, request: Request):
     out = {"answer": text, "answer_labeled": prompts.label_citations(text, meta["sources"]), "citations_used": used, **for_viewer(meta, request),
            "unverified_quotes": [] if fixed else quotes.unverified_quotes(text, verify.source_material(msgs)),
            "verification": verification, "cut_off": cut_off}
+    if not fixed and out.get("stakeholders"):   # the MEPs the answer names first (answer.named_first), as the stream's done event
+        out["stakeholders"] = answer.named_first(text, out["stakeholders"])
     if os.environ.get("CHAT_RETURN_CONTEXT") == "1":   # tests only (the eval's faithfulness judge): exactly what the answer model read
         out["context"] = "\n\n".join(m["content"] for m in msgs or [])
     return out
@@ -473,7 +475,10 @@ async def chat_stream(body: ChatIn, request: Request):
                        else "answered, source check not finished" if verification and verification.get("checked") is False else "answered")
             logged = True
             await log_question(request, body, meta, written, outcome)
+            # the sources table, the MEPs the answer names first (answer.named_first): the panel replaces the meta event's order
+            stake = meta.get("stakeholders") if fixed else answer.named_first(written, meta.get("stakeholders"))
             yield sse("done", {"citations_used": used, "unverified_quotes": unverified, "verification": verification, "cut_off": cut_off,
+                               "stakeholders": stake,
                                "timings_ms": {**meta["timings_ms"], "answer": t_answer, "verify": (verification or {}).get("ms", 0),
                                               "total": round((time.perf_counter() - t0) * 1000)}})
         except asyncio.CancelledError:

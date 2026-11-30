@@ -452,6 +452,49 @@ def topics_cases(store, n):
     return [c for v in by_kind.values() for c in v[:n]]
 
 
+# ---------------------------------------------------------------- tables: averages per group, more measures beside a list (30 Nov)
+def tables_cases(store, n):
+    """Expected numbers from SQL (each MEP once, members with a value only), never from the code under test."""
+    short = lambda g: (re.search(r"\(([^()]+)\)\s*$", g) or [None, g.split()[0]])[1]   # noqa: E731
+    adj = {s: a for a, s in (C["institution"].get("member_state_adjectives") or {}).items()}
+    def avg(col, by, where="TRUE", params=()):
+        return {r["g"]: float(r["a"]) for r in store.pool.rows(
+            f"SELECT {by} AS g, ROUND(AVG({col})::numeric, 1) AS a FROM members WHERE {where} AND {col} IS NOT NULL AND {by} IS NOT NULL "
+            f"GROUP BY {by}", list(params))}
+    STRONG_ = "Industry ties · strong"
+    cases = []
+    for q in ("Do female MEPs get more criticism than male MEPs?", "Are women MEPs criticised more than men, on average?",
+              "Compare the average share of critical comments for women and men MEPs."):
+        cases.append({"kind": "an average per group", "note": q, "turns": [{"q": q, "avg_of": ["pct_critical", "gender", avg("pct_critical", "gender")]}]})
+    pairs = [("European People's Party (EPP)", "Progressive Alliance of Socialists and Democrats (S&D)"),
+             ("Patriots for Europe (PfE)", "Renew Europe"), ("European Conservatives and Reformists (ECR)", "Greens/European Free Alliance (Greens/EFA)")]
+    for a_, b_ in pairs:
+        want = {k: v for k, v in avg("age", "ep_group").items() if k in (a_, b_)}
+        cases.append({"kind": "an average per group", "note": f"age, {short(a_)} vs {short(b_)}", "turns": [
+            {"q": f"Are {short(a_)} MEPs older on average than {short(b_)} MEPs?", "avg_of": ["age", "ep_group", want]}]})
+        want = {k: v for k, v in avg("pct_critical", "ep_group").items() if k in (a_, b_)}
+        cases.append({"kind": "an average per group", "note": f"criticism, {short(a_)} vs {short(b_)}", "turns": [
+            {"q": f"Do {short(a_)} MEPs get more criticism on average than {short(b_)} MEPs?", "avg_of": ["pct_critical", "ep_group", want]}]})
+    for st_a, st_b in (("Italy", "Germany"), ("Poland", "France"), ("Spain", "Czechia")):
+        want = {k: v for k, v in avg("pct_critical", "member_state_name").items() if k in (st_a, st_b)}
+        cases.append({"kind": "an average per group", "note": f"criticism, {st_a} vs {st_b}", "turns": [
+            {"q": f"Are {adj[st_a]} MEPs more criticised than {adj[st_b]} MEPs on average?", "avg_of": ["pct_critical", "member_state", want]}]})
+    for q, keys in (("List the ten MEPs with strong industry ties who get the most analysed comments, with each one's share of critical comments and number of evidence items.", ["comments_total", "pct_critical", "evidence_items"]),
+                    ("Rank the MEPs with strong tobacco industry ties by tie score, and for each give their share of critical comments.", ["tie_score", "pct_critical"]),
+                    ("Which Italian MEPs have the most analysed comments? Show their age as well.", ["comments_total", "age"]),   # (followers: empty in the data)
+                    ("Who are the youngest MEPs with strong industry ties, and how many analysed comments does each have?", ["age", "comments_total"])):
+        cases.append({"kind": "a list with more measures", "note": q, "turns": [{"q": q, "table_keys": keys}]})
+    for q, sql in (("How many female MEPs have strong tobacco industry ties?", "gender = 'Female' AND tobacco_seat = %s"),
+                   ("How many women MEPs are there?", "gender = 'Female'"),
+                   ("How many male MEPs have strong tobacco industry ties?", "gender = 'Male' AND tobacco_seat = %s")):
+        n_ = store.pool.rows(f"SELECT count(*) AS n FROM members WHERE {sql}", [STRONG_] if "%s" in sql else [])[0]["n"]
+        cases.append({"kind": "a count stays a count", "note": q, "turns": [{"q": q, "table_members": n_, "not_avg": True}]})
+    by_kind = collections.defaultdict(list)
+    for c in cases:
+        by_kind[c["kind"]].append(c)
+    return [c for v in by_kind.values() for c in v[:n]]
+
+
 def effective(store, fu):
     """Who a turn covers: its members (a list carried from the conversation), narrowed by every who-filter (as scope.py does)."""
     out = set(fu.get("member_ids") or store.by_id)
@@ -541,6 +584,13 @@ def run_case(client, store, case, answers=False):
             own = [x for x in meta.get("sources") or [] if x.get("point_type") == "own_posts" and x.get("platform") == t["own_posts"]]
             if not own and not fixed:
                 bad.append(f"no own posts or platform cards from {t['own_posts']} among the sources")
+        if "avg_of" in t:   # [measure, group, {group value: the average}]: the table's averages equal SQL's
+            col, gb, want = t["avg_of"]
+            got = {r.get(gb): float(r[f"avg_{col}"]) for r in tb.get("rows") or [] if r.get(f"avg_{col}") is not None and r.get(gb) is not None}
+            if {k: v for k, v in got.items() if k in want} != want:
+                bad.append(f"averages of {col} per {gb} should be {want}; got {got or 'no averages'} ({(tb.get('description') or 'no table')[:100]})")
+        if t.get("not_avg") and "average per MEP" in (tb.get("description") or ""):
+            bad.append(f"a count became an average ({(tb.get('description') or '')[:100]})")
         srcs = meta.get("sources") or []
         if "topics_all" in t:
             got = {x["id"] for x in srcs if x.get("category") == "post_topic"}
@@ -604,7 +654,7 @@ def report(what, cases, path):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["names", "lists", "votes", "dates", "shapes", "parts", "deadends", "topics"])
+    ap.add_argument("what", choices=["names", "lists", "votes", "dates", "shapes", "parts", "deadends", "topics", "tables"])
     ap.add_argument("--n", type=int, default=12, help="at most this many cases per kind")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--answers", action="store_true", help="each turn with its real answer (~$0.025 a turn): follow-ups read what MAIA wrote")
@@ -614,7 +664,7 @@ if __name__ == "__main__":
     with TestClient(main.app, raise_server_exceptions=False, headers={"X-Auth-Roles": "eu-admin"}) as client:   # as eval_questions: the admin view (filters_used)
         store = main.STATE["store"]
         make = {"names": names_cases, "lists": lists_cases, "votes": votes_cases, "dates": dates_cases, "shapes": shapes_cases,
-                "parts": parts_cases, "deadends": deadends_cases, "topics": topics_cases}[a.what]
+                "parts": parts_cases, "deadends": deadends_cases, "topics": topics_cases, "tables": tables_cases}[a.what]
         cases = [dict(c, run=r + 1) for c in make(store, a.n) for r in range(a.repeat)]
         print(f"{len(cases)} cases, {sum(len(c['turns']) for c in cases)} turns", flush=True)
         done = []

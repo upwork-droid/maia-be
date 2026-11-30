@@ -83,14 +83,15 @@ def _arr(enum=None):
 def schema(enums):
     table = {
         "type": "object", "additionalProperties": False,
-        "required": ["target", "metric", "group_by", "rank_by", "direction", "limit"],
+        "required": ["target", "metric", "group_by", "rank_by", "direction", "limit", "also_show"],
         "properties": {
             "target": {"type": "string", "enum": TABLE_TARGETS},
-            "metric": {"type": "string", "enum": ["count", "list", "sum"]},
+            "metric": {"type": "string", "enum": ["count", "list", "sum", "avg"]},
             "group_by": _nullable({"type": "string", "enum": GROUP_BY}),
             "rank_by": _nullable({"type": "string", "enum": ORDER_BY}),
             "direction": _nullable({"type": "string", "enum": DIRECTIONS}),
             "limit": {"type": "integer"},
+            "also_show": {"type": "array", "items": {"type": "string", "enum": ORDER_BY}},
         },
     }
     props = {
@@ -258,7 +259,7 @@ Return JSON only. Fields:
   when the question is explicitly open-ended ("before 2026", "since 2025"), or there is no requested period. A year naming a
   topic or law is not a collection-date filter ("the 2014 Tobacco Products Directive").
 - table (only when sql_mode = "table"): target members | evidence | themes | member_platforms | votes (roll-call votes on
-  tobacco files, MEPs of the searched countries: for / against / abstention / did not vote); metric count | list | sum;
+  tobacco files, MEPs of the searched countries: for / against / abstention / did not vote); metric count | list | sum | avg;
   group_by (party, ep_group, member_state, gender, tobacco_seat, sentiment, platform, member, evidence_type, position, file); rank_by (the
   column to sort by); direction; limit (<= 50). followers / posts / reactions are per platform: with a platform filter they
   count that platform, without one all platforms together.
@@ -272,6 +273,11 @@ Return JSON only. Fields:
   "How did German MEPs vote on the smoke-free recommendation?" = target votes, metric count, group_by position, member_state
   [Germany], topic_keywords ["smoke-free", "aerosol-free"]; "how did <MEP> vote on tobacco?" = member_facts for the MEP.
   "Who has the most Instagram followers" = target members, metric list, rank_by followers, highest_first, platform [Instagram].
+  metric avg = the AVERAGE of a member measure (rank_by names it), per group or over all, target members: "Do women get more
+  criticism than men?" = target members, metric avg, group_by gender, rank_by pct_critical, highest_first; "Are EPP or S&D MEPs
+  older?" = metric avg, group_by ep_group, ep_group [both], rank_by age. Never avg for "how many".
+  also_show = more member measures to show beside each MEP of a list ("for each, give their share of critical comments and
+  their evidence items" = also_show [pct_critical, evidence_items]), or more measures to average with metric avg; else [].
   Tobacco-tie rankings: rank_by tie_score (industry-aligned minus tobacco-control evidence items), target members, metric list:
   "most ties" = highest_first; "least ties / fewest ties / most against tobacco" = lowest_first. "Most tobacco-control evidence"
   = rank_by control_evidence, highest_first.
@@ -379,6 +385,7 @@ COMMENTERS = re.compile(r"\bcomment(?:s|ers?)?\b|" + _lang("commenter_words"), r
 # what a member POSTED (the text of their own posts): MAIA holds it for shared.OWN_POST_PLATFORMS; otherwise comments, counts, reactions.
 # Also "post(s) about" without a "what" ("which MEPs post about the Tusk government?", "who posts about energy on X?"): read as the
 # comment cards' posts_about, it searched no own post and no post topic (router_cases topics, 3 of 12, 30 Nov)
+COMMENTER_POINTS = {"praised", "criticised", "theme", "posts_about"}   # card points written from the comments (scope.SOCIAL_POINTS)
 OWN_POSTS = re.compile(r"\bwhat\b[^?]{0,80}?\b(?:post(?:ed)?|tweet(?:ed)?|upload(?:ed)?|shared?)\b|"
                        r"\b(?:post|tweet)(?:s|ed|ing)?\s+(?:(?:mostly|most|often|a\s+lot|regularly)\s+)?about\b|" + _lang("own_posts_words"), re.I)
 # advice ("what should I post", "who should I contact"): MAIA shows the data that bears on it, never the choice
@@ -1170,6 +1177,14 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # cards' summary, written from the comments. With Search in = posts it searched nothing at all (posts-04, 27 Nov). Their own
         # posts are searched whatever point type the router chose (none, or posts_about: 30 Nov)
         out["point_type"] = list(dict.fromkeys("own_posts" if x == "posts_about" else x for x in out.get("point_type") or []))
+        if out.get("sentiment") or set(out["point_type"]) & COMMENTER_POINTS:
+            # a stance and the commenters' card points are the commenters', never the MEP's posts (the gate drops every post under
+            # them): "show me some of those posts about <a topic of theirs>" was read as praise / criticism and found no post
+            # (router_cases topics, 4 of 12, 30 Nov). Their own posts on it instead
+            out["sentiment"] = []
+            out["point_type"] = list(dict.fromkeys([x for x in out["point_type"] if x not in COMMENTER_POINTS] + ["own_posts"]))
+            if out["query_type"] in ("public_opinion", "comment_examples"):
+                out["query_type"] = "topic_search" if out.get("topic_keywords") else "overview"
         if "posts" not in (out.get("suggested_sources") or []):
             out["suggested_sources"] = list(out.get("suggested_sources") or []) + ["posts"]
     if OWN_POSTS.search(question) and not COMMENTERS.search(question) and (written or OWN_GROUP.search(question)) \
@@ -1321,6 +1336,11 @@ async def route(question, history, store, known_names=None, pending_names=None, 
         # a named MEP's tobacco category is the answer, never a filter: "Does Jordan Bardella have ties to the tobacco industry?" set
         # tobacco_seat = strong + some, which removed Bardella himself ("No MEPs match", 27 Nov). The panel's own tick still applies
         out["tobacco_seat"] = []
+    if t and t.get("metric") == "avg" and out["query_type"] != "out_of_scope":
+        # an average is a number from the table, whatever the wording: read as "compare" (1 run in 2 for "are women criticised more
+        # than men, on average?") no table was computed and the answer had no number (router_cases tables, 30 Nov)
+        out["query_type"], out["sql_mode"] = "count_rank", "table"
+        t.update({"target": "members", "limit": int(t.get("limit") or 0) or 50})
     if out["query_type"] == "count_rank" and not t:
         t = {"target": "members", "metric": "count", "group_by": None, "order_by": None, "desc": True, "ranked": False, "limit": 20}
     if listed and t and t.get("ranked") and int(t.get("limit") or 0) < len(listed):

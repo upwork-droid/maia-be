@@ -109,7 +109,9 @@ def main():
               and any(e == "done" for e, _ in ev2), f"{s2:.1f} s, {len(meta2.get('parts') or [])} parts, {len(text2.split())} words")
         check("the keep-alive arrives while it searches (every 10 s)", keep2 >= 1 or s2 < 12, f"{keep2} keep-alive(s)")
 
-        listed = "; ".join(f"{i}. {x['member']}" for i, x in enumerate(meta.get("stakeholders") or [], 1))
+        # the order the panel shows once the answer is done (the MEPs it names first), as the panel's history line uses it
+        stake = next((d["stakeholders"] for e, d in ev if e == "done" and d.get("stakeholders")), None) or meta.get("stakeholders") or []
+        listed = "; ".join(f"{i}. {x['member']}" for i, x in enumerate(stake, 1))
         hist = [{"role": "user", "content": "How many EPP MEPs have strong tobacco industry ties?"},
                 {"role": "assistant", "content": text[:4000] + (f"\n\n[Listed under this answer, in order: {listed}]" if listed else "")}]
         ev3, _k, s3 = stream(c, {"question": "what do commenters criticise them for on Facebook?", "sources": "auto", "history": hist,

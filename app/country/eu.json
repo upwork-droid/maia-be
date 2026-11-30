@@ -14,7 +14,7 @@
     "analysed_members": 684,
     "searched_members": 373,
     "searched_countries": ["Germany", "Italy", "France", "Spain", "Poland", "Romania", "Czechia", "Greece", "Portugal", "Sweden", "Hungary", "Lithuania"],
-    "own_post_platforms": ["LinkedIn", "X", "Facebook"],
+    "own_post_platforms": ["LinkedIn", "X", "Facebook", "YouTube"],
     "comments_cap_per_platform": 50000,
     "data_never_holds": ["who the commenters are (no names, accounts or profiles: only what they wrote)",
                          "follower counts (the dashboard has none for any MEP on any platform)",

@@ -635,7 +635,7 @@ def test_no_leak_in_parts(c, st):
     ROUTES[pieces[1]["question"]] = PATHS["_text_opinion"]
     PARTS[q] = pieces
     bad = []
-    sendable = set(main.Filters.model_fields) | {"member_ids"}   # what the panel can send (no gender: the data has none)
+    sendable = set(main.Filters.model_fields) | {"member_ids"}   # what the panel can send (no gender control: the router sets it)
     for fname, (uf, srcs) in FILTERS.items():
         if set(uf) - sendable:
             continue
@@ -834,3 +834,19 @@ def test_own_post_platforms_said_the_same_everywhere():
     assert country.TOKENS["own_post_platforms"] == shared.OWN_POST_WORDS
     assert shared.OWN_POST_WORDS in prompts.OUT_OF_SCOPE and "{" not in prompts.OUT_OF_SCOPE
     assert shared.OWN_POST_WORDS in router.SYSTEM and shared.OWN_POST_WORDS in prompts.SYSTEM and shared.OWN_POST_WORDS in router.LIMIT_OWN_POSTS
+
+
+def test_sources_table_named_first():
+    """30 Nov: the MEPs the answer names lead the sources table, the rest go under "Also read, not cited" (the panel); a surname two
+    rows share counts only with the given name; a ranking keeps its order; nothing to split when all or none are named."""
+    from app import answer
+    rows = [{"member_id": "1", "member": "Erika MUSTERFRAU"}, {"member_id": "2", "member": "Jan NOVÁK"},
+            {"member_id": "3", "member": "Max BEISPIEL"}, {"member_id": "4", "member": "Ana BEISPIEL"}]
+    got = answer.named_first("Musterfrau and Novák post on energy. Beispiel too; Ana BEISPIEL said more.", rows)
+    assert [r["member_id"] for r in got] == ["1", "2", "4", "3"] and [r["named"] for r in got] == [True, True, True, False]
+    assert answer.named_first("nobody here", rows) is rows and answer.named_first("Musterfrau Novák Ana BEISPIEL Max BEISPIEL", rows) is rows
+    apos = [{"member_id": "1", "member": "Erika MUSTERFRAU"}, {"member_id": "5", "member": "Gianni ESEMPIA'"}]
+    got = answer.named_first("Gianni Esempià said so.", apos)   # an accent where the data writes an apostrophe
+    assert [(r["member_id"], r["named"]) for r in got] == [("5", True), ("1", False)]
+    ranked = [dict(r, rank=i) for i, r in enumerate(rows, 1)]
+    assert answer.named_first("Novák", ranked) is ranked

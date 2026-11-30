@@ -239,3 +239,30 @@ def test_specific_comments_first(st):
     got = R._query(st, R.COMMENTS, vec, {"member_id": {"$in": [m["member_id"] for m in st.members]}}, 30)
     keys = [p["distance"] + (0 if p["md"].get("tag_kind") == "S" else R.config.SPECIFIC_FIRST) for p in got]
     assert keys == sorted(keys) and {p["md"].get("tag_kind") for p in got} & {"S"}
+
+
+# ---------------------------------------------------------------- averages per group and more measures beside a list (30 Nov)
+def test_average_per_group(st):
+    """metric avg: each MEP counts once, those without a value are left out and counted (with_<measure>); the numbers are SQL's."""
+    t = R.run_table(st, {"target": "members", "metric": "avg", "group_by": "gender", "order_by": "pct_critical", "ranked": True, "desc": True}, {})
+    want = {r["g"]: (r["a"], r["w"], r["n"]) for r in st.pool.rows(
+        "SELECT gender AS g, ROUND(AVG(pct_critical)::numeric, 1) AS a, COUNT(pct_critical) AS w, COUNT(*) AS n FROM members GROUP BY gender")}
+    assert {r["gender"]: (r["avg_pct_critical"], r["with_pct_critical"], r["members"]) for r in t["rows"]} == want
+    assert "each MEP counts once" in t["description"]
+    whole = R.run_table(st, {"target": "members", "metric": "avg", "order_by": "age"}, {})["rows"][0]
+    assert (whole["avg_age"], whole["with_age"]) == tuple(st.pool.rows("SELECT ROUND(AVG(age)::numeric, 1) AS a, COUNT(age) AS w FROM members")[0].values())
+
+
+def test_average_never_over_votes(st):
+    """An average over vote rows would count an MEP once per vote and lose the vote's filters: a count of the votes instead."""
+    t = R.run_table(st, {"target": "votes", "metric": "avg", "group_by": "position", "order_by": "age"}, {})
+    assert t["description"].startswith("grouped by position over votes") and all("avg_age" not in r for r in t["rows"])
+
+
+def test_list_shows_more_measures(st):
+    """also_show: more member measures beside each MEP of a list, as SQL gives them."""
+    t = R.run_table(st, {"target": "members", "metric": "list", "order_by": "comments_total", "ranked": True, "desc": True,
+                         "also_show": ["pct_critical", "evidence_items"]}, {})
+    assert {"comments_total", "pct_critical", "evidence_items"} <= set(t["columns"])
+    sql = {r["name_en"]: (r["pct_critical"], r["evidence_items"]) for r in st.pool.rows("SELECT name_en, pct_critical, tobacco_evidence_items AS evidence_items FROM members")}
+    assert all((r["pct_critical"], r["evidence_items"]) == sql[r["name_en"]] for r in t["rows"])
