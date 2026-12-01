@@ -11,6 +11,7 @@ import collections
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -31,29 +32,40 @@ STATE = {}
 
 @asynccontextmanager
 async def lifespan(app):
+    t0 = time.perf_counter()
     if os.environ.get("MAIA_REQUIRE_LOGIN") == "1" and len(auth.settings().session_secret) < 32:   # set by deploy_cloudrun.sh
         raise RuntimeError("MAIA_REQUIRE_LOGIN=1 but SESSION_SECRET is missing or short: refusing to start without the login check")
     store = Store()
     STATE["store"] = store
     STATE["people_index"] = {m["member_id"]: m["people_index"] for m in store.members}
-    # warm-up: load both HNSW indexes now, so the first real question doesn't pay for it
-    for col in store.cols.values():
-        try:
-            col.peek(1)
-            col.query(query_embeddings=[[0.0] * (EMBED_DIMS - 1) + [1.0]], n_results=1)
-            if col.coarse:   # the size check's counts (per MEP and platform, per theme): read now, not on someone's first question
-                col._narrow({"platform": "x"})
-                col._narrow({"theme_key": ""})
-        except Exception as e:   # noqa: BLE001
-            log.warning("warm-up failed: %s", e)
-    log.info("ready: %s | maia-db | embeddings %s | chat %r", store.counts(), EMBED_MODEL, config.CHAT_MODEL)
-    STATE["own_posts"] = own_posts_check(store)
-    (log.info if STATE["own_posts"]["ok"] else log.error)("own posts: %s", STATE["own_posts"])
+    STATE["own_posts"] = None   # (warm_up fills it)
     STATE["usage"] = usage_store.get().check(require_mount=os.environ.get("USAGE_REQUIRE_MOUNT") == "1")
+    log.info("ready in %.1f s: %s | maia-db | embeddings %s | chat %r", time.perf_counter() - t0, store.counts(), EMBED_MODEL, config.CHAT_MODEL)
+    # the slow reads after the start, not before it: MAIA answers within ~2 s of starting (it took 52 s on Cloud SQL, 1 Dec 2026). A
+    # question in the first minute pays for what isn't loaded yet (slower, never wrong)
+    threading.Thread(target=warm_up, args=(store,), daemon=True, name="warm-up").start()
     (log.info if STATE["usage"]["ok"] else log.error)("question log: %s", STATE["usage"])
     log.info("login: %s", "the dashboard's cookie, checked on every /api/ call" if auth.settings().session_secret
              else "none (local run without SESSION_SECRET: every request passes)")
     yield
+
+
+def warm_up(store):
+    """After the start: load both HNSW indexes and read the size check's counts (per MEP and platform, per theme), so a question
+    doesn't pay for them; check the own-post platforms."""
+    t0 = time.perf_counter()
+    for col in store.cols.values():
+        try:
+            col.peek(1)
+            col.query(query_embeddings=[[0.0] * (EMBED_DIMS - 1) + [1.0]], n_results=1)
+            if col.coarse:
+                col._narrow({"platform": "x"})
+                col._narrow({"theme_key": ""})
+        except Exception as e:   # noqa: BLE001
+            log.warning("warm-up failed: %s", e)
+    STATE["own_posts"] = own_posts_check(store)
+    (log.info if STATE["own_posts"]["ok"] else log.error)("own posts: %s", STATE["own_posts"])
+    log.info("warm in %.0f s", time.perf_counter() - t0)
 
 
 def own_posts_check(store):
@@ -588,6 +600,10 @@ async def health(request: Request):
     store = STATE.get("store")
     if not store:
         return JSONResponse({"ok": False}, status_code=503)
+    try:   # the database answers (milliseconds): the check stays a real one without counting 12M rows (1 Dec 2026)
+        store.q("SELECT 1")
+    except Exception as e:   # noqa: BLE001
+        return JSONResponse({"ok": False, "error": f"database: {type(e).__name__}"}, status_code=503)
     counts = store.counts()
     # enabled: whether the person asking may use MAIA, so the panel shows the MAIA tab only to them (config.MAIA_ROLES). Without
     # SESSION_SECRET (a local run with no login) everyone may

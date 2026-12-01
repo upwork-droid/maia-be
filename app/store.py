@@ -472,7 +472,7 @@ class Store:
             raise RuntimeError("MAIA_DATABASE_URL is not set (maia_read's connection to maia-db)")
         self.pool = Pool(config.DATABASE_URL)
         self.cols = {name: Collection(self.pool, name, **spec) for name, spec in SEARCH.items()}
-        self._row_counts = None   # counts(), once
+
         self.has_comments = bool(self.q("SELECT 1 FROM comments_search LIMIT 1"))
         self.members = self.q(
             "SELECT member_id, people_index, name_en, name_ja, party, ep_group, member_state, member_state_name, "
@@ -520,12 +520,15 @@ class Store:
         return (await asyncio.to_thread(self.embedder, [text]))[0]
 
     def counts(self):
-        """Rows per searchable collection, counted once per start: counting the 12M comments takes ~25 s on Cloud SQL, and the panel's
-        status check (/api/health, on every page load) counted them each time, so MAIA appeared 25 s after every reload (1 Dec 2026).
-        A data load while the service runs shows in these numbers after its next start."""
-        if self._row_counts is None:
-            self._row_counts = {n: c.count() for n, c in self.cols.items()}
-        return self._row_counts
+        """Rows per searchable collection, as Postgres estimates them (pg_class.reltuples, kept by ANALYZE and autovacuum): instant.
+        Counting exactly read all 12M comments, ~25 s on Cloud SQL, and the panel's status check (/api/health, on every page load) did
+        it each time: MAIA appeared 25 s after every reload (1 Dec 2026). A table never analysed (-1) is counted exactly (small ones).
+        These are the TABLES' rows: a search view can hold fewer (cards_search: 15,774 of the 19,451 cards)."""
+        tables = {name: col.view.removesuffix("_search") for name, col in self.cols.items()}
+        est = {r["t"]: int(r["n"]) for r in self.pool.rows(
+            "SELECT relname AS t, reltuples AS n FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace "
+            "AND relname = ANY(%s)", [list(tables.values())])}
+        return {name: est[t] if est.get(t, -1) >= 0 else self.cols[name].count() for name, t in tables.items()}
 
     def build(self, key):
         r = self.q("SELECT value FROM build_info WHERE key = ?", (key,))

@@ -215,7 +215,9 @@ def test_app_imports_only_app():
 
 def test_health_and_filters(c, st):
     h = c.get("/api/health").json()
-    assert h["ok"] and h["cards"] == st.cols["cards"].count() and h["comments"] == st.cols["comments"].count() > 0
+    # the counts are Postgres's estimates (instant; an exact count of 12M comments took 25 s per page load, 1 Dec 2026)
+    near = lambda est, table: abs(est - st.q(f"SELECT count(*) AS n FROM {table}")[0]["n"]) <= 5   # noqa: E731  (the tables' rows)
+    assert h["ok"] and near(h["cards"], "cards") and near(h["comments"], "comments") and h["comments"] > 0
     f = c.get("/api/filters").json()
     assert len(f["members"]) == len(st.members) and sum(m["has_comments"] for m in f["members"]) == sum(bool(m["analysis_id"]) for m in st.members)
     assert f["platforms"] == ["Facebook", "Instagram", "X", "YouTube", "LinkedIn", "TikTok"] and f["member_states"] and f["ep_groups"]
