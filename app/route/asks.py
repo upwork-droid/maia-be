@@ -1,0 +1,90 @@
+"""What the question asks, one ask per thing it wants (router refactor phase 4, 1 Dec 2026).
+
+The AI reads the asks (router.SYSTEM: `asks`); this stage checks them against what MAIA can do (SUPPORTED, the one list of what
+exists) and never takes the AI's "answerable" for a capability or a grouping MAIA doesn't have. Long questions with several asks
+were read as one search with one kind of answer, and the other asks got nothing ("What was found does not show …", s-long-01,
+c-q03): main.prepare now searches each ask in its own part, and the completeness gate says which ask found nothing.
+A recorded reading without `asks` (or the fallback route) has none: every later step then behaves as before.
+"""
+from .reading import Fields
+
+MATERIALS = ("votes", "comments", "own_posts", "evidence", "facts")       # what an ask's answer is made of
+CAPABILITIES = ("members_table", "votes_table", "topic_counts", "material_search", "member_facts")   # the schema's words
+GROUPINGS = ("ep_group", "member_state", "party", "platform", "member", "gender")                    # the schema's words
+REFERS = ("none", "all", "some", "rest")
+MAX_ASKS = 6   # as parts.MAX_PARTS: more asks than that are not searched one by one
+
+# What MAIA can do: each capability -> the materials it answers from and the groupings it can split by (None = no grouping;
+# a capability whose "group_by" is None is a search, which has no grouping: the reading's is dropped, never refused). The one
+# place this is written: a capability or grouping missing here is not answerable, whatever the reading says.
+SUPPORTED = {
+    "members_table": {"materials": {"facts", "evidence", "comments", "own_posts"},
+                      "group_by": {None, "ep_group", "member_state", "party", "gender", "member", "platform"}},
+    "votes_table": {"materials": {"votes"}, "group_by": {None, "ep_group", "member_state", "party", "gender", "member"}},
+    # (retriever.topic_mentions_table: comments and own posts hold text; votes and the facts table don't)
+    "topic_counts": {"materials": {"comments", "own_posts"}, "group_by": {None, "ep_group", "member_state", "party", "platform", "member"}},
+    "material_search": {"materials": set(MATERIALS), "group_by": None},
+    "member_facts": {"materials": set(MATERIALS), "group_by": None},
+}
+WORDS = {"members_table": "count or rank members", "votes_table": "count votes", "topic_counts": "count the comments or posts on a topic",
+         "material_search": "search", "member_facts": "look up member facts"}
+GROUP_WORDS = {"ep_group": "EP group", "member_state": "member state", "party": "national party", "platform": "platform",
+               "member": "member", "gender": "gender"}
+MATERIAL_WORDS = {"votes": "votes", "comments": "comments", "own_posts": "own posts", "evidence": "tobacco evidence", "facts": "member facts"}
+
+
+def checked(ask, n, question):
+    """One ask from the reading -> the normalised ask, its answerable and why decided by SUPPORTED. n: its place (0 = first)."""
+    a = ask if isinstance(ask, dict) else {}
+    text = a.get("text") if isinstance(a.get("text"), str) and a["text"].strip() else question
+    material = a.get("material") if a.get("material") in MATERIALS else None
+    cap = a.get("capability")
+    group = a.get("group_by") if a.get("group_by") else None
+    if cap == "members_table" and material == "votes":
+        cap = "votes_table"   # how members voted, counted, is the votes table (shape.votes builds it)
+    if cap == "votes_table":
+        material = "votes"
+    if cap == "topic_counts" and not group:
+        # a count with nothing to group by is not a count: "do MEPs with strong ties ever post about tobacco?" came back as a topic
+        # count, was then refused ("nothing to count"), and the answer opened "MAIA can't answer" over the right posts (1 Dec
+        # 2026). A capability that doesn't fit falls back to the one that does; "can't" is only for an ask nothing serves
+        cap = "material_search"
+    why = a.get("why") if isinstance(a.get("why"), str) and a["why"].strip() else None
+    answerable = a.get("answerable") is not False
+    if not answerable:
+        why = why or "the data doesn't hold what this asks"
+    elif cap not in SUPPORTED:
+        answerable, why = False, f"MAIA has no way to answer this ({cap or 'no capability'} is not something it can do)"
+    elif material is None or material not in SUPPORTED[cap]["materials"]:
+        answerable, why = False, (f"MAIA can't {WORDS[cap]} from {MATERIAL_WORDS.get(material, 'this material')}"
+                                  + (": topics are counted in comments and the MEPs' own posts only" if cap == "topic_counts" else ""))
+    elif SUPPORTED[cap]["group_by"] is None:
+        group = None   # a search has no grouping
+    elif group not in SUPPORTED[cap]["group_by"]:
+        answerable, why = False, f"MAIA can't {WORDS[cap]} by {GROUP_WORDS.get(group, str(group))}"
+    if answerable:
+        why = None
+    refers = a.get("refers_to_list") if a.get("refers_to_list") in REFERS else "none"
+    return {"text": text.strip(), "material": material, "capability": cap if cap in CAPABILITIES else None, "group_by": group,
+            "refers_to_list": refers, "uses_previous": bool(a.get("uses_previous")) and n > 0, "answerable": answerable, "why": why}
+
+
+# ---------------------------------------------------------------- the stage's step (router.STEPS)
+
+def reading(r):
+    """The asks, checked (after material.reading: a topic count needs the topic's words). Tells the later stages what the first
+    answerable ask is: its material and capability (the material and the kind of answer: material.own_posts, shape.kind,
+    shape.votes), a topic count (shape builds its table) or "the rest" of the list on screen (who decides it)."""
+    out = Fields("asks", r.out)
+    asks = [checked(a, n, out["standalone_question"] or r.question) for n, a in enumerate((out.get("asks") or [])[:MAX_ASKS])]
+    for a in asks:
+        if a["capability"] == "topic_counts" and a["answerable"] and not out.get("topic_keywords"):
+            # no topic words to count (a tobacco question carries tobacco as a flag, not as words): the material is searched
+            # instead, never refused (the same fallback as above)
+            a["capability"], a["group_by"] = "material_search", None
+    out["asks"] = asks
+    first = next((a for a in asks if a["answerable"]), None)
+    r.ask, r.ask_materials = first, {a["material"] for a in asks if a["answerable"] and a["material"]}
+    r.count_ask = first if first and first["capability"] == "topic_counts" else None
+    r.rest = bool(asks) and asks[0]["refers_to_list"] == "rest"
+    return out

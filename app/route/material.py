@@ -1,0 +1,155 @@
+"""The material a question asks for: sources, kinds of points, stance, platform, own words, tobacco, topic words, evidence.
+Moved from app/router.py (1 Dec 2026, router refactor phase 2)."""
+import re
+
+from ..shared import earlier_source_ids
+from .patterns import COMMENTER_POINTS, COMMENTERS, DEFAULT_SOURCES, OWN_WORDS, SPEECH_WORDS, TOBACCO_WORDS, TOPIC_FAMILIES
+from .reading import OWNER, Fields
+
+
+def expand_families(kws):
+    """Add a whole product family when any topic word belongs to (or contains a name from) it."""
+    low = [k.lower() for k in kws]
+    out = list(kws)
+    for fam in TOPIC_FAMILIES:
+        names = [n.lower() for n in fam]
+        if any(n in k for k in low for n in names):
+            out += [n for n in fam if n.lower() not in low and n not in out]
+    return out
+
+
+def specific_keywords(kws):
+    """Drop an ENGLISH keyword that is only a part of another, more specific one: "fire" next to "forest fire" would match every
+    "fire" (the translation turns cheers, idioms and "fire them" into "fire"), "capital" next to "second capital" every capital.
+    Japanese terms are kept even when broad (火災 next to 林野火災): the Japanese original doesn't merge senses like the translation,
+    and the relevance check removes the rest. Decided from the list itself, not the wording."""
+    low = [k.lower() for k in kws]
+    return [k for k, lk in zip(kws, low)
+            if not (re.search(r"[a-z]", lk) and any(lk != o and re.search(r"(?<![a-z])" + re.escape(lk) + r"(?![a-z])", o) for o in low))]
+
+
+def _side_fits_evidence(store, types, sides):
+    """A tobacco_side that no record of these evidence types has would return nobody (e.g. the tobacco-control group's lists, whose
+    members are all industry-aligned): checked against the data, not the wording."""
+    if not types or not sides:
+        return sides
+    have = {r["tobacco_side"] for r in store.q(f"SELECT DISTINCT tobacco_side FROM evidence WHERE evidence_type IN "
+                                                f"({','.join('?' * len(types))})", types)}
+    return [s for s in sides if s in have]
+
+
+# ---------------------------------------------------------------- the stage's steps (router.STEPS), in the order route() runs them
+
+def reading(r):
+    """The material as the question itself asks for it: tobacco, the topic words, the kinds of points, their own words."""
+    out, question = Fields("material", r.out), r.question
+    out["about_tobacco"] = out.get("about_tobacco") is True
+    out["topic_keywords"] = expand_families(specific_keywords([k.strip() for k in out.get("topic_keywords") or []
+                                                                if isinstance(k, str) and len(k.strip()) >= 2][:15]))
+    if set(out.get("point_type") or []) == {"evidence"}:
+        # a member's tobacco evidence includes their plenary speech records (the dashboard lists them with the rest): "evidence" alone
+        # dropped them in 5 of 30 dashboard questions (KAI, 19 Nov)
+        out["point_type"] = ["evidence", "plenary"]
+    # what members themselves said: the AI's flag, OR (deterministic) the question's words: a saying verb after a group noun, "in the
+    # news", never about commenters; Diet speeches chosen alone count too. The AI's reading varied run to run (19 Nov)
+    speeches_only = set(out.get("point_type") or []) == {"plenary"} and bool(SPEECH_WORDS.search(question))
+    out["own_words"] = (out.get("own_words") is True or set(out.get("point_type") or []) == {"plenary"}
+                        or bool(OWN_WORDS.search(question) and not COMMENTERS.search(question)))
+    if out["own_words"]:
+        # what members themselves say = their statements on record, for any topic: the WHOLE tobacco evidence (Diet speeches, news,
+        # survey and caucus records). "What they post about" is written from the COMMENTS: reading "what the Diet members say" as that
+        # switched the evidence off and missed statements in the database; "Diet members" read as Diet speeches dropped the news
+        # (19 Nov). Speeches alone only when asked for. A new search, not an explanation of the earlier answer; a topic other than
+        # tobacco goes through the topic search (every record on it, by word and by meaning: shape.reading)
+        out["point_type"] = ["plenary"] if speeches_only else ["evidence", "plenary", "own_posts"]   # their own posts are their words too
+        if not SPEECH_WORDS.search(question):   # an evidence kind "plenary speech" from "what the MEPs say" narrowed it the same way
+            out["evidence_type"] = [k for k in out.get("evidence_type") or [] if not re.search(r"speech|\bplenary\b", k, re.I)]
+        out["about_earlier_answer"] = None
+    if out.get("explain_listed_members") not in (True, False):
+        out["explain_listed_members"] = None
+    return out
+
+
+def evidence(r):
+    """The evidence kinds the question names, matched to the data's (and the record side that fits them)."""
+    out, store = Fields("material", r.out), r.store
+    if r.again.get("evidence_type") not in (None, []):
+        out["evidence_type"] = r.again["evidence_type"]   # the question read again, alone (who.read_again)
+    kws = [k for k in out.get("evidence_type") or [] if isinstance(k, str) and k.strip()]
+    types = store.match_evidence_types(kws)   # the router's words -> the exact values, used by SQL and Chroma
+    out["evidence_types"] = types
+    out["tobacco_side"] = _side_fits_evidence(store, types, out.get("tobacco_side") or [])
+    r.evidence_words = kws
+    return out
+
+
+def own_posts(r):
+    """A question whose ask is the members' own posts: their own posts, never the commenters' summary of them. Decided by the
+    first ask's material (asks.reading), not by words: the word rules for it (OWN_POSTS, POSTS_MOST_ABOUT) caught "What share of
+    MEPs …" and "What post does X hold?" and missed new wordings (router refactor phase 4, 1 Dec 2026)."""
+    out = Fields("material", r.out)
+    if r.ask and r.ask["material"] == "own_posts":
+        # "what do MEPs post about?" is their own posts, which MAIA holds (shared.OWN_POST_PLATFORMS); posts_about is the comment
+        # cards' summary, written from the comments. With Search in = posts it searched nothing at all (posts-04, 27 Nov). Their own
+        # posts are searched whatever point type the router chose (none, or posts_about: 30 Nov)
+        out["point_type"] = list(dict.fromkeys("own_posts" if x == "posts_about" else x for x in out.get("point_type") or []))
+        if "own_posts" not in out["point_type"] and out["point_type"]:
+            out["point_type"] = out["point_type"] + ["own_posts"]   # a kind of point named with it ("who posts most about X")
+        if out.get("sentiment") or set(out["point_type"]) & COMMENTER_POINTS:
+            # a stance and the commenters' card points are the commenters', never the MEP's posts (the gate drops every post under
+            # them): "show me some of those posts about <a topic of theirs>" was read as praise / criticism and found no post
+            # (router_cases topics, 4 of 12, 30 Nov). Their own posts on it instead (the kind of answer: shape.kind)
+            out["sentiment"] = []
+            out["point_type"] = list(dict.fromkeys([x for x in out["point_type"] if x not in COMMENTER_POINTS] + ["own_posts"]))
+            r.posts_not_comments = True
+        if "posts" not in (out.get("suggested_sources") or []):
+            out["suggested_sources"] = list(out.get("suggested_sources") or []) + ["posts"]
+    return out
+
+
+def sources(r):
+    """A tobacco list's follow-up (now that who has settled the list), the sources the kind of answer suggests (shape has
+    settled it), and the material of a count the posts answer."""
+    out, history = Fields("material", r.out), r.history
+    # (decided here, once who has settled the list and before the sources, the table and the votes read it: set after them, it
+    # had changed none of their decisions, 1 Dec 2026. The question's own reading (shape.reading) uses the AI's flag)
+    if out.get("listed_ref") and not out["about_tobacco"] and TOBACCO_WORDS:
+        # "tell me more about those MEPs" after "which MEPs have strong tobacco ties?": the list on screen is a tobacco list, so
+        # its MEPs bring their evidence (why they are listed). Read as member facts, they brought none (conv-04, 27 Nov)
+        earlier = next((h["content"] for h in reversed(history or []) if h.get("role") == "user"), "")
+        if TOBACCO_WORDS.search(earlier):
+            out["about_tobacco"] = True
+    if r.top_posts:   # a count about posts, answered from the posts themselves (shape.kind)
+        out["point_type"] = list(dict.fromkeys([x for x in out.get("point_type") or [] if x != "posts_about"] + ["own_posts"]))
+        out["suggested_sources"] = list(dict.fromkeys(list(out.get("suggested_sources") or []) + ["posts"]))
+    if not out.get("suggested_sources"):
+        out["suggested_sources"] = DEFAULT_SOURCES.get(out["query_type"], ["tobacco", "comment_cards", "comments"])
+    if out["about_tobacco"] and out["query_type"] not in ("count_rank", "member_facts", "out_of_scope") \
+            and "tobacco" not in out["suggested_sources"]:
+        out["suggested_sources"] = ["tobacco"] + out["suggested_sources"]   # tobacco data lives in the public record
+    return out
+
+
+def final(r):
+    """The material as the table reads it (shape decided the facts), and the earlier answer's sources."""
+    out, history = Fields("material", r.out), r.history
+    if r.favourable:   # "favourable" in a tobacco ranking is the industry side (shape.table)
+        out["tobacco_side"] = ["industry-aligned" if s == "tobacco-control" else s for s in out.get("tobacco_side") or []]
+    if r.evidence_holders:
+        out["point_type"] = ["evidence", "plenary"]   # "every MEP with tobacco evidence": those who have some (listed all 719)
+    g = r.whole_too_field
+    if g and OWNER.get(g) == "material" and out.get(g):
+        out[g] = []   # the grouping gives the whole and the part (shape.votes)
+    if r.count_ask and r.out.get("table") and r.out["table"].get("target") == "topic_mentions":
+        # a topic count's material is the table's (comments or own posts): a kind of point would be a filter the count can't take,
+        # and the stance is the commenters' (their posts have none). Phase 4
+        out["point_type"] = []
+        if r.count_ask["material"] == "own_posts":
+            out["sentiment"] = []
+    if r.vote_table:   # a question about how members voted, as the votes table (shape.votes)
+        out["suggested_sources"] = list(dict.fromkeys(["facts"] + list(DEFAULT_SOURCES.get("count_rank") or []) + ["tobacco"]))
+        for k in ("point_type", "tobacco_side", "strength", "evidence_types", "evidence_type"):
+            out[k] = []   # set for a search of comments and evidence; a votes table can't take them and was refused
+    # a question about the previous answer gets the material that answer cited, by id (the search adds it: retriever.py)
+    out["earlier_sources"] = earlier_source_ids(history) if out.get("about_earlier_answer") else ([], [])
+    return out

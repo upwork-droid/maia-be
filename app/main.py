@@ -22,6 +22,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import answer, auth, config, parts, prompts, quotes, retriever, router, usage_store, verify
+from .route.asks import MATERIAL_WORDS
+from .scope import kind_of
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
 from .store import Store
 
@@ -213,10 +215,37 @@ async def prepare(body: ChatIn, trace=None):
     rt = await router.route(question, history, store, body.known_names, body.pending_names, body.focus_members, focus_choice, who_ticked,
                             body.filters.member_id, body.cleared_filters)
     timings["route"] = round((time.perf_counter() - t0) * 1000) - timings.get("split", 0)
+    pieces = ask_pieces(rt)
+    if pieces and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) and not stops(rt):
+        # asks with different material (or one on an earlier one's result) are searched one by one: read as one search they got
+        # one kind of answer, and the other asks nothing (c-q03, s-long-01). The router read the asks: no split call (phase 4)
+        return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace, rt["asks"])
     # the search runs in a worker thread with its own event loop: the index and database reads are blocking, and on one CPU a
     # broad topic can take tens of seconds; off the main loop, other questions and the health check keep being answered
     res = await search_with_fallback(store, rt, user_filters, ticked, body)
-    if nothing_found(rt, res) and not router.ILLEGAL.search(question) and not body.pending_names:
+    if rt.get("asks") and not stops(rt, res):
+        # the completeness gate (phase 4): every answerable ask got material of its kind, or it is searched alone once; still
+        # nothing, or not answerable: the answer says so (a LIMIT line), never a silent half-answer (CLAUDE.md 4)
+        missing = [a for a in rt["asks"] if a["answerable"] and not covered(a, res)]
+        retried = []
+        for a in missing:
+            if same_text(a["text"], question) or same_text(a["text"], rt.get("standalone_question")):
+                continue   # the question itself: searching it again finds the same
+            rt2 = await router.route(a["text"], history, store, rt.get("known_names") or body.known_names, {}, rt.get("focus_members") or [],
+                                     None, who_ticked, body.filters.member_id, body.cleared_filters)
+            res2 = await search_with_fallback(store, rt2, user_filters, ticked, body)
+            if covered(a, res2) and not answer.fixed_reply(rt2, res2):
+                retried.append((a, rt2, res2))
+        if retried:
+            done = [a for a, _, _ in retried]
+            results = [{"part": {"question": rt.get("standalone_question") or question, "asks": [a for a in rt["asks"] if a["answerable"] and a not in done]},
+                        "rt": rt, "res": res, "fixed": answer.fixed_reply(rt, res), "skipped": False, "ms": 0}]
+            results += [{"part": {"question": a["text"], "asks": [a]}, "rt": rt2, "res": res2, "fixed": None, "skipped": False, "ms": 0}
+                        for a, rt2, res2 in retried]
+            timings["search"] = round((time.perf_counter() - t0) * 1000)
+            return parts_answer(body, question, [r["part"] for r in results], results, history, store, timings, t0, trace, rt["asks"])
+        res["limits"] = list(res.get("limits") or []) + [limit_line(a) for a in rt["asks"] if not a["answerable"] or a in missing]
+    elif nothing_found(rt, res) and not router.ILLEGAL.search(question) and not body.pending_names:
         # asks that need different filters, read as one search, can exclude each other: "do it for the Italian MEPs and add what
         # they post about on Facebook" (the votes and criticism carried over) combined commenters' criticism with their own posts and
         # Facebook with the tobacco records, and found nothing (c-q03, 30 Nov). The router's self-contained question, in parts
@@ -245,6 +274,7 @@ async def prepare(body: ChatIn, trace=None):
         "scope_drops": len(res.get("scope_drops") or []),
         "coverage": res.get("coverage"), "cuts": res.get("cuts") or [],   # every limit that cut something (retriever.note_cut)
         "intent": {k: rt.get(k) for k in ("about_tobacco", "own_words", "limits", "change", "about_earlier_answer", "explain_listed_members", "topic_keywords", "table", "evidence_types", "tobacco_seat", "caucus")},
+        "asks": [ask_meta(a, a["answerable"] and covered(a, res)) for a in rt.get("asks") or []],
     }
     if res.get("overview"):   # the topic counts guide the answer ([T] in its context) but aren't shown: the stakeholder table is
         meta["topic_stats"], meta["table"] = meta["table"], None
@@ -255,6 +285,59 @@ async def prepare(body: ChatIn, trace=None):
     log.info("req=%s q=%r type=%s by=%s sources=%s n=%d timings=%s", meta["request_id"], body.question[:200], res["query_type"], rt.get("by"),
              res["sources_used"], len(sources), timings)
     return meta, fixed, msgs, t0
+
+
+def ask_pieces(rt):
+    """The parts a route's asks make (main.prepare): two or more answerable asks with different material, or one that works on an
+    earlier ask's result. -> [{question, uses_previous, asks: [the ask]}], or [] (one search answers it, as before)."""
+    asks = [a for a in rt.get("asks") or [] if a["answerable"]]
+    if len(asks) < 2 or (len({a["material"] for a in asks}) < 2 and not any(a["uses_previous"] for a in asks[1:])):
+        return []
+    return [{"question": a["text"], "uses_previous": bool(a["uses_previous"]) and i > 0, "asks": [a]} for i, a in enumerate(asks[:parts.MAX_PARTS])]
+
+
+def stops(rt, res=None):
+    """A reply that is a question back or a stated limit (who is meant, a contradiction, out of scope, no members, a period that
+    can't be read, …): the asks are neither searched one by one nor checked for material."""
+    if rt.get("confirm") or rt.get("contradiction") or rt.get("ambiguous") or rt.get("query_type") == "out_of_scope":
+        return True
+    return bool(res) and (res.get("query_type") == "out_of_scope" or any(res.get(k) for k in (
+        "no_members", "bad_date", "list_missing", "table_refused", "scope_error", "not_checked")))
+
+
+def covered(ask, res):
+    """Did the search bring material of the ask's kind? (votes: the votes table or a member record with votes; comments: comments or
+    comment cards; own posts; evidence; facts: member records or a table; a topic count: its table)."""
+    items = (res.get("passages") or []) + (res.get("comments") or [])
+    kinds = {kind_of(p) for p in items}
+    t = res.get("table") or {}
+    rows = bool(t.get("rows"))
+    members = res.get("members") or []
+    if ask["capability"] == "topic_counts":
+        return t.get("target") == "topic_mentions" and rows
+    return {"votes": lambda: (t.get("target") == "votes" and rows) or any(m["md"].get("votes") for m in members),
+            "comments": lambda: bool({"comment", "comment_card"} & kinds),
+            "own_posts": lambda: "post" in kinds,
+            "evidence": lambda: "evidence" in kinds or (t.get("target") in ("evidence", "members") and rows)
+            or any(m["md"].get("evidence_ids") for m in members),
+            "facts": lambda: bool(members) or rows}.get(ask["material"], lambda: bool(items or members or rows))()
+
+
+def same_text(a, b):
+    norm = lambda x: " ".join((x or "").lower().split()).strip(" ?.!")   # noqa: E731
+    return norm(a) == norm(b)
+
+
+def limit_line(ask):
+    """The LIMIT line for an ask the answer doesn't cover (prompts.build_context: said first)."""
+    if not ask["answerable"]:
+        return f"MAIA can't answer this part of the question: \"{ask['text']}\" ({ask['why']}). Say so plainly."
+    return (f"nothing was found for this part of the question: \"{ask['text']}\" (no {MATERIAL_WORDS.get(ask['material'], 'material')} "
+            "matched). Say so in its place; don't answer it from other material.")
+
+
+def ask_meta(ask, ok):
+    return {"text": ask["text"], "material": ask["material"], "capability": ask["capability"], "answerable": ask["answerable"], "covered": bool(ok)}
 
 
 def nothing_found(rt, res):
@@ -295,9 +378,10 @@ async def search_with_fallback(store, rt, user_filters, ticked, body):
     return res
 
 
-async def prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace=None):
+async def prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace=None, asks=None):
     """prepare() for a question in parts: each part routed and searched (in sequence where it builds on an earlier one), one context
-    with a PART block each, one answer. The meta event carries the parts, the sources of all of them and one sources table."""
+    with a PART block each, one answer. The meta event carries the parts, the sources of all of them and one sources table.
+    asks: the question's asks when the parts are made from them (ask_pieces), else None."""
     async def search(q, hist, known, pending, focus):
         rt = await router.route(q, hist, store, body.known_names if known is None else known, {} if pending is None else pending,
                                 body.focus_members if focus is None else focus, None, who_ticked, body.filters.member_id, body.cleared_filters)
@@ -306,11 +390,38 @@ async def prepare_parts(body, question, pieces, history, store, ticked, who_tick
             log.warning("scope gate dropped %d items (part %r): %s", len(res["scope_drops"]), q[:80], res["scope_drops"][:5])
         return rt, res
     results = await parts.run(pieces, history, store, search, t0)
+    timings["search"] = round((time.perf_counter() - t0) * 1000)
+    return parts_answer(body, question, pieces, results, history, store, timings, t0, trace, asks)
+
+
+def parts_answer(body, question, pieces, results, history, store, timings, t0, trace=None, asks=None):
+    """The answer of a question in parts, from each part's route and search (prepare_parts, or the completeness gate's retry). Each
+    part's asks are checked for material of their kind (the part's "asks", else its own route's); an ask with none, or not
+    answerable, gets a LIMIT line (phase 4)."""
     context, sources, mres = parts.merge(results, STATE["people_index"])
+    checks, lines = [], []
+    for r in results:
+        own = r["part"]["asks"] if "asks" in r["part"] else ((r["rt"] or {}).get("asks") or [])
+        searched = r["res"] is not None and not r["fixed"]   # (a part with no material already says so in its block)
+        for a in own:
+            if not a["answerable"]:
+                if asks is None:
+                    checks.append(ask_meta(a, False))
+                    lines.append(limit_line(a))
+                continue
+            ok = searched and covered(a, r["res"])
+            checks.append(ask_meta(a, ok))
+            if searched and not ok:
+                lines.append(limit_line(a))
+    for a in asks or []:
+        if not a["answerable"]:
+            checks.append(ask_meta(a, False))
+            lines.append(limit_line(a))
+    if lines:
+        context = "\n".join(f"LIMIT: {x}" for x in dict.fromkeys(lines)) + f"\n\n{context}"
     if router.ADVICE.search(question):   # the parts are background questions: the advice limit is the whole question's
         context = f"LIMIT: {router.LIMIT_ADVICE}\n\n{context}"
     timings["parts"] = [{"question": r["part"]["question"][:120], "ms": r["ms"], "skipped": r["skipped"]} for r in results]
-    timings["search"] = round((time.perf_counter() - t0) * 1000)
     ran = [r for r in results if r["rt"] is not None]
     first = ran[0] if ran else None
     last = ran[-1] if ran else None
@@ -331,6 +442,7 @@ async def prepare_parts(body, question, pieces, history, store, ticked, who_tick
         "parts": [{"question": r["part"]["question"], "query_type": (r["rt"] or {}).get("query_type"), "skipped": r["skipped"],
                    "no_material": bool(r["fixed"]), "sources": sum(1 for s in sources if s.get("part") == k)} for k, r in enumerate(results, 1)],
         "intent": {"parts": [p["question"] for p in pieces]},
+        "asks": checks,
     }
     if all(r["fixed"] for r in ran) and ran and all((r["rt"] or {}).get("query_type") == "out_of_scope" for r in ran):
         fixed, msgs = ran[0]["fixed"], None   # every part outside what MAIA holds: the one refusal, not four

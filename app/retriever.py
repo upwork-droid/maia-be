@@ -701,8 +701,75 @@ def orders_expr(name, f=None):
     return STAT_EXPR.get(name) or MEMBER_EXPR.get(name) or f"m.{name}"
 
 
+# a topic count (phase 4, 1 Dec 2026): the material counted -> where its rows are and how the table names them
+TOPIC_MATERIALS = {"comments": {"target": "topic_comments", "from": "comment_text c", "text": "text_en", "noun": "comments"},
+                   "own_posts": {"target": "topic_posts", "from": "platform_posts_search p", "text": "document", "noun": "own posts"}}
+TOPIC_GROUP_OF = {"ep_group": "ep_group", "member_state": "member_state_name", "party": "party", "member": "name_en"}   # member attribute
+
+
+def topic_mentions_table(store, spec, f):
+    """"Which EP group's commenters talk most about vaping?": per group, the comments (or the MEPs' own posts) that name any of
+    the topic's words, all of the group's comments (or posts) under the same filters, and the share. The words are found as the
+    word search finds them (store.words_sql: the tsv index, roots and plurals), so the count and the topic search agree. Counted
+    per member (and platform) in SQL, then added up per group here: the same count through the members join read all 12M
+    comments for 87 s (1 Dec 2026). Every filter goes through scope.table_sql (who, platform, period, stance)."""
+    material = spec.get("material") if spec.get("material") in TOPIC_MATERIALS else "comments"
+    m = TOPIC_MATERIALS[material]
+    gb = spec.get("group_by") if spec.get("group_by") in (*TOPIC_GROUP_OF, "platform") else None
+    words = [w for w in dict.fromkeys(spec.get("keywords") or []) if isinstance(w, str) and w.strip()]
+    where, params, done = table_sql(m["target"], f)
+    alias = m["from"].split()[-1]
+    keys = f"{alias}.member_id::text AS member_id" + (f", {alias}.platform AS platform" if gb == "platform" else "")
+    by = "1" + (", 2" if gb == "platform" else "")
+    wsql, wparams = words_sql(store.pool, words, mark="?", text=f"{alias}.{m['text']}")
+    base = f"SELECT {keys}, COUNT(*) AS n FROM {m['from']}"
+    cond = " AND ".join(where)
+    hits_sql = f"{base} WHERE {wsql}{' AND ' + cond if cond else ''} GROUP BY {by}"
+    all_sql = f"{base}{' WHERE ' + cond if cond else ''} GROUP BY {by}"
+    hits = store.q(hits_sql, wparams + params) if words else []
+    whole = store.q(all_sql, params)
+
+    def group(r):
+        if gb == "platform":
+            return r["platform"]
+        if gb is None:
+            return "all"
+        member = store.by_id.get(r["member_id"]) or {}
+        return member.get(TOPIC_GROUP_OF[gb]) or "unknown"
+    found, total = collections.Counter(), collections.Counter()
+    for r in hits:
+        found[group(r)] += r["n"]
+    for r in whole:
+        total[group(r)] += r["n"]
+    noun = m["noun"]
+    col_total = "all_" + noun.replace(" ", "_")
+    name = gb or "all"
+    every = [{name: g, "mentions": found[g], col_total: n, "share_pct": round(100 * found[g] / n, 2) if n else None}
+             for g, n in total.items()]
+    every.sort(key=lambda x: (-(x["share_pct"] or 0), -x["mentions"], str(x[name])))
+    limit = max(1, min(int(spec.get("limit") or 50), 100))
+    rows = every[:limit]
+    used = filters_applied(f, done)
+    desc = ((f"grouped by {gb} over " if gb else "count over ") + f"{noun} containing any of: {', '.join(words) or '(no topic words)'} "
+            f"(each word with its plural, as the word search finds them; the relevance check that topic searches use is not applied); "
+            f"mentions = those {noun}, {col_total} = all their {noun} under the same filters, share_pct = mentions / {col_total}"
+            + (", ordered by share_pct" if gb else "")
+            + ("; filters: " + "; ".join(f"{k}={v}" for k, v in used.items()) if used else "; all members"))
+    period = period_of(f)
+    if period:
+        desc += f"; dated {period[0] or 'the start'} to {period[1] or 'the end'}" if "date" in done else "; covers all dates, not only the period asked about"
+    totals = {"mentions": sum(found.values()), col_total: sum(total.values())}
+    return {"target": "topic_mentions", "metric": "count", "columns": list(rows[0].keys()) if rows else [], "rows": rows,
+            "description": desc, "totals": totals, "shown": len(rows), "total_rows": len(every), "partial": len(rows) < len(every),
+            "sql": f"{hits_sql};\n{all_sql}", "covers": {"platform": platforms_of(f) if "platform" in done else "all",
+                                                         "period": period if "date" in done else "all"},
+            "ranked": bool(gb), "not_applied": unapplied(f, done)}
+
+
 def run_table(store, spec, f):
     spec = dict(spec or {})
+    if spec.get("target") == "topic_mentions":
+        return topic_mentions_table(store, spec, f)
     if spec.get("metric") == "list" and spec.get("order_by") in STANCE_PCT and platforms_of(f):
         return platform_stance_table(store, spec, f)
     target = spec.get("target") if spec.get("target") in TARGETS else "members"
@@ -968,7 +1035,8 @@ def member_context(store, mid, with_evidence=False, skip_overview=False, skip_ev
         if len(rows) > EVIDENCE_LINES:
             lines.append(f"(Evidence: {EVIDENCE_LINES} of {len(rows)} shown, the most recent; there is more than this record lists.)")
     return {"kind": "member", "id": mid, "text": "\n".join(lines),
-            "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": "", "evidence_ids": evidence_ids}}
+            "md": {"member_id": mid, "name_en": m["name_en"], "name_ja": "", "evidence_ids": evidence_ids,
+                   "votes": len(votes)}}   # (main.covered: the record answers a question about how they voted)
 
 
 # a table that lists members gets those members' own evidence when the router says the user wants what lies behind the list
@@ -1267,7 +1335,10 @@ def _facts_change(ctx):
 
 def _facts_table(ctx):
     res, store = ctx.res, ctx.store
-    res["table"] = run_table(store, ctx.route.get("table"), ctx.f)
+    spec = ctx.route.get("table")
+    if (spec or {}).get("target") == "topic_mentions" and not spec.get("keywords"):
+        spec = {**spec, "keywords": ctx.route.get("topic_keywords") or []}   # a reading's own topic count: the route's topic words
+    res["table"] = run_table(store, spec, ctx.f)
     if wants_listed_evidence(ctx.route, res["table"], ctx.f):
         # "top 10 … and give the evidence": the evidence of exactly the members the table lists
         res["passages"] = tag(table_member_evidence(store, res["table"], f=ctx.f),

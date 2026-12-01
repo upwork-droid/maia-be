@@ -1,0 +1,4 @@
+{
+  "word_patterns": 70,
+  "_why": "The router's word patterns (re.compile + inline re.search/match/... with a literal pattern) in app/router.py and app/route/*.py may not grow. Set 1 Dec 2026 at the count of that day; lowered as the refactor removes one-wording rules (router refactor plan, phase 2 and 4). Only the user raises it, by hand: a new word rule is a patch, and the second misread wording of a kind calls for a structural fix (see CLAUDE.md)."
+}

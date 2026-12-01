@@ -496,6 +496,9 @@ class Store:
         # never a name by itself: the member states and their adjectives (eu.json), in the singular and plural ("Germans")
         adj = C["institution"].get("member_state_adjectives") or {}
         self.names = NameIndex(self.members, not_names=list(adj) + list(adj.values()))
+        # committee codes (SANT, ENVI, ITRE …) as the data has them: people name committees by code as often as by name
+        self.committee_codes = {r["code"].upper(): r["committee"] for r in self.q(
+            "SELECT DISTINCT code, committee FROM committees WHERE code IS NOT NULL AND code <> ''")}
         self.evidence_types = [r["evidence_type"] for r in self.q(
             "SELECT DISTINCT evidence_type FROM evidence WHERE evidence_type IS NOT NULL")]
         self.enums = {
@@ -701,7 +704,20 @@ class Store:
             name, role = ((c or {}).get("name") or "").strip(), (c or {}).get("role") or "any"
             if name:
                 where, params = (["role = ?"], [role]) if role != "any" else ([], [])
-                record(f"committee: {name}" + (f" ({role})" if role != "any" else ""), *text_match("committee", name, where, params, "committees"))
+                if role in ("member", "any"):
+                    # a committee's members are its full members, its chair and vice-chairs among them; substitutes only when asked
+                    # for (role substitute). "the members of ENVI" read as role member left out its chair and vice-chairs, and as role
+                    # "any" took in its substitutes too: 37 or 82 MEPs for SANT's 42, depending on the AI's run (1 Dec 2026)
+                    where, params = ["role IN (?, ?, ?)"], ["member", "chair", "vice-chair"]
+                # by its code when the descriptor holds one ("SANT", "Public Health (SANT)"): only the full name was searched, and
+                # "SANT" matched nobody though 82 MEPs sit on it (1 Dec 2026); else by its name
+                code = next((w.upper() for w in re.findall(r"[A-Za-z]+", name) if w.upper() in self.committee_codes), None)
+                if code:
+                    sql = "SELECT DISTINCT member_id FROM committees WHERE " + " AND ".join(where + ["UPPER(code) = ?"])
+                    found = (sql, params + [code], [r["member_id"] for r in self.q(sql, params + [code])])
+                else:
+                    found = text_match("committee", name, where, params, "committees")
+                record(f"committee: {name}" + (f" ({role})" if role != "any" else ""), *found)
         return list(dict.fromkeys(ids)), log, unmatched
 
     def match_evidence_types(self, keywords):

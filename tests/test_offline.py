@@ -443,6 +443,139 @@ def test_question_in_parts(ask, name, st):
     assert not parts.should_split("How many MEPs have strong industry ties?")   # a short question is never split
 
 
+def an_ask(text, material, capability, **kw):
+    """One ask as the router's AI writes it (router.schema: asks)."""
+    return {"text": text, "material": material, "capability": capability, "group_by": None, "refers_to_list": "none",
+            "uses_previous": False, "answerable": True, "why": None, **kw}
+
+
+def test_two_asks_become_parts(ask, st):
+    """Two asks with different material (the second on the first's MEPs) are searched one by one, the parts made from the asks:
+    no split call (phase 4). Read as one search, one kind of answer left the other ask with nothing (c-q03)."""
+    q = "How many MEPs have strong industry ties, and what do their commenters criticise them for?"
+    first, second = "How many MEPs have strong industry ties?", "What do commenters criticise those MEPs for?"
+    ROUTES[q] = {**ROUTES[first], "asks": [an_ask(first, "facts", "members_table"),
+                                           an_ask(second, "comments", "material_search", uses_previous=True)]}
+    ROUTES[second] = {"query_type": "public_opinion", "sentiment": ["critical"], "listed_ref": {"which": "all", "positions": []}}
+    seen, split_called = {}, []
+    real, real_split = router.route, parts.split
+
+    async def spy(question, history, *a, **k):
+        seen[question] = history
+        return await real(question, history, *a, **k)
+
+    async def no_split(question, history):
+        split_called.append(question)
+        return []
+    router.route, parts.split = spy, no_split
+    try:
+        d = ask(q)
+    finally:
+        router.route, parts.split = real, real_split
+    assert not split_called and not parts.should_split(q)
+    assert d["query_type"] == "parts" and [p["question"] for p in d["parts"]] == [first, second]
+    assert parts.LISTED in (seen[second][-1]["content"] if seen.get(second) else ""), "the second ask did not get the first one's list"
+    assert [a["text"] for a in d["asks"]] == [first, second] and d["asks"][0]["covered"]
+    ctx = LAST["msgs"][-1]["content"]
+    assert "=== PART 1: " + first in ctx and "=== PART 2: " + second in ctx
+    # one ask, or two of the same material with nothing carried over: one search, as before
+    ROUTES[q] = {**ROUTES[first], "asks": [an_ask(first, "facts", "members_table"), an_ask("How many MEPs are there?", "facts", "members_table")]}
+    assert ask(q)["query_type"] == "count_rank"
+
+
+def test_completeness_gate_says_what_it_could_not_cover(ask, name, st):
+    """Every answerable ask gets material of its kind, or it is searched alone once; still nothing: a LIMIT line names it. An ask
+    the data can't answer: a LIMIT line with why (phase 4; CLAUDE.md 4: no silent half-answers)."""
+    q = "How old is {A}, what do they post on TikTok, and are their commenters polite?"
+    posts = "What does {A} post on TikTok?".format(**FMT)
+    ROUTES[q.format(**FMT)] = {**ROUTES[q_("How old is {A}?")], "platform": ["TikTok"],   # (their posts elsewhere would count as own posts)
+                                "asks": [an_ask(q_("How old is {A}?"), "facts", "member_facts"),
+                                         an_ask(posts, "own_posts", "material_search"),
+                                         an_ask("Are their commenters polite?", "comments", "material_search", answerable=False,
+                                                why="the politeness of comments is not measured")]}
+    # the TikTok posts: the data holds none (the sample has no TikTok posts; checked here, from the data)
+    assert not psycopg.connect(URL).execute("SELECT 1 FROM api.platform_posts_search WHERE platform = 'TikTok' LIMIT 1").fetchone()
+    ROUTES[posts] = {"query_type": "overview", "member_names": [name[AALTOLA]], "platform": ["TikTok"], "own_words": True, "point_type": ["own_posts"]}
+    seen = []
+    real = router.route
+
+    async def spy(question, history, *a, **k):
+        seen.append(question)
+        return await real(question, history, *a, **k)
+    router.route = spy
+    try:
+        d = ask(q)
+    finally:
+        router.route = real
+    # (the first two asks have different material: searched as parts; the TikTok part finds no post of theirs)
+    ctx = LAST["msgs"][-1]["content"]
+    assert posts in seen
+    assert f'nothing was found for this part of the question: "{posts}"' in ctx
+    assert "MAIA can't answer this part of the question: \"Are their commenters polite?\" (the politeness of comments is not measured)" in ctx
+    assert [(a["answerable"], a["covered"]) for a in d["asks"]] == [(True, True), (True, False), (False, False)]
+    # one search with an ask it doesn't cover (asked again after a "which member?" reply: never split): searched alone once
+    # (its own route), still nothing: the LIMIT line, in the one answer
+    seen.clear()
+    router.route = spy
+    try:
+        d = ask(q, pending_names={"x": [AALTOLA]})
+    finally:
+        router.route = real
+    assert d["query_type"] != "parts" and posts in seen
+    ctx = LAST["msgs"][-1]["content"]
+    assert f'LIMIT: nothing was found for this part of the question: "{posts}"' in ctx and "LIMIT: MAIA can't answer" in ctx
+    # searched alone, the ask finds its material: the answer is in parts, the first search and the ask's own
+    linkedin = "What does {A} post on LinkedIn?".format(**FMT)
+    ROUTES[linkedin] = {**ROUTES[posts], "platform": ["LinkedIn"]}
+    ROUTES[q.format(**FMT)]["asks"][1] = an_ask(linkedin, "own_posts", "material_search")
+    d = ask(q, pending_names={"x": [AALTOLA]})
+    assert d["query_type"] == "parts" and [p["question"] for p in d["parts"]][1] == linkedin
+    assert [(a["text"], a["covered"]) for a in d["asks"] if a["answerable"]] == [(q_("How old is {A}?"), True), (linkedin, True)]
+
+
+def q_(text):
+    return text.format(**FMT)
+
+
+def topic_counts_sql(material, group, words, where="TRUE", params=()):
+    """The expected topic count, straight from the tests' database: per group, the rows whose tsv matches any of the words (and their
+    -s / -es forms: the word search's rule), all the rows, and the share."""
+    terms = " | ".join(f"{w}{end}" for w in words for end in ("", "s", "es"))
+    rel, alias = ("api.comment_text", "c") if material == "comments" else ("api.platform_posts_search", "p")
+    col = {"ep_group": "m.ep_group", "member_state": "m.member_state_name", "party": "m.party", "member": "m.name_en", "platform": f"{alias}.platform"}[group]
+    sql = (f"SELECT {col} AS g, COUNT(*) FILTER (WHERE {alias}.tsv @@ to_tsquery('english', %s)) AS hits, COUNT(*) AS n FROM {rel} {alias} "
+           f"JOIN api.members m ON m.member_id = {alias}.member_id::text WHERE {where} GROUP BY 1")
+    with psycopg.connect(URL) as conn:
+        return {g: (hits, n) for g, hits, n in conn.execute(sql, [terms, *params]).fetchall()}
+
+
+def test_topic_counts_equal_a_direct_count(ask, st):
+    """A topic count's numbers (retriever.topic_mentions_table) are the database's own: per group, mentions, all rows and share,
+    under the question's filters (the expected numbers come from SQL, never from the code under test)."""
+    words = ["tax", "vote"]
+    q = "Which EP group's commenters talk most about taxes and votes?"
+    ROUTES[q] = {"query_type": "topic_search", "topic_keywords": words,
+                 "asks": [an_ask(q, "comments", "topic_counts", group_by="ep_group")]}
+    d = ask(q)
+    t = d["table"]
+    assert t["target"] == "topic_mentions" and d["asks"][0]["covered"]
+    want = topic_counts_sql("comments", "ep_group", words)
+    got = {r["ep_group"]: (r["mentions"], r["all_comments"]) for r in t["rows"]}
+    assert got == want and any(h for h, _ in want.values())
+    shares = [r["share_pct"] for r in t["rows"]]
+    assert shares == sorted(shares, reverse=True)
+    assert all(r["share_pct"] == round(100 * r["mentions"] / r["all_comments"], 2) for r in t["rows"])
+    # own posts by platform, one EP group, a period: the same count with those filters
+    group = st.by_id[AALTOLA]["ep_group"]
+    q2 = "On which platform do the group's MEPs post most about taxes and votes since 2025?"
+    ROUTES[q2] = {"query_type": "count_rank", "topic_keywords": words, "ep_group": [group], "date_from": "2025-01-01",
+                  "asks": [an_ask(q2, "own_posts", "topic_counts", group_by="platform")]}
+    t = ask(q2)["table"]
+    want = topic_counts_sql("own_posts", "platform", words, "m.ep_group = %s AND p.date >= %s", [group, "2025-01-01"])
+    assert {r["platform"]: (r["mentions"], r["all_own_posts"]) for r in t["rows"]} == want and want
+    assert "own posts containing any of: tax, vote" in t["description"]
+
+
 # ---------------------------------------------------------------- the scope and its gate
 def test_merge_filters():
     route = {**router.empty_route("q"), "platform": ["X"], "sentiment": ["criticised"], "member_state": ["Germany"]}

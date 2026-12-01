@@ -637,6 +637,10 @@ def table_target(store, target, f):
     """A question naming evidence types is about the evidence rows."""
     return "evidence" if f.get("evidence_types") and target == "members" else target
 
+# a topic count's two materials (retriever.topic_mentions_table): the target as table_sql knows it -> the material's alias
+TOPIC_TARGETS = {"topic_comments": "c", "topic_posts": "p"}
+
+
 def table_sql(target, f, order_by=None, measure=None):
     """A table's WHERE: (conditions, params, what it applied). Each filter is added here and recorded as it is added, so a table can't
     claim a filter its SQL doesn't have; anything not recorded gets it refused (unapplied, then enforce). measure = the column a
@@ -709,6 +713,34 @@ def table_sql(target, f, order_by=None, measure=None):
                 done.add("point_type")   # "only what they're praised for" IS that stance here, the one the rows rank on (19 Nov)
     elif target == "member_platforms" and platforms_of(f):
         add(f"mp.platform IN ({','.join('?' * len(platforms_of(f)))})", platforms_of(f), "platform")
+    elif target in TOPIC_TARGETS:
+        # a topic count (retriever.topic_mentions_table: comment_text c, or platform_posts_search p, with no members join: counting
+        # 12M comments through the join took 87 s, 1 Dec 2026). Who: as for members, as a member_id subquery; then the material's
+        # own platform, period and (comments) stance. Phase 4
+        a = TOPIC_TARGETS[target]
+        exists, vals = _evidence_exists(f, "m")
+        if exists:
+            where.append(exists)
+            params += vals
+            done |= {k for k in active if k != "point_type"} | ({"point_type"} if set(f.get("point_type") or []) <= EVIDENCE_POINTS else set())
+        if where:
+            where[:] = [f"{a}.member_id::text IN (SELECT m.member_id FROM members m WHERE {' AND '.join(where)})"]
+        if platforms_of(f):
+            add(f"{a}.platform IN ({','.join('?' * len(platforms_of(f)))})", platforms_of(f), "platform")
+        if target == "topic_comments" and f.get("sentiment"):
+            stances = comment_sentiments(f["sentiment"])   # as every comment search: the stance asked + mixed
+            add(f"c.sentiment IN ({','.join('?' * len(stances))})", stances, "sentiment")
+        if target == "topic_posts" and set(f.get("point_type") or []) <= OWN_POINTS and f.get("point_type"):
+            done.add("point_type")   # their own posts ARE the material counted
+        if period:
+            lo, hi = (_ts(f.get("date_from")), _ts(f.get("date_to"), end=True)) if target == "topic_comments" else period
+            conds = [(f"{a}.comment_ts >= ?" if target == "topic_comments" else f"{a}.date >= ?", lo),
+                     (f"{a}.comment_ts < ?" if target == "topic_comments" else f"{a}.date <= ?", hi)]
+            for cond, v in conds:
+                if v:
+                    where.append(cond)
+                    params.append(v)
+            done.add("date")
     return where, params, done
 
 
