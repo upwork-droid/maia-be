@@ -82,8 +82,12 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {name}" + (f"  — {detail}" if detail else ""), flush=True)
 
     with httpx.Client(base_url=a.url, timeout=30, follow_redirects=False) as anon:
-        r = anon.get("/healthz")
-        check("dashboard health (/healthz)", r.status_code == 200, r.status_code)
+        if "localhost" in a.url:
+            r = anon.get("/healthz")
+            check("dashboard health (/healthz)", r.status_code == 200, r.status_code)
+        else:   # Cloud Run's front end answers 404 for paths ending in "z" (/healthz) itself: the container answering at / instead
+            r = anon.get("/")
+            check("dashboard answers (/: the page, or the login)", r.status_code in (200, 302, 303), r.status_code)
         r = anon.post("/api/chat", json={"question": "How many MEPs are there?"})
         check("no login: the chat refuses (401 or a login redirect)", r.status_code in (401, 302, 303), r.status_code)
     if be:

@@ -472,6 +472,7 @@ class Store:
             raise RuntimeError("MAIA_DATABASE_URL is not set (maia_read's connection to maia-db)")
         self.pool = Pool(config.DATABASE_URL)
         self.cols = {name: Collection(self.pool, name, **spec) for name, spec in SEARCH.items()}
+        self._row_counts = None   # counts(), once
         self.has_comments = bool(self.q("SELECT 1 FROM comments_search LIMIT 1"))
         self.members = self.q(
             "SELECT member_id, people_index, name_en, name_ja, party, ep_group, member_state, member_state_name, "
@@ -519,7 +520,12 @@ class Store:
         return (await asyncio.to_thread(self.embedder, [text]))[0]
 
     def counts(self):
-        return {n: c.count() for n, c in self.cols.items()}
+        """Rows per searchable collection, counted once per start: counting the 12M comments takes ~25 s on Cloud SQL, and the panel's
+        status check (/api/health, on every page load) counted them each time, so MAIA appeared 25 s after every reload (1 Dec 2026).
+        A data load while the service runs shows in these numbers after its next start."""
+        if self._row_counts is None:
+            self._row_counts = {n: c.count() for n, c in self.cols.items()}
+        return self._row_counts
 
     def build(self, key):
         r = self.q("SELECT value FROM build_info WHERE key = ?", (key,))
