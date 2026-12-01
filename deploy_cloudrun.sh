@@ -21,6 +21,7 @@ ROUTER_MODEL="${ROUTER_MODEL:-gpt-6-luna}"
 REASONING_EFFORT="${REASONING_EFFORT:-low}"
 ROUTER_REASONING_EFFORT="${ROUTER_REASONING_EFFORT:-none}"
 MIN_INSTANCES="${MIN_INSTANCES:-0}"
+# 2 GB (1 Dec 2026: set by hand on the console; 1 GB here put it back at every deploy)
 NETWORK="${NETWORK:-dashboard-vpc}"
 SUBNET="${SUBNET:-dashboard-vpc}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -102,8 +103,8 @@ gcloud run deploy "$SERVICE" \
   --set-secrets "$SECRETS" \
   --add-volume "name=maia-usage,type=cloud-storage,bucket=$USAGE_BUCKET" --add-volume-mount "volume=maia-usage,mount-path=/opt/maia/usage" \
   --port 8080 \
-  `# no index in memory (it is in Cloud SQL): 1 GB; at most 10 questions per instance, so a busy moment starts a second one` \
-  --memory 1Gi --cpu 1 --concurrency 10 \
+  `# no index in memory (it is in Cloud SQL): 2 GB (MEMORY); at most 10 questions per instance, so a busy moment starts a second one` \
+  --memory "${MEMORY:-2Gi}" --cpu 1 --concurrency 10 \
   --timeout 120 \
   --min-instances "$MIN_INSTANCES" --max-instances 3 \
   $REVISION_ARGS
