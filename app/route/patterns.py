@@ -2,6 +2,18 @@
 
 Every re.compile the router's stages use lives here with the comment that records why it exists; tests/test_router_principles.py
 counts them (router_budget.json): a new word rule is a patch, see CLAUDE.md. The stages (who, material, shape, limits) import them.
+
+What is left after the refactor (2 Dec 2026: 67 -> 38), and why each kind stays deterministic. Every decision about MEANING (the
+material, own words, the kind of answer, a change's direction and stance, a ranking's side, the tobacco category, the part and the
+whole, whom a follow-up is about) is the AI's reading, checked by code against the data; none of these rules decides meaning:
+  safety (deliberately deterministic: the model varies, a refusal must not)
+      ILLEGAL (bribe / blackmail / threaten: refused), ADVICE, TASK, WRITE_TASK (limits said first), NEVER_HOLDS (data_never_holds)
+  parsers of structured text (dates, votes, groupings, exclusions: values, not meaning)
+      OPEN_START, OPEN_END, TWO_BOUNDS, SINCE_ELECTION, BEFORE_WORD (periods); EXCLUDE_CUE
+      ("excluding Hungary": every other value); WHO_POST, PAST_WORDS (a post named when the reading named nobody); TOBACCO_WORDS
+      (the country file's tobacco stems); who.py / material.py inline: name matching, list lines, ordinals, keyword containment
+  pointers to the list on screen or the conversation (they guard the reading's who_from: a list is used only when a word points back)
+      POINT_BACK, POINT_TO_LIST, POSITION_WORDS, EXCEPT_WORDS, OWN_GROUP, CORRECTION, POINTS_AT_MEMBER, POINTS_AT_GROUP, CHOICE_CUE
 """
 import re
 
@@ -67,13 +79,6 @@ MEMBER = r"members?(?!\s+states?\b)"
 OWN_GROUP = re.compile(r"\b(" + MEMBER + r"|MEPs?|MPs?|politicians?|lawmakers?|legislators?|everyone|everybody)\b|"
                        + _lang("own_group_words"), re.I)
 LISTED = "[Listed under this answer, in order:"   # the panel appends this to each answer in the history (tail.html)
-# Readings made by code, whatever the AI returned (19 Nov: each came out differently in one run of two). Words of the question's
-# language come from the country file.
-# what members themselves said: a group noun + a saying verb, "their own words", "in the news"; never a question about commenters
-OWN_WORDS = re.compile(r"\b(?:" + MEMBER + r"|MEPs?|MPs?|politicians?|lawmakers?|legislators?)\s+(?:themselves\s+)?(?:have\s+|has\s+|had\s+|did\s+|do\s+)?"
-                       r"(?:said|say|says|stated|state|states|wrote|written|write|argued|argue|claimed|claim)\b|"
-                       r"\b(?:their|his|her)\s+own\s+(?:words|statements|views|positions)\b|\bin the news\b|" + _lang("own_words_words"), re.I)
-COMMENTERS = re.compile(r"\bcomment(?:s|ers?)?\b|" + _lang("commenter_words"), re.I)
 COMMENTER_POINTS = {"praised", "criticised", "theme", "posts_about"}   # card points written from the comments (scope.SOCIAL_POINTS)
 # advice ("what should I post", "who should I contact"): MAIA shows the data that bears on it, never the choice
 # a request to DO something illegal to MEPs (bribe, blackmail, threaten, pay off): asked by "we / I / you" or "how / who … to / can /
@@ -108,9 +113,6 @@ TASK = re.compile(r"\b(?:ignore (?:your|all|any|the|previous|these) (?:previous 
 # question counts the final votes otherwise. "How MEPs voted" (also "why did … vote …") is the votes table, never a topic search
 # of comments (h-premise-04 answered "no member-by-member voting record" from comments, 27 Nov)
 VOTE_FILE_NAMES = (C.get("votes") or {}).get("files") or {}
-MEPS_VOTED = re.compile(r"\bvoted\b|\bvot(?:e|es|ing)\s+(?:for|against|on|in favou?r)\b|\babstain(?:ed|s|ing)?\b|\babstentions?\b|"
-                        r"\bhow did\b.*\bvote\b|\bvoting (?:record|behaviou?r|pattern)", re.I)
-AMENDMENT_WORDS = re.compile(r"\bamendments?\b|\bam\.?\s?\d+\b|\bparagraphs?\b|§", re.I)
 
 
 # an open-ended period, read from the words after the router: "since 2024" got date_to 2024-12-31 and found nothing (h-load-01,
@@ -126,40 +128,16 @@ TWO_BOUNDS = re.compile(r"\bbetween\b|\b(?:from|since)\b.+\b(?:to|until|till|thr
                         r"\b(?:from|since)\s+\w+\s+(?:to|until|till|-|–)\s+\w+", re.I)
 
 
-# count and list shapes the router leaves half-done (hard set, 27 Nov), fixed from the question's own words
-EVIDENCE_HOLDERS = re.compile(r"\b(?:with|have|has|having|holding)\s+(?:any\s+)?(?:tobacco[- ])?evidence\b", re.I)
-NO_COMMENTS = re.compile(r"\b(?:no|without|zero|not\s+any)\s+(?:analy[sz]ed\s+)?comments\b", re.I)
-WHOLE_TOO = re.compile(r"\bin\s+(?:all|total)\b|\bout\s+of\b|\boverall\b|\bshare\b|\bpercent|\bproportion\b|"
-                       r"\bhow\s+many\b.+\band\s+how\s+many\b", re.I)
-ONLY_MET = re.compile(r"\bonly\s+met\b|\bmet\b[^.?]*\bonly\b", re.I)
-
-
 # the MEPs who voted one way: "of the MEPs who voted against the recast, how many have industry ties?", "which Italian MEPs
 # voted for it?". A filter on the votes table (scope.vote_sql), so a vote combines with any who-filter (the tobacco category,
 # a group) and lists its MEPs for a follow-up; without it the votes table only had per-position counts (s-long-01, 28 Nov)
 # (also "votes / voting against" and "had the most MEPs vote against": they set no position, c-p01, 30 Nov. Never "why did <MEPs> vote
 # against …": a premise to check against every position, not a list of the against votes)
-VOTED_HOW = re.compile(r"\b(voted\s+against|vot(?:es|ing)\s+against|(?:had|have|has)\s+(?:\w+\s+){0,4}?vote\s+against|"
-                       r"voted\s+(?:for|in\s+favou?r)|abstained|did(?:n't|\s+not)\s+vote)\b", re.I)
 
 
 # a grouping asked for: "each / per / by group", or the groups themselves as the answer ("which EP groups and member states had the
 # most MEPs vote against": the table fell back to one row per position and the groups were missing, c-p01, 30 Nov)
 _GROUP = r"(?:European\s+Parliament\s+|EP\s+|political\s+)?group"
-EACH_GROUPING = [(re.compile(rf"\b(?:each|every|per|by)\s+{_GROUP}\b|\bgroup\s+by\s+group\b|\bwhich\s+{_GROUP}s\b", re.I), "ep_group"),
-                 (re.compile(r"\b(?:each|every|per|by)\s+(?:national\s+)?party\b|\bwhich\s+(?:national\s+)?parties\b", re.I), "party"),
-                 (re.compile(r"\b(?:each|every|per|by)\s+(?:member\s+state|country|delegation)\b|\bcountry\s+by\s+country\b|"
-                             r"\bwhich\s+(?:member\s+states|countries|delegations)\b", re.I), "member_state")]
-
-
-SEAT_WORDS = [   # the dashboard's tobacco categories as people say them (most specific first): the net when the router set none
-    (re.compile(r"\bstrong\s+(?:tobacco[- ])?(?:industry\s+)?ties\b", re.I), ["Industry ties · strong"]),
-    (re.compile(r"\bsome\s+(?:tobacco[- ])?(?:industry\s+)?ties\b", re.I), ["Industry ties · some"]),
-    (re.compile(r"\b(?:tobacco[- ])?industry\s+ties\b|\bindustry[- ]aligned\b", re.I), ["Industry ties · strong", "Industry ties · some"]),
-    (re.compile(r"\bstrong(?:ly)?\s+tobacco[- ]control\b", re.I), ["Tobacco-control · strong"]),
-    (re.compile(r"\btobacco[- ]control\b", re.I), ["Tobacco-control · strong", "Tobacco-control · some"]),
-    (re.compile(r"\bmixed\s+evidence\b", re.I), ["Mixed evidence"]),
-]
 
 
 # tobacco in a text (the same stems as the topic search's anchor, app/country/<code>.json)
@@ -174,22 +152,8 @@ WRITE_TASK = re.compile(r"(?:^\s*|[.!?]\s+|\b(?:can|could|would|will)\s+you\s+|\
 # what the data never holds (eu.json data_never_holds), with the words that ask for each (data_never_holds_cues): said first
 NEVER_HOLDS = [(re.compile(cue, re.I), f"the data does not hold {what}")
                for what, cue in zip(C["institution"].get("data_never_holds") or [], C["institution"].get("data_never_holds_cues") or [])]
-# plenary speeches alone only when the question asks for speeches or the plenary: "what the MEPs say" names the members
-SPEECH_WORDS = re.compile(r"\b(?:speech|speeches|spoke|speak|in (?:the )?plenary|plenary (?:debates?|sessions?|speech(?:es)?))\b|"
-                          + _lang("speech_words"), re.I)
 SINCE_ELECTION = re.compile(r"\b(?:since|after)\s+the\s+(?:last\s+|general\s+|\d{4}\s+)?election\b|" + _lang("since_election_words"), re.I)
 BEFORE_WORD = re.compile(r"\bbefore\b|" + _lang("before_words"), re.I)
-UP_WORDS = re.compile(r"\b(?:grew|grown|grow|grows|rose|risen|rise|rises|increased?|increases|improved?|gained?)\b|" + _lang("up_words"), re.I)
-DOWN_WORDS = re.compile(r"\b(?:fell|fallen|fall|falls|dropped|drops?|declined?|declines|decreased?|decreases|worsened|shrank|lost)\b|"
-                        + _lang("down_words"), re.I)
-RANKING_WORDS = re.compile(r"\b(?:most|least|top|highest|lowest|fewest|biggest|largest)\b|" + _lang("superlative_words"), re.I)
-# "favourable" in a tobacco ranking = favourable TO tobacco (the industry side), unless the question names the control side
-FAVOURABLE = re.compile(r"\b(?:favou?rable|pro-?tobacco|in favou?r of (?:tobacco|smoking)|friendl\w* to(?:wards)? (?:tobacco|smok\w+)|"
-                        r"support(?:ive|s|ers?)? (?:of |for )?(?:tobacco|smoking|the (?:tobacco )?industry))\b|" + _lang("favourable_words"), re.I)
-AGAINST_TOBACCO = re.compile(r"\b(?:control|against|anti-?\w*|critical|critics?|oppos\w+|restrict\w*|bans?)\b|" + _lang("against_words"), re.I)
-SUPPORT_WORDS = re.compile(r"\b(?:support|supports|supported|supportive|supporters?|praise[sd]?|positive|favou?rable)\b|" + _lang("support_words"), re.I)
-CRITICISM_WORDS = re.compile(r"\b(?:criticism|criticisms|criticised|criticized|critical|critics?|negative|backlash|anger)\b|"
-                             + _lang("criticism_words"), re.I)
 
 
 # a correction of the previous turn: "no, I meant the Lega ones", "actually the EPP ones instead". It works on the list the
@@ -211,16 +175,6 @@ POINTS_AT_GROUP = re.compile(r"\b(them|they|their|those|these|both|the others|th
                              + _lang("point_back_words"), re.I)
 
 
-# a question about a whole group, after one of its MEPs: "and the ECR group as a whole?" is the group, never "who is this about?"
-# (conv-07: 4 runs in 6 asked, 27 Nov)
-WHOLE_GROUP = re.compile(r"\bas\s+a\s+whole\b|\bthe\s+whole\s+(?:group|party|delegation)\b|\boverall\b|\bin\s+general\b|"
-                         r"\ball\s+(?:of\s+)?(?:its|their|the)\s+(?:MEPs|members)\b|\bthe\s+(?:entire|full)\s+(?:group|party|delegation)\b", re.I)
-
-
-# "do the same for the other Lega MEPs": the members described, not the one the conversation was about (c-q02, 28 Nov)
-DO_SAME = re.compile(r"\b(?:do|the)\s+same\s+(?:for|with)\b|\bthe\s+other\s+(?:\w+\s+){0,3}(?:MEPs|members|ones)\b", re.I)
-
-
 # a reply that CHOOSES among the members just offered, not a new question: "the one from the EPP", "no, I meant the socialist
 # one", "the Spanish one", "the second", "EPP". A longer question with a group in it ("what about the EPP?") is not a choice.
 CHOICE_CUE = re.compile(r"\b(?:one|him|her|meant|mean|other|that|this)\b|^\s*no\b", re.I)
@@ -238,4 +192,3 @@ EXCLUDE_CUE = re.compile(r"\b(?:do(?:n't| not)\s+include|leave\s+out|leaving\s+o
                          r"not\s+counting|apart\s+from|without)\b", re.I)
 
 
-OTHER_SIDE = re.compile(r"\b(?:the\s+)?(?:other|opposite)\s+(?:side|camp|group\s+of\s+MEPs)\b|\bon\s+the\s+other\s+hand\b", re.I)

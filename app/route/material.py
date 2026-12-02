@@ -3,7 +3,7 @@ Moved from app/router.py (1 Dec 2026, router refactor phase 2)."""
 import re
 
 from ..shared import earlier_source_ids
-from .patterns import COMMENTER_POINTS, COMMENTERS, DEFAULT_SOURCES, OWN_WORDS, SPEECH_WORDS, TOBACCO_WORDS, TOPIC_FAMILIES
+from .patterns import COMMENTER_POINTS, DEFAULT_SOURCES, TOBACCO_WORDS, TOPIC_FAMILIES
 from .reading import OWNER, Fields
 
 
@@ -22,10 +22,14 @@ def specific_keywords(kws):
     """Drop an ENGLISH keyword that is only a part of another, more specific one: "fire" next to "forest fire" would match every
     "fire" (the translation turns cheers, idioms and "fire them" into "fire"), "capital" next to "second capital" every capital.
     Japanese terms are kept even when broad (火災 next to 林野火災): the Japanese original doesn't merge senses like the translation,
-    and the relevance check removes the rest. Decided from the list itself, not the wording."""
+    and the relevance check removes the rest. Decided from the list itself, not the wording.
+    Only a SINGLE word goes: a phrase of two or more words is already specific, and it is the core phrase the prompt asks for
+    ("Green Deal" next to "European Green Deal policy", "heated tobacco" next to "heated tobacco products"). Dropping it left a
+    topic count of the Green Deal with 4 comments in 7 million (1 Dec 2026)."""
     low = [k.lower() for k in kws]
     return [k for k, lk in zip(kws, low)
-            if not (re.search(r"[a-z]", lk) and any(lk != o and re.search(r"(?<![a-z])" + re.escape(lk) + r"(?![a-z])", o) for o in low))]
+            if len(lk.split()) > 1
+            or not (re.search(r"[a-z]", lk) and any(lk != o and re.search(r"(?<![a-z])" + re.escape(lk) + r"(?![a-z])", o) for o in low))]
 
 
 def _side_fits_evidence(store, types, sides):
@@ -41,7 +45,7 @@ def _side_fits_evidence(store, types, sides):
 # ---------------------------------------------------------------- the stage's steps (router.STEPS), in the order route() runs them
 
 def reading(r):
-    """The material as the question itself asks for it: tobacco, the topic words, the kinds of points, their own words."""
+    """The material as the question itself asks for it: tobacco, the topic words, the kinds of points."""
     out, question = Fields("material", r.out), r.question
     out["about_tobacco"] = out.get("about_tobacco") is True
     out["topic_keywords"] = expand_families(specific_keywords([k.strip() for k in out.get("topic_keywords") or []
@@ -50,23 +54,31 @@ def reading(r):
         # a member's tobacco evidence includes their plenary speech records (the dashboard lists them with the rest): "evidence" alone
         # dropped them in 5 of 30 dashboard questions (KAI, 19 Nov)
         out["point_type"] = ["evidence", "plenary"]
-    # what members themselves said: the AI's flag, OR (deterministic) the question's words: a saying verb after a group noun, "in the
-    # news", never about commenters; Diet speeches chosen alone count too. The AI's reading varied run to run (19 Nov)
-    speeches_only = set(out.get("point_type") or []) == {"plenary"} and bool(SPEECH_WORDS.search(question))
-    out["own_words"] = (out.get("own_words") is True or set(out.get("point_type") or []) == {"plenary"}
-                        or bool(OWN_WORDS.search(question) and not COMMENTERS.search(question)))
-    if out["own_words"]:
-        # what members themselves say = their statements on record, for any topic: the WHOLE tobacco evidence (Diet speeches, news,
-        # survey and caucus records). "What they post about" is written from the COMMENTS: reading "what the Diet members say" as that
-        # switched the evidence off and missed statements in the database; "Diet members" read as Diet speeches dropped the news
-        # (19 Nov). Speeches alone only when asked for. A new search, not an explanation of the earlier answer; a topic other than
-        # tobacco goes through the topic search (every record on it, by word and by meaning: shape.reading)
-        out["point_type"] = ["plenary"] if speeches_only else ["evidence", "plenary", "own_posts"]   # their own posts are their words too
-        if not SPEECH_WORDS.search(question):   # an evidence kind "plenary speech" from "what the MEPs say" narrowed it the same way
-            out["evidence_type"] = [k for k in out.get("evidence_type") or [] if not re.search(r"speech|\bplenary\b", k, re.I)]
-        out["about_earlier_answer"] = None
     if out.get("explain_listed_members") not in (True, False):
         out["explain_listed_members"] = None
+    return out
+
+
+def own_words(r):
+    """What the members themselves said, as the reading has it: its own_words flag, or an ask whose material is own_words
+    (asks.reading); speeches alone only when the reading's own point type is plenary speeches alone. No word rules (OWN_WORDS,
+    COMMENTERS, SPEECH_WORDS: group 1, 1 Dec 2026): the AI's reading varied run to run on 19 Nov, which the ask now carries."""
+    out = Fields("material", r.out)
+    speeches_only = set(out.get("point_type") or []) == {"plenary"}
+    if r.ask:
+        # the asks decide the material; the whole-question flag only when there are none. "commenters' reactions to what EPP MEPs say
+        # about tobacco taxes" is an ask about comments: the flag (set for "what MEPs say") turned it into their own words and the
+        # comments went (bank [meaning 1], 1 Dec 2026)
+        out["own_words"] = r.ask["material"] == "own_words" or (speeches_only and r.ask["material"] in ("own_words", "evidence"))
+    else:
+        out["own_words"] = out.get("own_words") is True or speeches_only
+    if out["own_words"]:
+        # what members themselves say = their statements on record, for any topic: the WHOLE tobacco evidence (speeches, questions,
+        # news, meetings) and their own posts. "What they post about" written from the COMMENTS switched the evidence off and missed
+        # statements in the database (19 Nov). A new search, not an explanation of the earlier answer; a topic other than tobacco
+        # goes through the topic search (every record on it, by word and by meaning: shape.reading)
+        out["point_type"] = ["plenary"] if speeches_only else ["evidence", "plenary", "own_posts"]
+        out["about_earlier_answer"] = None
     return out
 
 
@@ -133,8 +145,9 @@ def sources(r):
 def final(r):
     """The material as the table reads it (shape decided the facts), and the earlier answer's sources."""
     out, history = Fields("material", r.out), r.history
-    if r.favourable:   # "favourable" in a tobacco ranking is the industry side (shape.table)
-        out["tobacco_side"] = ["industry-aligned" if s == "tobacco-control" else s for s in out.get("tobacco_side") or []]
+    if r.rank_side:   # a side filter of the other side than the ranking's measure contradicts it (shape.table)
+        other = "tobacco-control" if r.rank_side == "industry" else "industry-aligned"
+        out["tobacco_side"] = [s for s in out.get("tobacco_side") or [] if s != other]
     if r.evidence_holders:
         out["point_type"] = ["evidence", "plenary"]   # "every MEP with tobacco evidence": those who have some (listed all 719)
     g = r.whole_too_field

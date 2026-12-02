@@ -134,7 +134,7 @@ def test_tobacco_list_follow_up_is_about_tobacco_before_its_sources(ask, st):
 def test_a_changed_kind_drops_the_readings_table(ask):
     """Bug 3: code turned the kind into a search, but the AI's table stayed and still ran (retriever: sql_mode "table")."""
     out = ask("What do MEPs say about the farmers' protests?", {"query_type": "count_rank", "sql_mode": "table", "table": table(),
-                                                               "topic_keywords": ["farmers' protest"]})
+                                                               "topic_keywords": ["farmers' protest"], "own_words": True})
     assert out["query_type"] == "topic_search" and out["sql_mode"] is None and out["table"] is None
 
 
@@ -150,7 +150,8 @@ def test_ranking_follow_up_leaves_the_list_names_too(ask, st):
     listed = f"(answer)\n\n{router.LISTED} 1. {st.members[0]['name_en']}; 2. {st.members[1]['name_en']}]"
     history = [{"role": "user", "content": "Who are the most critical voices against tobacco?"}, {"role": "assistant", "content": listed}]
     out = ask("And who has the most followers?", {"query_type": "count_rank", "sql_mode": "table", "listed_ref": {"which": "all", "positions": []},
-                                                  "table": table(metric="list", rank_by="followers", direction="highest_first")}, history)
+                                                  "table": table(metric="list", rank_by="followers", direction="highest_first"),
+                                                  "asks": [an_ask("Who has the most followers?", "facts", "members_table", who_from="question")]}, history)
     assert out["listed_ref"] is None and out["member_ids"] == [] and out["member_names"] == []
 
 
@@ -309,13 +310,189 @@ def test_a_votes_ask_is_the_votes_table(ask):
     assert out["query_type"] == "public_opinion" and (out.get("table") or {}).get("target") != "votes"
 
 
-def test_the_own_posts_limit_follows_the_asks(ask):
+def test_the_own_posts_limit_follows_the_asks(ask, monkeypatch):
     """The limit "MAIA holds own posts on … only" is said when an ask is about their own posts on a platform MAIA holds none for;
-    never for a question about commenters (whatever its words)."""
-    from app import shared
-    missing = next((p for p in ("Threads", "Bluesky", "Mastodon") if p not in shared.OWN_POST_PLATFORMS), None)
-    rd = lambda m: {"query_type": "overview", "platform": [missing], "asks": [an_ask("What do the MEPs post there?", m)]}   # noqa: E731
-    assert router.LIMIT_OWN_POSTS in ask(f"What do MEPs post on {missing}?", rd("own_posts"))["limits"]
-    assert router.LIMIT_OWN_POSTS not in ask(f"What do commenters say about MEPs' posts on {missing}?", rd("comments"))["limits"]
-    held = {"query_type": "overview", "platform": list(shared.OWN_POST_PLATFORMS), "asks": [an_ask("What do the MEPs post?", "own_posts")]}
-    assert router.LIMIT_OWN_POSTS not in ask("What do MEPs post on their channels?", held)["limits"]
+    never for a question about commenters (whatever its words), and never when MAIA holds every platform's posts."""
+    from app.route import limits
+    rd = lambda m, p: {"query_type": "overview", "platform": [p], "asks": [an_ask("What do the MEPs post there?", m)]}   # noqa: E731
+    assert router.LIMIT_OWN_POSTS not in ask("What do MEPs post on TikTok?", rd("own_posts", "TikTok"))["limits"]   # every platform held
+    monkeypatch.setattr(limits, "OWN_POST_PLATFORMS", ("LinkedIn", "X"))   # as before Facebook, YouTube, Instagram, TikTok came
+    assert router.LIMIT_OWN_POSTS in ask("What do MEPs post on TikTok?", rd("own_posts", "TikTok"))["limits"]
+    assert router.LIMIT_OWN_POSTS not in ask("What do commenters say about MEPs' posts on TikTok?", rd("comments", "TikTok"))["limits"]
+    assert router.LIMIT_OWN_POSTS not in ask("What do MEPs post on LinkedIn?", rd("own_posts", "LinkedIn"))["limits"]
+
+def test_the_rest_keeps_a_category_that_still_leaves_members(ask, st):
+    """"do the same for the other <group> MEPs with strong ties": the group minus the list, IN the category, when that leaves
+    someone (dropping it took the whole group, router_cases shapes, 1 Dec 2026); a category the list held all of is dropped (the
+    reading copied the list's own: "the other ones, without strong ties"). Expected from the tests' database."""
+    conn = psycopg.connect(URL)
+    rows = conn.execute("SELECT member_id, ep_group, tobacco_seat FROM api.members ORDER BY member_id").fetchall()
+    conn.close()
+    groups = {}
+    for mid, g, seat in rows:
+        groups.setdefault(g, []).append((mid, seat))
+    g, ms = next(((g, ms) for g, ms in groups.items() if len(ms) >= 2), (None, None))
+    assert g, "the test needs an EP group with two members"
+    listed = lambda ids: f"(answer)\n\n{router.LISTED} " + "; ".join(f"{k}. {st.by_id[i]['name_en']}" for k, i in enumerate(ids, 1)) + "]"   # noqa: E731
+    rest = an_ask("And the other MEPs of that group in that category?", "facts", "member_facts", refers_to_list="rest")
+    on_list, seat = [ms[0][0]], ms[1][1]
+    history = [{"role": "user", "content": "Who is the first one?"}, {"role": "assistant", "content": listed(on_list)}]
+    out = ask("and the other ones of that group in that category?", {"query_type": "overview", "ep_group": [g], "tobacco_seat": [seat],
+                                                                    "asks": [rest]}, history)
+    assert sorted(out["member_ids"]) == sorted(m for m, s_ in ms if s_ == seat and m not in on_list)
+    # the list held everyone of its category: the category goes, the rest of the group stays
+    seat0 = ms[0][1]
+    on_list = [m for m, s_ in ms if s_ == seat0]
+    others = sorted(m for m, s_ in ms if m not in on_list)
+    if others:
+        history = [{"role": "user", "content": "Which ones are in that category?"}, {"role": "assistant", "content": listed(on_list)}]
+        out = ask("and the other ones of that group, not in it?", {"query_type": "overview", "ep_group": [g], "tobacco_seat": [seat0],
+                                                                   "asks": [rest]}, history)
+        assert sorted(out["member_ids"]) == others
+
+
+def test_a_change_is_read_from_the_form_not_the_words(ask):
+    """Group 2 (1 Dec 2026): a change's direction and stance are the reading's (router.schema change.direction / .stance), whatever
+    the words: the word rules knew "grew / fell / support / criticism" and missed "backing went up", "easing of hostile comments"."""
+    ch = lambda d, s: {"measures": ["sentiment"], "a_from": None, "a_to": None, "b_from": None, "b_to": None, "direction": d, "stance": s}   # noqa: E731
+    for q, d, s in (("whose backing among commenters went up the most?", "up", "supportive"),
+                    ("biggest easing of hostile comments since the autumn?", "down", "critical"),
+                    ("whose support fell most?", "down", "supportive"),      # the reading, not the verb "fell" alone
+                    ("who changed most?", None, None)):
+        out = ask(q, {"query_type": "change_over_time", "change": ch(d, s)})
+        assert (out["change"]["direction"], out["change"]["stance"]) == (d, s), q
+    # values outside the form's are never kept
+    out = ask("whose comments changed?", {"query_type": "change_over_time", "change": {**ch("sideways", "angry")}})
+    assert (out["change"]["direction"], out["change"]["stance"]) == (None, None)
+
+
+def test_a_tobacco_rankings_measure_decides_its_side(ask):
+    """Group 3 (1 Dec 2026): ranked by ties (or industry evidence) is the industry side, by control evidence the control side; a
+    category or side filter of the other side contradicts the ranking and goes. The word "favourable" decides nothing."""
+    rk = lambda by: table(metric="list", rank_by=by, direction="highest_first", limit=20)   # noqa: E731
+    out = ask("and who are most favourable?", {"query_type": "count_rank", "sql_mode": "table", "about_tobacco": True, "table": rk("tie_score"),
+                                               "tobacco_seat": ["Tobacco-control · strong", "Tobacco-control · some"], "tobacco_side": ["tobacco-control"]})
+    assert out["table"]["order_by"] == "tie_score" and not out["tobacco_seat"] and not out["tobacco_side"]
+    out = ask("who pushes hardest against the industry?", {"query_type": "count_rank", "sql_mode": "table", "about_tobacco": True,
+                                                           "table": rk("control_evidence"), "tobacco_seat": ["Industry ties · strong"],
+                                                           "tobacco_side": ["tobacco-control"]})
+    assert out["table"]["order_by"] == "control_evidence" and not out["tobacco_seat"] and out["tobacco_side"] == ["tobacco-control"]
+    # a filter of the same side stays: "which MEPs with strong ties have the most ties?"
+    out = ask("which MEPs with strong ties have the highest tie scores?", {"query_type": "count_rank", "sql_mode": "table", "about_tobacco": True,
+                                                                        "table": rk("tie_score"), "tobacco_seat": ["Industry ties · strong"]})
+    assert out["tobacco_seat"] == ["Industry ties · strong"]
+
+
+def test_the_tobacco_category_is_the_readings(ask):
+    """Group 4 (1 Dec 2026): the category is the reading's, never filled in from words; who MET the industry is the meeting
+    evidence, and a "Met … only" category the reading sets stands (no word decides it away)."""
+    out = ask("Which MEPs have deep links with tobacco companies?", {"query_type": "count_rank", "sql_mode": "table", "table": table(metric="list"),
+                                                                    "tobacco_seat": ["Industry ties · strong"]})
+    assert out["tobacco_seat"] == ["Industry ties · strong"]
+    out = ask("Which MEPs have strong industry ties?", {"query_type": "count_rank", "sql_mode": "table", "table": table(metric="list")})
+    assert out["tobacco_seat"] == []   # the words alone set nothing: the reading's empty category stands
+    out = ask("MEPs whose only tobacco link is a meeting", {"query_type": "count_rank", "sql_mode": "table", "table": table(metric="list"),
+                                                           "tobacco_seat": ["Met tobacco-industry representatives only"], "evidence_type": ["meetings"]})
+    assert out["tobacco_seat"] == ["Met tobacco-industry representatives only"]
+
+
+def test_own_words_come_from_the_reading(ask):
+    """Group 1 (1 Dec 2026): what members themselves said is the reading's (its flag, or an ask with material own_words): their
+    records and own posts; speeches alone only when the reading says plenary alone. No word decides it either way."""
+    out = ask("has the EPP argued anything in public about the smoking ban", {
+        "query_type": "topic_search", "topic_keywords": ["smoking ban"],
+        "asks": [an_ask("What have EPP MEPs said in public about the smoking ban?", "own_words")]})
+    assert out["own_words"] is True and out["point_type"] == ["evidence", "plenary", "own_posts"]
+    out = ask("Erika Musterfrau's speeches in the chamber on excise duties", {"query_type": "topic_search", "point_type": ["plenary"],
+                                                                              "asks": [an_ask("Her plenary speeches on excise duties", "own_words")]})
+    assert out["own_words"] is True and out["point_type"] == ["plenary"]
+    # commenters stay the commenters, whatever "say" words the question has
+    out = ask("What do people in the comments say about what the MEPs themselves said on vaping?", {
+        "query_type": "public_opinion", "point_type": ["criticised"], "own_words": True,   # the flag is the question's, the ask decides
+        "asks": [an_ask("What do commenters say?", "comments")]})
+    assert not out["own_words"] and out["point_type"] == ["criticised"]
+    # a reading without asks (recorded before them): the flag decides, as before
+    out = ask("What do MEPs say about vaping?", {"query_type": "topic_search", "topic_keywords": ["vaping"], "own_words": True})
+    assert out["own_words"] is True and out["point_type"] == ["evidence", "plenary", "own_posts"]
+
+
+def test_table_details_are_the_readings_fields(ask, st):
+    """Group 5 (1 Dec 2026): the part and the whole (table.with_total) and "only MEPs with evidence" (table.with_evidence) are the
+    reading's fields, never found from words; a list of every category with records is no filter (checked against the data)."""
+    seat = next(s for s in st.enums["tobacco_seat"] if s.startswith("Industry"))
+    out = ask("out of all of them, how many are strongly tied?", {"query_type": "count_rank", "sql_mode": "table", "tobacco_seat": [seat],
+                                                                 "table": table(with_total=True, with_evidence=False)})
+    assert out["table"]["group_by"] == "tobacco_seat" and not out["tobacco_seat"]   # the grouping gives the part and the whole
+    out = ask("how many are strongly tied?", {"query_type": "count_rank", "sql_mode": "table", "tobacco_seat": [seat],
+                                             "table": table(with_total=False, with_evidence=False)})
+    assert out["table"]["group_by"] is None and out["tobacco_seat"] == [seat]
+    records = [s for s in st.enums["tobacco_seat"] if not s.startswith(("Not searched", "Searched:"))]
+    out = ask("every MEP with a tobacco record on file", {"query_type": "count_rank", "sql_mode": "table", "tobacco_seat": records,
+                                                          "table": table(metric="list", with_total=False, with_evidence=True)})
+    assert out["tobacco_seat"] == [] and "evidence" in out["point_type"]
+
+
+def test_who_from_decides_against_the_conversation(ask, st):
+    """Group 6 (1 Dec 2026): whom an ask is about is the reading's who_from, not words ("as a whole", "the other side", "do the
+    same", "most"): question = whoever it describes, never the list or the member discussed; rest = the group without them."""
+    groups = {}
+    for m in st.members:
+        groups.setdefault(m["ep_group"], []).append(m["member_id"])
+    g, ids = next((g, ids) for g, ids in groups.items() if len(ids) >= 2)
+    one = ids[0]
+    hist = [{"role": "user", "content": "What tobacco evidence is there on them?"}, {"role": "assistant", "content": "(answer)"}]
+    # the group as a whole, after one of its MEPs
+    out = ask("and that group as a whole?", {"query_type": "overview", "ep_group": [g], "asks": [an_ask("The group as a whole", "facts", "member_facts", who_from="question")]},
+              hist, focus_members=[one])
+    # (a group is a filter, not a list of ids: the whole group, never only the member discussed)
+    assert out["ep_group"] == [g] and out["member_ids"] in ([], sorted(ids)) and not out["focus_kept"] and not out["confirm"]
+    # the rest of the group, without the member discussed (no list on screen)
+    out = ask("do the same for the others of that group", {"query_type": "overview", "ep_group": [g],
+                                                           "asks": [an_ask("The others of the group", "facts", "member_facts", who_from="rest")]},
+              hist, focus_members=[one])
+    assert sorted(out["member_ids"]) == sorted(i for i in ids if i != one)
+    # a new group after a list: never a narrowing of the list on screen
+    listed = f"(answer)\n\n{router.LISTED} 1. {st.by_id[one]['name_en']}]"
+    q = "now the opposite camp: which MEPs are in it?"
+    out = ask(q, {"query_type": "count_rank", "sql_mode": "table", "table": table(metric="list"), "listed_ref": {"which": "all", "positions": []},
+                  "asks": [an_ask("Which MEPs are in the opposite camp?", "facts", "members_table", who_from="question")]},
+              [{"role": "user", "content": "Who is in the first camp?"}, {"role": "assistant", "content": listed}])
+    assert out["listed_ref"] is None
+    # a word pointing back keeps the list, whatever who_from says ("which of them …")
+    out = ask("which of them are in the opposite camp?", {"query_type": "count_rank", "sql_mode": "table", "table": table(metric="list"),
+                                                         "listed_ref": {"which": "all", "positions": []},
+                                                         "asks": [an_ask("Which of them?", "facts", "members_table", who_from="question")]},
+              [{"role": "user", "content": "Who is in the first camp?"}, {"role": "assistant", "content": listed}])
+    assert out["listed_ref"] is not None
+
+
+def test_topic_words_keep_their_core_phrase():
+    """A single everyday word inside a longer phrase goes ("fire" next to "forest fire"); a phrase of two or more words stays, the
+    core phrase the prompt asks for: dropping "Green Deal" next to "European Green Deal policy" counted 4 comments in 7 million."""
+    from app.route.material import specific_keywords
+    assert specific_keywords(["Green Deal", "European Green Deal policy"]) == ["Green Deal", "European Green Deal policy"]
+    assert specific_keywords(["heated tobacco", "heated tobacco products", "IQOS"]) == ["heated tobacco", "heated tobacco products", "IQOS"]
+    assert specific_keywords(["fire", "forest fire"]) == ["forest fire"]
+
+
+def test_a_vote_is_read_from_the_form(ask):
+    """Second pass (2 Dec 2026): the vote's position and part and the grouping are the reading's (vote_position, vote_part, the
+    table's or the votes ask's group_by), never the vote words: "backed it", "sat on the fence", "each group" in other words."""
+    votes = lambda **kw: table(target="votes", metric="list", **kw)   # noqa: E731
+    out = ask("Which Renew MEPs backed the excise recast?", {"query_type": "count_rank", "sql_mode": "table", "about_tobacco": True,
+                                                              "topic_keywords": ["recast"], "table": votes(), "vote_position": "for", "vote_part": "final"})
+    t = out["table"]
+    assert (t["target"], t["vote_position"], t["vote_part"], t["group_by"]) == ("votes", "for", "final", None) and t["vote_files"]
+    out = ask("Who sat on the fence on the amendments to the recast?", {"query_type": "count_rank", "sql_mode": "table", "about_tobacco": True,
+                                                                         "topic_keywords": ["recast"], "table": votes(),
+                                                                         "vote_position": "abstention", "vote_part": "amendments"})
+    assert (out["table"]["vote_position"], out["table"]["vote_part"]) == ("abstention", "amendments")
+    # how they voted, group by group, asked as a search: the votes table per the ask's grouping and position
+    out = ask("Where did the political families come down on the recast?", {
+        "query_type": "topic_search", "about_tobacco": True, "topic_keywords": ["recast"],
+        "asks": [an_ask("How did each EP group vote on the recast?", "votes", "votes_table", group_by="ep_group")]})
+    assert out["table"]["target"] == "votes" and out["table"]["group_by"] == "ep_group" and out["table"]["vote_position"] is None
+    # nothing about a position: every position
+    out = ask("How did MEPs vote on the recast?", {"query_type": "count_rank", "sql_mode": "table", "about_tobacco": True, "topic_keywords": ["recast"],
+                                                  "table": table(target="votes", metric="count")})
+    assert out["table"]["group_by"] == "position" and out["table"]["vote_position"] is None

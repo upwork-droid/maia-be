@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import answer, auth, config, parts, prompts, quotes, retriever, router, usage_store, verify
+from . import answer, answer_cache, auth, config, parts, prompts, quotes, retriever, router, usage_store, verify
 from .route.asks import MATERIAL_WORDS
 from .scope import kind_of
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
@@ -205,21 +205,27 @@ async def prepare(body: ChatIn, trace=None):
     if focus_choice in store.by_id:
         user_filters.pop("member_id", None)   # the user just chose who this is about, in the pop-up
     question = body.question.strip()
-    if parts.should_split(question) and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question):
-        # (never a request to bribe or threaten: split, each part looked harmless and the request was answered, h-attack-02)
-        # a long or strategic question: its parts, searched in sequence (app/parts.py). Short ones never get here
-        pieces = await parts.split(question, history)
-        timings["split"] = round((time.perf_counter() - t0) * 1000)
-        if pieces:
-            return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace)
+    # the whole question is read first, always: its reading decides who, and any parts keep it (keep_who). Split before it was read,
+    # "which of them should we approach first?" (advice: a strategic question) lost the 14 listed MEPs in every part (s-x05, 2 Dec 2026)
     rt = await router.route(question, history, store, body.known_names, body.pending_names, body.focus_members, focus_choice, who_ticked,
                             body.filters.member_id, body.cleared_filters)
-    timings["route"] = round((time.perf_counter() - t0) * 1000) - timings.get("split", 0)
-    pieces = ask_pieces(rt)
+    timings["route"] = round((time.perf_counter() - t0) * 1000)
+    pieces, asked = ask_pieces(rt), True
+    if not pieces and parts.should_split(question) and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) \
+            and not stops(rt):
+        # (never a request to bribe or threaten: split, each part looked harmless and the request was answered, h-attack-02)
+        # a long or strategic question the reading saw as one ask: its parts, searched in sequence (app/parts.py), on the reading's members
+        t1 = time.perf_counter()
+        split = await parts.split(question, history)
+        timings["split"] = round((time.perf_counter() - t1) * 1000)
+        # (every piece of ONE question is about the members it was read to be about: the splitter's "uses_previous" would take the
+        # first piece's narrower result instead, e.g. only those of the 14 with tobacco evidence)
+        pieces, asked = [{**p, "member_ids": list(rt.get("member_ids") or [])} for p in split], False
     if pieces and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) and not stops(rt):
         # asks with different material (or one on an earlier one's result) are searched one by one: read as one search they got
         # one kind of answer, and the other asks nothing (c-q03, s-long-01). The router read the asks: no split call (phase 4)
-        return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace, rt["asks"])
+        return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace,
+                                   rt["asks"] if asked else None)
     # the search runs in a worker thread with its own event loop: the index and database reads are blocking, and on one CPU a
     # broad topic can take tens of seconds; off the main loop, other questions and the health check keep being answered
     res = await search_with_fallback(store, rt, user_filters, ticked, body)
@@ -231,8 +237,8 @@ async def prepare(body: ChatIn, trace=None):
         for a in missing:
             if same_text(a["text"], question) or same_text(a["text"], rt.get("standalone_question")):
                 continue   # the question itself: searching it again finds the same
-            rt2 = await router.route(a["text"], history, store, rt.get("known_names") or body.known_names, {}, rt.get("focus_members") or [],
-                                     None, who_ticked, body.filters.member_id, body.cleared_filters)
+            rt2 = keep_who(await router.route(a["text"], history, store, rt.get("known_names") or body.known_names, {}, rt.get("focus_members") or [],
+                                              None, who_ticked, body.filters.member_id, body.cleared_filters), rt.get("member_ids"))
             res2 = await search_with_fallback(store, rt2, user_filters, ticked, body)
             if covered(a, res2) and not answer.fixed_reply(rt2, res2):
                 retried.append((a, rt2, res2))
@@ -252,6 +258,7 @@ async def prepare(body: ChatIn, trace=None):
         t1 = time.perf_counter()
         pieces = await parts.split(rt["standalone_question"], history)
         timings["split"] = round((time.perf_counter() - t1) * 1000)
+        pieces = [{**p, "member_ids": list(rt.get("member_ids") or [])} for p in pieces]   # (the same rule: one question, its members)
         if pieces:
             return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace)
     if res.get("scope_drops"):   # a path collected material outside the scope; the gate removed it (fails the tests)
@@ -287,13 +294,34 @@ async def prepare(body: ChatIn, trace=None):
     return meta, fixed, msgs, t0
 
 
+def keep_who(rt2, ids):
+    """A part, a retried ask or a piece of a split question decides its material, never who: the members the whole question was
+    read to be about stay its members (the list on screen, the member discussed, the rest of a group). Re-read from its own text
+    alone, "which of them should we approach first?" took every Italian MEP instead of the 14 listed (s-x05, 2 Dec 2026: in
+    parts, and again in the completeness gate's retry). The one place this is decided: prepare_parts, the gate, the split."""
+    if ids and not rt2.get("confirm") and rt2.get("query_type") != "out_of_scope":
+        return {**rt2, "member_ids": list(ids), "listed_ref": None}
+    return rt2
+
+
 def ask_pieces(rt):
     """The parts a route's asks make (main.prepare): two or more answerable asks with different material, or one that works on an
     earlier ask's result. -> [{question, uses_previous, asks: [the ask]}], or [] (one search answers it, as before)."""
     asks = [a for a in rt.get("asks") or [] if a["answerable"]]
+    # an ask that counts or filters the facts table over the previous ask's table ("of the MEPs who voted against, how many have
+    # strong ties?") is a filter on that same table, which the route already has with both: searched apart, each part lost half
+    # (router_cases votes, 1 Dec 2026). Never a part of its own
+    asks = [a for i, a in enumerate(asks) if not (i and a["uses_previous"] and a["material"] == "facts" and a["capability"] == "members_table"
+                                                   and asks[i - 1]["capability"] in ("votes_table", "members_table"))]
     if len(asks) < 2 or (len({a["material"] for a in asks}) < 2 and not any(a["uses_previous"] for a in asks[1:])):
         return []
-    return [{"question": a["text"], "uses_previous": bool(a["uses_previous"]) and i > 0, "asks": [a]} for i, a in enumerate(asks[:parts.MAX_PARTS])]
+    # the parts split the material, never who: the members the whole question was read to be about (the list on screen, the member
+    # discussed, the rest of a group) are every part's, unless the part builds on an earlier part's result. Re-read from its own
+    # text alone, "which of them should we approach first?" split into five parts and one took every Italian MEP instead of the
+    # listed ones with strong ties (s-x05, 2 Dec 2026)
+    ids = list(rt.get("member_ids") or [])
+    return [{"question": a["text"], "uses_previous": bool(a["uses_previous"]) and i > 0, "asks": [a],
+             "member_ids": ids if ids and not (a["uses_previous"] and i > 0) else []} for i, a in enumerate(asks[:parts.MAX_PARTS])]
 
 
 def stops(rt, res=None):
@@ -318,6 +346,7 @@ def covered(ask, res):
     return {"votes": lambda: (t.get("target") == "votes" and rows) or any(m["md"].get("votes") for m in members),
             "comments": lambda: bool({"comment", "comment_card"} & kinds),
             "own_posts": lambda: "post" in kinds,
+            "own_words": lambda: bool({"evidence", "post"} & kinds),   # their records and their own posts
             "evidence": lambda: "evidence" in kinds or (t.get("target") in ("evidence", "members") and rows)
             or any(m["md"].get("evidence_ids") for m in members),
             "facts": lambda: bool(members) or rows}.get(ask["material"], lambda: bool(items or members or rows))()
@@ -382,9 +411,12 @@ async def prepare_parts(body, question, pieces, history, store, ticked, who_tick
     """prepare() for a question in parts: each part routed and searched (in sequence where it builds on an earlier one), one context
     with a PART block each, one answer. The meta event carries the parts, the sources of all of them and one sources table.
     asks: the question's asks when the parts are made from them (ask_pieces), else None."""
+    fixed_who = {p["question"]: p.get("member_ids") or [] for p in pieces}   # (ask_pieces: the whole question's members)
+
     async def search(q, hist, known, pending, focus):
         rt = await router.route(q, hist, store, body.known_names if known is None else known, {} if pending is None else pending,
                                 body.focus_members if focus is None else focus, None, who_ticked, body.filters.member_id, body.cleared_filters)
+        rt = keep_who(rt, fixed_who.get(q))
         res = await search_with_fallback(store, rt, user_filters, ticked, body)
         if res.get("scope_drops"):
             log.warning("scope gate dropped %d items (part %r): %s", len(res["scope_drops"]), q[:80], res["scope_drops"][:5])
@@ -545,6 +577,17 @@ def sse(event, data):
 async def chat_stream(body: ChatIn, request: Request):
     """Server-Sent Events: meta (sources first) -> delta* (answer text) -> done | error."""
     rate_limit(request)
+    # the same first question on the same data: the answer already given (app/answer_cache.py), at once
+    ckey = answer_cache.key(body, await asyncio.to_thread(answer_cache.data_version, STATE["store"])) if answer_cache.cacheable(body) else None
+    hit = answer_cache.get(ckey)
+    if hit:
+        async def replay():
+            meta = {**hit["meta"], "request_id": uuid.uuid4().hex[:16], "cached": True}
+            yield sse("meta", for_viewer(meta, request))
+            yield sse("delta", {"text": hit["text"]})
+            await log_question(request, body, meta, hit["text"], "answered (kept answer)")
+            yield sse("done", {**hit["done"], "cached": True})
+        return StreamingResponse(replay(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     async def events():
         # the search runs while the stream is already open: a question in parts can search for a minute, and a keep-alive every
@@ -601,10 +644,13 @@ async def chat_stream(body: ChatIn, request: Request):
             await log_question(request, body, meta, written, outcome)
             # the sources table, the MEPs the answer names first (answer.named_first): the panel replaces the meta event's order
             stake = meta.get("stakeholders") if fixed else answer.named_first(written, meta.get("stakeholders"))
-            yield sse("done", {"citations_used": used, "unverified_quotes": unverified, "verification": verification, "cut_off": cut_off,
-                               "stakeholders": stake,
-                               "timings_ms": {**meta["timings_ms"], "answer": t_answer, "verify": (verification or {}).get("ms", 0),
-                                              "total": round((time.perf_counter() - t0) * 1000)}})
+            done = {"citations_used": used, "unverified_quotes": unverified, "verification": verification, "cut_off": cut_off,
+                    "stakeholders": stake,
+                    "timings_ms": {**meta["timings_ms"], "answer": t_answer, "verify": (verification or {}).get("ms", 0),
+                                   "total": round((time.perf_counter() - t0) * 1000)}}
+            if outcome == "answered" and ckey:   # kept only when fully answered and checked (app/answer_cache.py)
+                answer_cache.put(ckey, {"meta": meta, "text": written, "done": done})
+            yield sse("done", done)
         except asyncio.CancelledError:
             raise
         except Exception as e:   # noqa: BLE001
@@ -679,6 +725,13 @@ async def _admin_rows(request, kind, limit, format, cols, fill=None):
         return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f"attachment; filename=maia_{kind}.csv"})
     return {kind: rows}
+
+
+@app.post("/api/admin/cache/clear")
+async def admin_cache_clear(request: Request):
+    """Empty the kept answers (app/answer_cache.py): every next question is computed again. A data update does this by itself."""
+    require_admin(request)
+    return {"cleared": answer_cache.clear()}
 
 
 @app.get("/api/admin/questions")

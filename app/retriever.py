@@ -746,14 +746,17 @@ def topic_mentions_table(store, spec, f):
     name = gb or "all"
     every = [{name: g, "mentions": found[g], col_total: n, "share_pct": round(100 * found[g] / n, 2) if n else None}
              for g, n in total.items()]
-    every.sort(key=lambda x: (-(x["share_pct"] or 0), -x["mentions"], str(x[name])))
+    # a group is ordered by its share (a big group doesn't win by its size); a member by the number of mentions ("who posts most about
+    # immigration": by share, an MEP with one post that names it came first, at 100%; 1 Dec 2026), the share shown with it
+    every.sort(key=(lambda x: (-x["mentions"], -(x["share_pct"] or 0), str(x[name]))) if gb == "member"
+               else (lambda x: (-(x["share_pct"] or 0), -x["mentions"], str(x[name]))))
     limit = max(1, min(int(spec.get("limit") or 50), 100))
     rows = every[:limit]
     used = filters_applied(f, done)
     desc = ((f"grouped by {gb} over " if gb else "count over ") + f"{noun} containing any of: {', '.join(words) or '(no topic words)'} "
             f"(each word with its plural, as the word search finds them; the relevance check that topic searches use is not applied); "
             f"mentions = those {noun}, {col_total} = all their {noun} under the same filters, share_pct = mentions / {col_total}"
-            + (", ordered by share_pct" if gb else "")
+            + (", ordered by mentions" if gb == "member" else ", ordered by share_pct" if gb else "")
             + ("; filters: " + "; ".join(f"{k}={v}" for k, v in used.items()) if used else "; all members"))
     period = period_of(f)
     if period:
@@ -891,7 +894,12 @@ def run_table(store, spec, f):
                 where.append(f"{o} IS NOT NULL")
                 wsql = f" WHERE {' AND '.join(where)}"
                 totals = q(f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", params)[0]
-                desc_note = f" (only rows with a value for {spec['order_by']}: {missing} without one are left out)"
+                have = q(f"SELECT COUNT(*) AS n FROM {t['from']}{wsql}", params)[0]["n"]
+                # nobody in scope has the value (follower counts: none in the EU data for any MEP): a limit of the data, said as one,
+                # never "the table returned no Spanish MEPs" (rp-07, 1 Dec 2026)
+                desc_note = (f" (only rows with a value for {spec['order_by']}: {missing} without one are left out)" if have else
+                             f". LIMIT: the data holds no {spec['order_by']} for any of these {missing} MEPs, so MAIA can't rank or list "
+                             f"them by it")
         searched_none = 0
         if target == "members" and spec.get("order_by") in TIE_STATS:
             # rank only members WITH evidence: "Not searched, nothing on file" is unknown, not "no ties", and a searched member with
@@ -1299,7 +1307,7 @@ def change_table(store, spec, f):
     elif "sentiment" in measures:
         # ranked by the stance the question asks about ("whose support grew most?" was ranked by criticism, 19 Nov); criticism if none
         asked = [s for s in asked_stances(f) if s in ("critical", "supportive")]
-        worded = spec.get("stance") if spec.get("stance") in ("critical", "supportive") else None   # (router: from the question's words)
+        worded = spec.get("stance") if spec.get("stance") in ("critical", "supportive") else None   # (router: the reading's change.stance)
         stance = asked[0] if len(asked) == 1 else worded or "critical"
         pick = ranked([r for r in members.values() if r.get("_enough")], lambda r: r.get(f"{stance}_change_pts") or 0)
         rule = f"the members whose {stance} share {verb} (at least {CHANGE_MIN} comments in each period; the first row is the largest)"
@@ -1379,6 +1387,17 @@ FACTS = [
 
 
 # ---------------------------------------------------------------- text strategies (Chroma / topic search): the first that fits
+def _topic_count(c):
+    """A topic count (route table target topic_mentions, phase 4): the material it counts ("comments" or "own_posts"), else None.
+    The table is the answer; what was written on the topic comes with it as examples, from that material: the commenters' comments
+    (the topic search) or the MEPs' own posts and post topics (own_posts). Without them "who posts most about immigration on
+    Facebook?" had numbers and no post (router_cases shapes and topics, 1 Dec 2026)."""
+    t = c.route.get("table") or {}
+    if t.get("target") != "topic_mentions" or not c.route.get("topic_keywords"):
+        return None
+    return t.get("material") if t.get("material") in ("comments", "own_posts") else "comments"
+
+
 def _is_topic(c):
     # members' own words (router own_words) are their tobacco records and, in MAIA, their own posts: the topic search reads those
     texts = {"comments", "comment_cards"} | ({"tobacco", "posts"} if c.route.get("own_words") else set())
@@ -1386,7 +1405,9 @@ def _is_topic(c):
 
 
 async def _text_topic(c, emb):
-    # a question with a topic: everything on it, with exact counts (no top-k, no per-theme / per-member caps)
+    # a question with a topic: everything on it, with exact counts (no top-k, no per-theme / per-member caps). Under a topic count
+    # (_topic_count) the count's table is the answer and stays shown: this search only adds the comments on the topic as examples
+    counted = (c.res.get("table") or {}).get("target") == "topic_mentions"
     cards, comments, table = await topic_overview(c.store, emb, c.f, c.ids, c.text_sources, c.route["topic_keywords"],
                                                   c.route.get("standalone_question") or "", own_words=bool(c.route.get("own_words")),
                                                   anchor=TOBACCO_ANCHOR if c.route.get("about_tobacco") else None)
@@ -1395,7 +1416,7 @@ async def _text_topic(c, emb):
     if table.get("not_checked"):
         c.res["not_checked"] = True
     c.res["stakeholders"] = table.pop("stakeholders")
-    c.res["overview"] = True
+    c.res["overview"] = not counted
     if c.route.get("own_words") and not c.route.get("about_tobacco") and "description" in table:   # (none when the check didn't finish)
         table["description"] += (". LIMIT: members' own words in this data are their tobacco records (plenary speeches, meetings, "
                                  f"news, statements) and their own posts on {OWN_POST_WORDS}: the topic appears only where they wrote about it")
@@ -1563,6 +1584,7 @@ async def _text_default(c, emb):   # topic_search, and the facts-only types when
 
 TEXT = [
     (_is_topic, _text_topic),
+    (lambda c: _topic_count(c) == "comments" and bool({"comments", "comment_cards"} & set(c.text_sources)), _text_topic),
     (lambda c: c.qt == "tobacco_position", _text_tobacco),
     (lambda c: c.qt in ("count_rank", "member_facts") and "facts" in c.scope.sources, _text_sql_only),
     (lambda c: c.qt == "public_opinion", _text_opinion),
@@ -1783,7 +1805,7 @@ async def retrieve(store, route, user_filters, requested_sources, ignore=(), mem
     cards, comments = await strategy(ctx, emb)
     # a point type picks the kinds of card a path may bring: one place, because whole-card and per-issue paths fetch by member or by id
     cards, comments = keep_items(ctx.f, cards, ("point_type",)), keep_items(ctx.f, comments, ("point_type",))
-    if qt not in ("count_rank", "change_over_time"):   # the MEPs' own posts: one step for every question type
+    if qt not in ("count_rank", "change_over_time") or _topic_count(ctx) == "own_posts":   # the MEPs' own posts: one step for every question type
         have = {p["id"] for p in cards}
         cards += [p for p in tag(own_posts(ctx, emb), "own posts") if p["id"] not in have]
     via = strategy.__name__.lstrip("_")

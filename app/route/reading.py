@@ -14,7 +14,7 @@ OWNERS = {
             "posts", "committees", "follows_member", "standalone_question"},
     "material": {"suggested_sources", "point_type", "sentiment", "platform", "own_words", "about_tobacco", "topic_keywords", "evidence_types",
                  "evidence_type", "tobacco_side", "strength", "about_earlier_answer", "explain_listed_members", "earlier_sources"},
-    "shape": {"query_type", "sql_mode", "table", "change", "date_from", "date_to", "vote_files", "vote_part"},
+    "shape": {"query_type", "sql_mode", "table", "change", "date_from", "date_to", "vote_files", "vote_part", "vote_position"},
     "limits": {"limits", "contradiction"},
     "asks": {"asks"},   # what the question asks, one ask per thing (route/asks.py, phase 4)
 }
@@ -77,7 +77,7 @@ class Reading:
     top_posts: bool = False            # a count about posts that the posts themselves answer (shape.kind)
     refused: bool = False              # a request to do something illegal to members (limits.reading): refused, decided last
     t: dict = None                     # the facts table being built (shape)
-    favourable: bool = False           # "favourable" in a tobacco ranking: the industry side (shape.table)
+    rank_side: str = None              # a tobacco ranking's side by its measure: "industry" / "control" (shape.table)
     no_data: list = dataclasses.field(default_factory=list)  # who-fields asked for that the data holds no values for
     evidence_holders: bool = False     # "MEPs with tobacco evidence": those who have some (shape.table)
     whole_too_field: str = None        # the field whose filter becomes the grouping ("… and how many in all")
@@ -87,5 +87,6 @@ class Reading:
                                        # and the kind of answer (material.own_posts, shape.kind, shape.votes)
     ask_materials: set = dataclasses.field(default_factory=set)   # the material of every answerable ask (limits.own_posts)
     count_ask: dict = None             # the first answerable ask, when it is a topic count (asks.reading; shape builds its table)
-    rest: bool = False                 # the first ask is "the rest" of the list on screen (asks.reading)
+    who_from: str = None               # whom the first ask is about, against the conversation (asks.WHO_FROM; who.named/lists/decide)
+    rest: bool = False                 # the first ask is "the rest" of a group (asks.reading)
     rest_of: list = None               # that list's member_ids, when there is one (who.lists): who = the group without them

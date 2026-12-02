@@ -274,13 +274,16 @@ def build():
     for seat, wordings in (("Industry ties · strong", ["Which MEPs have deep links with tobacco companies?", "MEPs heavily tied to big tobacco"]),
                            ("Industry ties · some", ["Which MEPs have a few links to the tobacco industry, but not strong ones?",
                                                      "MEPs with only limited tobacco industry ties"]),
-                           ("Tobacco-control · strong", ["Which MEPs are firmly on the tobacco-control side?", "the strongest anti-tobacco campaigners among MEPs"]),
+                           ("Tobacco-control · strong", ["Which MEPs are firmly on the tobacco-control side?"]),
                            ("Tobacco-control · some", ["Which MEPs lean somewhat towards tobacco control?", "MEPs with some tobacco-control record, not a strong one"]),
                            ("Mixed evidence", ["Which MEPs have evidence pointing both ways on tobacco?", "MEPs whose tobacco record is mixed"]),
                            ("Met tobacco-industry representatives only", ["Which MEPs met the tobacco industry but have nothing more on record?",
                                                                           "MEPs whose only tobacco link is a meeting with industry representatives"])):
         for w in wordings:
             cases.append({"kind": "[meaning 4] category", "q": w, "ids": by(tobacco_seat=seat), "check": "any"})
+    # "the strongest …" reads as a ranking too: the category, or the MEPs ranked by their control evidence (both right; 1 Dec 2026)
+    cases.append({"kind": "[meaning 4] category", "q": "the strongest anti-tobacco campaigners among MEPs", "ids": None,
+                  "check": "control category or ranking"})
     both = sorted(by(tobacco_seat="Industry ties · strong") + by(tobacco_seat="Industry ties · some"))
     for w in ("Which MEPs have ties to the tobacco industry?", "list the industry-aligned MEPs"):
         cases.append({"kind": "[meaning 4] category · both strengths", "q": w, "ids": both, "check": "any"})
@@ -388,6 +391,8 @@ def meaning_checks():
         "vote count": lambda r: t(r).get("target") == "votes" and t(r).get("metric") == "count" and t(r).get("vote_position") == "against",
         "vote list": lambda r: t(r).get("target") == "votes" and t(r).get("metric") == "list" and t(r).get("vote_position") == "against",
         "ranking new": lambda r: ranked(r) and not r.get("listed_ref"),
+        "control category or ranking": lambda r: effective(r) == by(tobacco_seat="Tobacco-control · strong")
+        or ((t(r).get("order_by"), t(r).get("desc")) == ("control_evidence", True) and ranked(r)),
     }
 
 

@@ -8,10 +8,14 @@ A recorded reading without `asks` (or the fallback route) has none: every later 
 """
 from .reading import Fields
 
-MATERIALS = ("votes", "comments", "own_posts", "evidence", "facts")       # what an ask's answer is made of
+MATERIALS = ("votes", "comments", "own_posts", "own_words", "evidence", "facts")   # what an ask's answer is made of
 CAPABILITIES = ("members_table", "votes_table", "topic_counts", "material_search", "member_facts")   # the schema's words
 GROUPINGS = ("ep_group", "member_state", "party", "platform", "member", "gender")                    # the schema's words
-REFERS = ("none", "all", "some", "rest")
+# whom an ask is about, against the conversation (group 6, 1 Dec 2026): who the question itself names or describes, the member(s)
+# being discussed, the list on screen (whole or some of it), or the rest of a group (not on the list, not the member discussed).
+# Readings recorded before it have refers_to_list (none / all / some / rest), mapped here
+WHO_FROM = ("question", "conversation", "list_all", "list_some", "rest")
+OLD_REFERS = {"none": None, "all": "list_all", "some": "list_some", "rest": "rest"}
 MAX_ASKS = 6   # as parts.MAX_PARTS: more asks than that are not searched one by one
 
 # What MAIA can do: each capability -> the materials it answers from and the groupings it can split by (None = no grouping;
@@ -30,7 +34,8 @@ WORDS = {"members_table": "count or rank members", "votes_table": "count votes",
          "material_search": "search", "member_facts": "look up member facts"}
 GROUP_WORDS = {"ep_group": "EP group", "member_state": "member state", "party": "national party", "platform": "platform",
                "member": "member", "gender": "gender"}
-MATERIAL_WORDS = {"votes": "votes", "comments": "comments", "own_posts": "own posts", "evidence": "tobacco evidence", "facts": "member facts"}
+MATERIAL_WORDS = {"votes": "votes", "comments": "comments", "own_posts": "own posts", "own_words": "what the MEPs themselves said",
+                  "evidence": "tobacco evidence", "facts": "member facts"}
 
 
 def checked(ask, n, question):
@@ -64,9 +69,9 @@ def checked(ask, n, question):
         answerable, why = False, f"MAIA can't {WORDS[cap]} by {GROUP_WORDS.get(group, str(group))}"
     if answerable:
         why = None
-    refers = a.get("refers_to_list") if a.get("refers_to_list") in REFERS else "none"
+    who_from = a.get("who_from") if a.get("who_from") in WHO_FROM else OLD_REFERS.get(a.get("refers_to_list"))
     return {"text": text.strip(), "material": material, "capability": cap if cap in CAPABILITIES else None, "group_by": group,
-            "refers_to_list": refers, "uses_previous": bool(a.get("uses_previous")) and n > 0, "answerable": answerable, "why": why}
+            "who_from": who_from, "uses_previous": bool(a.get("uses_previous")) and n > 0, "answerable": answerable, "why": why}
 
 
 # ---------------------------------------------------------------- the stage's step (router.STEPS)
@@ -74,7 +79,7 @@ def checked(ask, n, question):
 def reading(r):
     """The asks, checked (after material.reading: a topic count needs the topic's words). Tells the later stages what the first
     answerable ask is: its material and capability (the material and the kind of answer: material.own_posts, shape.kind,
-    shape.votes), a topic count (shape builds its table) or "the rest" of the list on screen (who decides it)."""
+    shape.votes), a topic count (shape builds its table), and whom the first ask is about (who_from: who decides it)."""
     out = Fields("asks", r.out)
     asks = [checked(a, n, out["standalone_question"] or r.question) for n, a in enumerate((out.get("asks") or [])[:MAX_ASKS])]
     for a in asks:
@@ -86,5 +91,6 @@ def reading(r):
     first = next((a for a in asks if a["answerable"]), None)
     r.ask, r.ask_materials = first, {a["material"] for a in asks if a["answerable"] and a["material"]}
     r.count_ask = first if first and first["capability"] == "topic_counts" else None
-    r.rest = bool(asks) and asks[0]["refers_to_list"] == "rest"
+    r.who_from = asks[0]["who_from"] if asks else None
+    r.rest = r.who_from == "rest"
     return out

@@ -2,12 +2,10 @@
 Moved from app/router.py (1 Dec 2026, router refactor phase 2)."""
 import calendar
 import datetime
-import re
 
 from ..country import C
-from .patterns import (ADVICE, AGAINST_TOBACCO, AMENDMENT_WORDS, BEFORE_WORD, CRITICISM_WORDS, DIRECTIONS, DOWN_WORDS, EACH_GROUPING,
-                       EVIDENCE_HOLDERS, FAVOURABLE, MEPS_VOTED, MONTHS, NO_COMMENTS, OPEN_END, OPEN_START, SINCE_ELECTION, SUPPORT_WORDS,
-                       TOBACCO_ORDER, TWO_BOUNDS, UP_WORDS, VOTE_FILE_NAMES, VOTED_HOW, WHOLE_TOO)
+from .patterns import (ADVICE, BEFORE_WORD, DIRECTIONS, MONTHS, OPEN_END, OPEN_START, SINCE_ELECTION, TOBACCO_ORDER, TWO_BOUNDS,
+                       VOTE_FILE_NAMES)
 from .reading import Fields
 
 
@@ -30,14 +28,6 @@ def open_period(question):
         mon = mon or 12
         return None, f"{y:04d}-{mon:02d}-{calendar.monthrange(y, mon)[1]:02d}"
     return None
-
-
-def vote_position(question):
-    m = VOTED_HOW.search(question or "")
-    if not m:
-        return None
-    w = m.group(1).lower()
-    return "against" if "against" in w else "abstention" if "abstain" in w else "did not vote" if "vote" in w and "not" in w or "n't" in w else "for"
 
 
 def vote_files_in(text):
@@ -92,15 +82,11 @@ def reading(r):
             # months, 19 Nov); "before vs after the election" names no start: the dashboard's two periods
             day = datetime.date.fromisoformat(C["institution"]["last_election"]) + datetime.timedelta(days=1)
             ch.update({"a_from": None, "a_to": None, "b_from": day.isoformat(), "b_to": None})
-        # the direction from the question's words ("whose support grew most" = the largest rise, not the largest change); the AI's
-        # only when the words say neither
-        up, down = bool(UP_WORDS.search(question)), bool(DOWN_WORDS.search(question))
-        words = "up" if up and not down else "down" if down and not up else None
-        ch["direction"] = words or (ch.get("direction") if ch.get("direction") in ("up", "down") else None)
-        # the stance a ranking is about, from the words: "whose SUPPORT grew most" was ranked by criticism when the AI set no stance
-        # (2 runs of 3, 19 Nov). A stance filter still wins (retriever.change_table)
-        sup, crit = bool(SUPPORT_WORDS.search(question)), bool(CRITICISM_WORDS.search(question))
-        ch["stance"] = "supportive" if sup and not crit else "critical" if crit and not sup else None
+        # the direction and the stance as the reading has them (router.SYSTEM "change"): read from the meaning, so "whose backing went
+        # up" and "biggest easing of hostile comments" are read too. The word rules for them (UP / DOWN / SUPPORT / CRITICISM_WORDS)
+        # knew only the words they were written for (bank [meaning 2], 1 Dec 2026)
+        ch["direction"] = ch.get("direction") if ch.get("direction") in ("up", "down") else None
+        ch["stance"] = ch.get("stance") if ch.get("stance") in ("supportive", "critical") else None
         out["change"] = ch
     return out
 
@@ -132,9 +118,9 @@ def kind(r):
 
 
 def table(r):
-    """The facts table from the reading's: a tobacco ranking's measure, "favourable", what the data can't split, "with evidence",
-    "no comments". The who and material sides of these decisions follow (who.table_seats, material.final)."""
-    out, question, store = Fields("shape", r.out), r.question, r.store
+    """The facts table from the reading's: a tobacco ranking's measure and side, what the data can't split, "with evidence" (the
+    reading's table field). The who and material sides of these decisions follow (who.table_seats, material.final)."""
+    out, store = Fields("shape", r.out), r.store
     if r.count_ask:
         # the topic count's table (retriever.topic_mentions_table): the comments or own posts that name any of the topic's words,
         # per group, with each group's whole as the share's base. Built from the ask, whatever table the reading wrote (phase 4)
@@ -147,13 +133,13 @@ def table(r):
             and t.get("metric") == "list":
         # the router asked for a tobacco ranking but named no column: the tie measure is the only tobacco ranking of members
         t.update({"order_by": "tie_score", "target": "members", "group_by": None})
-    if t and (t.get("order_by") in TOBACCO_ORDER or any("Tobacco-control" in s for s in out.get("tobacco_seat") or [])) \
-            and FAVOURABLE.search(question) and not AGAINST_TOBACCO.search(question):
-        # "favourable" in a tobacco ranking is favourable TO tobacco: the industry side, ranked by ties. After "who are the most
-        # critical voices against tobacco?", "and who are most favourable?" was rewritten as "the most tobacco-control evidence" in
-        # one run of two (19 Nov). Decided by the question's word, unless it names the control side
-        t.update({"order_by": "tie_score", "desc": True, "ranked": True, "target": "members", "group_by": None})
-        r.favourable = True
+    if t and t.get("ranked"):
+        # a tobacco ranking's measure is its side: ranked by ties or industry evidence = the industry side, by control evidence = the
+        # control side. A category or side filter of the other side contradicts it (the control MEPs have no ties to rank) and goes
+        # (who.table_seats, material.final): "and who are most favourable?" after the critical voices came back as a ranking by ties
+        # filtered to the tobacco-control MEPs (19 Nov). Decided by the reading's measure, not by the word "favourable" (group 3,
+        # 1 Dec 2026)
+        r.rank_side = {"tie_score": "industry", "industry_evidence": "industry", "control_evidence": "control"}.get(t.get("order_by"))
     # a who-field the data holds no values for (gender: empty for all 719 MEPs, 27 Nov) is never a filter or a grouping: with an
     # empty list the schema left it free text, the AI wrote "female", and the answer said "No MEPs match" instead of the real limit
     # (the grouping is cleared on the table being built: clearing it on the reading's table, of which this is a copy, lost it)
@@ -165,11 +151,10 @@ def table(r):
             if t and t.get("group_by") == field:
                 t["group_by"] = None
     if t and (t.get("target") in (None, "members")):
-        r.evidence_holders = bool(EVIDENCE_HOLDERS.search(question) and not any(out.get(k) for k in ("point_type", "tobacco_side", "strength", "evidence_types")))
-        if NO_COMMENTS.search(question) and not t.get("order_by"):
-            # no filter holds "no analysed comments": rank by the comment count, fewest first, so the zeros (or their absence)
-            # show; the answer said the data has no comment-analysis status (h-neg-02)
-            t.update({"metric": "list", "order_by": "comments_total", "desc": False, "ranked": True})
+        # "MEPs with tobacco evidence": those who have some, as the reading has it (table.with_evidence); a filter of evidence kinds,
+        # sides or strengths already says which. (Read from the words before: EVIDENCE_HOLDERS; "no comments" too, now the reading's
+        # ranking by comments_total, fewest first: group 5, 1 Dec 2026)
+        r.evidence_holders = bool(t.get("with_evidence")) and not any(out.get(k) for k in ("point_type", "tobacco_side", "strength", "evidence_types"))
     r.t = t
     return out
 
@@ -180,23 +165,26 @@ def votes(r):
     out, question, history = Fields("shape", r.out), r.question, r.history
     t, listed = r.t, r.listed
     if t and (t.get("target") in (None, "members")):
-        if t.get("metric") == "count" and not t.get("group_by") and out.get("tobacco_seat") and WHOLE_TOO.search(question):
+        if t.get("metric") == "count" and not t.get("group_by") and out.get("tobacco_seat") and t.get("with_total"):
             # "how many EPP MEPs have strong ties, and how many are there in all?": counted with both filters, the whole was never
             # given, and a category nobody is in replied "No MEPs match" instead of 0 (9 groups, 27 Nov). Grouped by the category,
             # every category and the whole show
             t["group_by"] = "tobacco_seat"
         g = t.get("group_by")
-        if g and t.get("metric") == "count" and WHOLE_TOO.search(question):
+        if g and t.get("metric") == "count" and t.get("with_total"):
             r.whole_too_field = g   # its own filter goes (who.seats, material.final): the grouping gives the whole and the part
     op = open_period(question) if out["query_type"] != "change_over_time" else None
     if op and (out.get("date_from"), out.get("date_to")) != op:
         out["date_from"], out["date_to"] = op
     t0 = out.get("table") or {}
     votes_ask = bool(r.ask) and r.ask["capability"] == "votes_table"
-    if MEPS_VOTED.search(question) or t0.get("target") == "votes" or votes_ask:
+    if t0.get("target") == "votes" or votes_ask or out.get("vote_position"):
+        # a vote asked about, as the reading has it: a votes table, a votes ask or a position (the vote words MEPS_VOTED,
+        # AMENDMENT_WORDS, VOTED_HOW and EACH_GROUPING decided it before: second pass, 2 Dec 2026). Which file is matched against the
+        # country file's names for them (data, not meaning)
         words = " ".join([question, out.get("standalone_question") or ""] + list(out.get("topic_keywords") or []))
         out["vote_files"] = vote_files_in(words)
-        out["vote_part"] = "amendments" if AMENDMENT_WORDS.search(question) else "final"
+        out["vote_part"] = "amendments" if out.get("vote_part") == "amendments" else "final"
         # how members voted, asked (the first ask is the votes table) but read as a search: the votes table. Decided by the ask,
         # not by "voted" without "comment" in the question ("why did their commenters attack those who voted against?" is the
         # commenters; "how did the Italians come down on the recast?" names no vote word): phase 4, 1 Dec 2026
@@ -204,10 +192,12 @@ def votes(r):
                 and out["query_type"] in ("topic_search", "public_opinion", "overview", "change_over_time") \
                 and (out["vote_files"] or out["about_tobacco"]) and t0.get("target") != "votes":
             out["query_type"], out["sql_mode"] = "count_rank", "table"
-            t = table_from_route({"target": "votes", "metric": "count", "group_by": "position", "rank_by": None, "direction": None, "limit": None})
+            group = r.ask.get("group_by") if r.ask.get("group_by") in ("ep_group", "member_state", "party", "gender") else "position"
+            t = table_from_route({"target": "votes", "metric": "count", "group_by": group, "rank_by": None, "direction": None, "limit": None})
             r.vote_table = True   # its sources, and no evidence or comment filters (material.final)
-        pos = vote_position(question)
-        r.vote_pos = pos   # a category named with it is kept (who.seats)
+        pos = out.get("vote_position") if out.get("vote_position") in ("for", "against", "abstention", "did not vote") else None
+        out["vote_position"] = pos
+        r.vote_pos = pos
         if pos and t and t.get("group_by") == "tobacco_seat":
             t["group_by"] = None   # the MEPs on that vote IN the category, not every category
         if pos and t and t.get("target") in (None, "members") and out["query_type"] == "count_rank":
@@ -218,10 +208,8 @@ def votes(r):
             if pos and (t.get("group_by") == "position" or not t.get("group_by")):
                 # one position asked: the MEPs themselves, listed (so a follow-up can narrow them), or counted
                 t["group_by"] = None
-                t["metric"] = "count" if re.search(r"\bhow\s+many\b|\bnumber\s+of\b", question, re.I) else "list"
-            each = next((field for rx, field in EACH_GROUPING if rx.search(question)), None)
-            if each and t.get("group_by") in (None, "position"):
-                t["group_by"] = each   # "how did each EP group vote": per group and position (the router left the grouping out)
+                # the reading's count or list ("how many" / "which"); a votes table made from a search lists them (its count shows too)
+                t["metric"] = t["metric"] if t.get("metric") in ("count", "list") and not r.vote_table else "list"
             if not t.get("group_by") and not pos:
                 t["group_by"] = "position"   # a count of votes is per position: "how many abstained" got one total (1 run in 2, 27 Nov)
     if t and t.get("metric") == "avg" and out["query_type"] != "out_of_scope":

@@ -2,7 +2,7 @@
 Moved from app/router.py (1 Dec 2026, router refactor phase 2)."""
 import re
 
-from ..shared import OWN_POST_PLATFORMS, OWN_POST_WORDS
+from ..shared import OWN_POST_PLATFORMS, OWN_POST_WORDS, PLATFORM_NAMES
 from .patterns import ADVICE, ILLEGAL, NEVER_HOLDS, OWN_GROUP, STATE_ADJ, TASK, WRITE_TASK
 from .reading import Fields
 
@@ -50,6 +50,10 @@ def reading(r):
 def own_posts(r):
     """A member's own posts asked for on a platform whose posts MAIA doesn't hold."""
     out, question = Fields("limits", r.out), r.question
+    if set(PLATFORM_NAMES.values()) <= set(OWN_POST_PLATFORMS):
+        # MAIA holds the posts of every platform: there is nothing to say ("own-post text only for LinkedIn, X, Facebook, YouTube,
+        # Instagram and TikTok", every platform there is, came with each own-posts answer, 1 Dec 2026)
+        return out
     # (an ask about their own posts, any of the question's asks: asks.reading; the word rule OWN_POSTS also caught "What share of
     # MEPs …" and "What post does X hold?", phase 4, 1 Dec 2026)
     if "own_posts" in r.ask_materials and (r.written or OWN_GROUP.search(question)) \

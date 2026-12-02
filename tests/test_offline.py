@@ -37,6 +37,7 @@ TMP = tempfile.mkdtemp(prefix="maia-offline-")
 os.environ.update({"CHAT_MODEL": "stub-model", "OPENAI_CHAT_MODEL": "stub-model", "RATE_LIMIT_PER_MIN": "1000",
                    "USAGE_DIR": os.path.join(TMP, "usage"), "MAIA_DATA": TMP})
 os.environ.setdefault("OPENAI_API_KEY", "stub")
+os.environ["CACHE"] = "0"   # the kept answers (app/answer_cache.py) would replay the same question: on only in its own test
 os.environ.pop("SERVE_SITE", None)
 try:
     psycopg.connect(URL, connect_timeout=2).close()
@@ -481,6 +482,23 @@ def test_two_asks_become_parts(ask, st):
     # one ask, or two of the same material with nothing carried over: one search, as before
     ROUTES[q] = {**ROUTES[first], "asks": [an_ask(first, "facts", "members_table"), an_ask("How many MEPs are there?", "facts", "members_table")]}
     assert ask(q)["query_type"] == "count_rank"
+    # the parts split the material, never who: the members the whole question was read to be about are every part's (unless a part
+    # builds on an earlier one), whatever its own text says ("which of them should we approach first?" in five parts: one took
+    # every Italian MEP instead of the listed ones, s-x05, 2 Dec 2026)
+    rt = {"member_ids": [AALTOLA], "asks": [an_ask("What is on file about them?", "evidence", "material_search"),
+                                           an_ask("What do commenters say about them?", "comments", "material_search")]}
+    assert [p["member_ids"] for p in main.ask_pieces(rt)] == [[AALTOLA], [AALTOLA]]
+    rt["asks"][1] = an_ask("What do their commenters say?", "comments", "material_search", uses_previous=True)
+    assert [p["member_ids"] for p in main.ask_pieces(rt)] == [[AALTOLA], []]
+    # one rule for every re-read piece (a part, the completeness gate's retry, a split): who stays the whole question's
+    assert main.keep_who({"query_type": "topic_search", "member_ids": [], "listed_ref": None}, [AALTOLA])["member_ids"] == [AALTOLA]
+    assert main.keep_who({"query_type": "out_of_scope", "member_ids": []}, [AALTOLA])["member_ids"] == []   # a refusal stays one
+    assert main.keep_who({"query_type": "topic_search", "member_ids": ["x"]}, [])["member_ids"] == ["x"]   # nothing settled: its own
+    # a count narrowed by a fact over the first ask's table is that table's filter: one search ("of the MEPs who voted against,
+    # how many have strong ties?" searched in two parts lost half of each, router_cases votes, 1 Dec 2026)
+    ROUTES[q] = {**ROUTES[first], "asks": [an_ask("Which MEPs voted against the recast?", "votes", "votes_table"),
+                                           an_ask("How many of those have strong ties?", "facts", "members_table", uses_previous=True)]}
+    assert ask(q)["query_type"] == "count_rank"
 
 
 def test_completeness_gate_says_what_it_could_not_cover(ask, name, st):
@@ -570,10 +588,19 @@ def test_topic_counts_equal_a_direct_count(ask, st):
     q2 = "On which platform do the group's MEPs post most about taxes and votes since 2025?"
     ROUTES[q2] = {"query_type": "count_rank", "topic_keywords": words, "ep_group": [group], "date_from": "2025-01-01",
                   "asks": [an_ask(q2, "own_posts", "topic_counts", group_by="platform")]}
-    t = ask(q2)["table"]
+    d2 = ask(q2)
+    t = d2["table"]
     want = topic_counts_sql("own_posts", "platform", words, "m.ep_group = %s AND p.date >= %s", [group, "2025-01-01"])
     assert {r["platform"]: (r["mentions"], r["all_own_posts"]) for r in t["rows"]} == want and want
     assert "own posts containing any of: tax, vote" in t["description"]
+    # the count comes with what was written: their own posts on the topic as examples (a count alone had no post, 1 Dec 2026)
+    if any(h for h, _ in want.values()):
+        assert any(x["kind"] == "card" and x.get("branch") == "own_posts" for x in d2["sources"]), [x["kind"] for x in d2["sources"]]
+    # a count per member is ordered by mentions (by share, a member with one post that names the topic came first at 100%)
+    q3 = "Which MEPs post most about taxes and votes?"
+    ROUTES[q3] = {"query_type": "count_rank", "topic_keywords": words, "asks": [an_ask(q3, "own_posts", "topic_counts", group_by="member")]}
+    mentions = [r["mentions"] for r in ask(q3)["table"]["rows"]]
+    assert mentions == sorted(mentions, reverse=True)
 
 
 # ---------------------------------------------------------------- the scope and its gate
@@ -874,6 +901,34 @@ def test_citations_and_stream(c, ask):
     with c.stream("POST", "/api/chat/stream", json={"question": q("Tell me about {B}")}) as r:
         events = [line.split(": ", 1)[1] for line in r.iter_lines() if line.startswith("event: ")]
     assert events[0] == "meta" and events[-1] == "done" and events.count("delta") == 4 and events[-2] == "checking"
+
+
+def test_a_kept_answer_is_the_same_question_on_the_same_data(c, monkeypatch):
+    """app/answer_cache.py: the same first question on the same data comes back kept (no search, no model call); a follow-up never;
+    a new data version (a delta load adds an ingest run) computes it again."""
+    from app import answer_cache
+    monkeypatch.setattr(answer_cache, "ON", True)
+    version = {"v": "run-1"}
+    monkeypatch.setattr(answer_cache, "data_version", lambda store: version["v"])
+    answer_cache.clear()
+
+    def events(body):
+        with c.stream("POST", "/api/chat/stream", json=body) as r:
+            lines = list(r.iter_lines())
+        names = [x.split(": ", 1)[1] for x in lines if x.startswith("event: ")]
+        done = json.loads(next(x for x, n in zip([y for y in lines if y.startswith("data: ")], names) if n == "done")[6:]) if "done" in names else {}
+        return names, done
+    body = {"question": q("Tell me about {B}")}
+    first, d1 = events(body)
+    assert "checking" in first and not d1.get("cached")
+    again, d2 = events({**body, "question": "  " + body["question"].upper() + " "})   # case and spaces don't matter
+    assert again == ["meta", "delta", "done"] and d2.get("cached") is True
+    follow, d3 = events({**body, "history": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]})
+    assert not d3.get("cached")
+    version["v"] = "run-2"   # the data changed
+    _, d4 = events(body)
+    assert not d4.get("cached")
+    answer_cache.clear()
 
 
 def test_fact_check_failure_never_breaks_the_answer(c):

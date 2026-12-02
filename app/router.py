@@ -16,7 +16,7 @@ from .route.patterns import (ADVICE, ALL_SOURCES, DEFAULT_SOURCES, DIRECTIONS, I
                              POINT_TO_LIST, TOBACCO_ORDER)
 from .route.material import expand_families, specific_keywords  # noqa: F401
 from .route.reading import Reading
-from .route.shape import open_period, table_from_route, vote_files_in, vote_position  # noqa: F401
+from .route.shape import open_period, table_from_route, vote_files_in  # noqa: F401
 from .route.who import listed_members, listed_names, member_label  # noqa: F401
 
 QUERY_TYPES = ["count_rank", "member_facts", "tobacco_position", "public_opinion", "comment_examples", "topic_search", "compare",
@@ -62,7 +62,7 @@ def _arr(enum=None):
 def schema(enums):
     table = {
         "type": "object", "additionalProperties": False,
-        "required": ["target", "metric", "group_by", "rank_by", "direction", "limit", "also_show"],
+        "required": ["target", "metric", "group_by", "rank_by", "direction", "limit", "also_show", "with_total", "with_evidence"],
         "properties": {
             "target": {"type": "string", "enum": TABLE_TARGETS},
             "metric": {"type": "string", "enum": ["count", "list", "sum", "avg"]},
@@ -71,6 +71,8 @@ def schema(enums):
             "direction": _nullable({"type": "string", "enum": DIRECTIONS}),
             "limit": {"type": "integer"},
             "also_show": {"type": "array", "items": {"type": "string", "enum": ORDER_BY}},
+            "with_total": {"type": "boolean"},      # the part AND the whole (group 5, 1 Dec 2026)
+            "with_evidence": {"type": "boolean"},   # only the MEPs who have any tobacco evidence
         },
     }
     props = {
@@ -85,10 +87,11 @@ def schema(enums):
         "member_names": _arr(),
         "follows_member": _nullable({"type": "boolean"}),
         "about_earlier_answer": _nullable({"type": "string", "enum": ["explain", "expand"]}),
-        "change": _nullable({"type": "object", "additionalProperties": False, "required": ["measures", "a_from", "a_to", "b_from", "b_to", "direction"],
+        "change": _nullable({"type": "object", "additionalProperties": False, "required": ["measures", "a_from", "a_to", "b_from", "b_to", "direction", "stance"],
                              "properties": {"measures": _arr(["sentiment", "comments", "activity"]),
                                             **{k: _nullable({"type": "string"}) for k in ("a_from", "a_to", "b_from", "b_to")},
-                                            "direction": _nullable({"type": "string", "enum": ["up", "down"]})}}),
+                                            "direction": _nullable({"type": "string", "enum": ["up", "down"]}),
+                                            "stance": _nullable({"type": "string", "enum": ["supportive", "critical"]})}}),
         "listed_ref": _nullable({"type": "object", "additionalProperties": False, "required": ["which", "positions"],
                                  "properties": {"which": {"type": "string", "enum": ["all", "positions", "all_except"]},
                                                 "positions": {"type": "array", "items": {"type": "integer"}}}}),
@@ -115,15 +118,17 @@ def schema(enums):
         "date_from": _nullable({"type": "string"}),
         "date_to": _nullable({"type": "string"}),
         "table": _nullable(table),
+        "vote_position": _nullable({"type": "string", "enum": ["for", "against", "abstention", "did not vote"]}),   # (second pass, 2 Dec 2026)
+        "vote_part": _nullable({"type": "string", "enum": ["final", "amendments"]}),
         # what the question asks, one ask per thing it wants (route/asks.py checks them against what MAIA can do; phase 4)
         "asks": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["text", "material", "capability", "group_by", "refers_to_list", "uses_previous", "answerable", "why"],
+            "required": ["text", "material", "capability", "group_by", "who_from", "uses_previous", "answerable", "why"],
             "properties": {"text": {"type": "string"},
                            "material": {"type": "string", "enum": list(asks.MATERIALS)},
                            "capability": {"type": "string", "enum": list(asks.CAPABILITIES)},
                            "group_by": _nullable({"type": "string", "enum": list(asks.GROUPINGS)}),
-                           "refers_to_list": {"type": "string", "enum": list(asks.REFERS)},
+                           "who_from": {"type": "string", "enum": list(asks.WHO_FROM)},
                            "uses_previous": {"type": "boolean"},
                            "answerable": {"type": "boolean"},
                            "why": _nullable({"type": "string"})}}},
@@ -174,8 +179,13 @@ Return JSON only. Fields:
   own_posts), own_posts (the MEP's own posts, <<own_post_platforms>>: "what does X post about", "what does X write on Facebook",
   "only their own posts").
 - sql_mode: "table" for aggregate/ranking/list questions over the facts tables, "member" for facts about specific MEPs, else null.
-- member_names: MEPs named (as written). Use the hint list when it matches. MEPs' names are often written with the surname in
-  capitals ("Erika MUSTERFRAU"); people may write any case, a surname alone or a misspelling: copy what they wrote.
+- member_names: MEPs named (as written) whose material or facts the question asks for. Use the hint list when it matches. MEPs'
+  names are often written with the surname in capitals ("Erika MUSTERFRAU"); people may write any case, a surname alone or a
+  misspelling: copy what they wrote. Any name, surname or first name, even one that is also a place or a word ("Milan",
+  "Tânger", "Buda"), is a member name when the question asks about that person: member_names (the system checks it against the
+  MEPs and asks which one). Only when the question asks about a DESCRIBED GROUP of MEPs (a country's, a group's, a party's MEPs)
+  and what they say or post about some person ("what do Hungarian MEPs post about Orbán?", "what do French MEPs say about
+  Macron?") is that person the TOPIC: topic_keywords, not member_names.
 - follows_member: when earlier turns were about particular MEP(s) and this question names nobody new. true = it continues about them
   ("and on X?", "what about tobacco?", "what are the main criticisms?"). false = it is plainly about everyone or another group ("who has
   the most followers?", "which MEPs post about farming?", "across all MEPs"). null = you can't tell, or no MEP was being discussed.
@@ -185,8 +195,13 @@ Return JSON only. Fields:
   the question names them ("since March" = b_from 2026-03-01, the rest null; "January vs September" = all four); null = the
   dashboard's two windows (the first 3 months and the last 3 months of the data). The data starts in late 2025, after the
   <<last_election>> European election: "since the election" is the whole data, so it uses the dashboard's two windows. Never put
-  these periods in date_from / date_to. direction: up when it asks what grew / rose / increased most, down when it fell /
-  dropped / declined most, null for "changed most" or a single MEP's change.
+  these periods in date_from / date_to. direction = which way the asked-about thing moved, read from the meaning, not the
+  verb: up when more of it ("grew", "went up", "gained", "climbed", "increasingly hostile", "more and more praise"), down when
+  less ("fell", "lost goodwill", "eased", "fewer negative comments", "cooled off"), null for "changed most" or a single MEP's
+  change. stance = which share of the comments the ranking is about: supportive (support, backing, goodwill, praise, positive
+  comments, warmth) | critical (criticism, hostility, negative or angry comments, backlash) | null when it names neither (then
+  the change in comments or activity, or the tone as a whole). Direction and stance are separate: "biggest easing of hostile
+  comments" = down + critical; "lost the most goodwill" = down + supportive.
 - about_earlier_answer: when the question is about YOUR previous answer itself. "explain" = what a point or sentence of it meant
   ("what do you mean when you say …?", "what does that mean?", "can you explain that?"), why you said it, what it rests on or where
   it comes from: answered from that answer's own material, no new search. "expand" = more on one of its points ("tell me more about
@@ -217,18 +232,29 @@ Return JSON only. Fields:
   "meeting tobacco company" for meetings with tobacco companies only, "parliamentary question", "plenary speech", "trade press",
   "front group". One phrase per kind. Empty when not named.
 - A question about a person or a post is never out_of_scope, even if nobody in the data matches it: put the name in
-  member_names or the post in posts, and the system will say it is not in the data.
+  member_names (when the question is about that person) or the post in posts, and the system will say it is not in the data.
 - tobacco_seat = each MEP's overall tobacco category on the dashboard. A question about a NAMED MEP ("does X have ties?", "where
   does X stand?") never sets it: X's category is the answer, not a filter. Use it for questions about which MEPs ARE or HAVE
   something ("MEPs with a mixed stance", "who is tobacco-control", "MEPs with industry ties"):
   "Industry ties · strong" / "· some"; "Met tobacco-industry representatives only" (meetings only, none strong: weaker,
-  separate); "Tobacco-control · strong" / "· some"; "Mixed evidence" (evidence on both sides: a mixed / torn / ambivalent /
-  both-sides stance); "Searched: unclear / no position" (searched, nothing found); "Not searched, nothing on file" (unknown,
+  separate); "Tobacco-control · strong" / "· some"; "Mixed evidence" (an MEP whose evidence goes in BOTH
+  directions, some for the industry and some against it: a mixed / torn / ambivalent / both-sides record); "Searched: unclear / no position" (searched, nothing found); "Not searched, nothing on file" (unknown,
   never "no ties"). "ties to the tobacco industry" / "industry ties" / "linked to the industry" = EXACTLY "Industry ties ·
   strong" + "Industry ties · some", never more: "Met tobacco-industry representatives only" is NOT a tie (it is the weaker,
-  separate category); add it only when the question names meetings ("met", "meetings") or says "ANY link / any contact". "How
-  many MEPs have ties to the tobacco industry?" = tobacco_seat ["Industry ties · strong", "Industry ties · some"] only.
-  "Tobacco-control" = "Tobacco-control · strong" + "· some".
+  separate category); add it to the ties only when the question says "ANY link / any contact". "How many MEPs have ties to
+  the tobacco industry?" = tobacco_seat ["Industry ties · strong", "Industry ties · some"] only. A question about who MET the
+  industry ("who met tobacco companies", "sat down with lobbyists") is the meetings themselves: evidence_type for the meetings,
+  NO tobacco_seat (the category would leave out those who met AND have stronger ties). The category "Met tobacco-industry
+  representatives only" alone only when the question says meetings are ALL they have ("only met tobacco-industry
+  representatives", "met the industry but nothing more", "whose only link is a meeting"). Read the category from the meaning, however it is said ("deep links with tobacco
+  companies" = strong ties; "a few links, not strong ones" = some; "evidence pointing both ways" = mixed; "firmly on the
+  tobacco-control side" = tobacco-control strong). A category named together with a vote or another filter ("who voted against
+  AND have strong ties") is set as well: every filter the question names.
+  "Tobacco-control" = "Tobacco-control · strong" + "· some". A category the question EXCLUDES ("not industry-aligned") is
+  every OTHER category, never a nearby one ("without strong ties" is not "· some"). For the rest of a group after a list (an
+  ask with who_from rest: "the other Polish MEPs, the ones without strong ties") leave tobacco_seat EMPTY: the list
+  already takes its members out. Set it there only when the question gives the others a category of their own ("do the same
+  for the other Lega MEPs WITH strong ties").
 - tobacco_side = the side of single EVIDENCE RECORDS (one meeting, one question, one speech). Use it for questions about evidence
   ("evidence that is tobacco-control", "plenary speeches on the industry's side"), not for which MEPs are mixed / industry /
   control.
@@ -260,9 +286,29 @@ Return JSON only. Fields:
   "Which country / group is most pro-tobacco / has the most industry ties" = target members, metric count, group_by
   member_state (or ep_group), direction highest_first, tobacco_seat the categories asked for (pro-tobacco = industry ties
   strong + some): a GROUPED count, never a ranking of MEPs.
+  "Which MEPs are most favourable to tobacco" (friendliest to the industry, most sympathetic to the tobacco sector, most
+  pro-tobacco MEPs) = target members, metric list, rank_by tie_score, highest_first, tobacco_side [industry-aligned], no
+  tobacco_seat (the ranking orders them). "Most favourable to tobacco control" (push hardest against the industry, strongest
+  anti-tobacco record) = rank_by control_evidence, highest_first, tobacco_side [tobacco-control]. "Favourable" alone in a
+  tobacco conversation ("and who are most favourable?" after the critical voices) is favourable TO tobacco: the industry side.
   "How many MEPs met tobacco companies" = target evidence, metric count, evidence_type ["meeting tobacco company"].
+  with_total = true when the question wants the part AND the whole it is part of ("how many EPP MEPs have strong ties, and how
+  many are there in all?", "what share of Italian MEPs have strong ties", "out of all Polish MEPs, how many …"): metric count,
+  the filters as asked; the system shows the part beside the whole. Else false (a share is never metric avg).
+  with_evidence = true when the question wants only the MEPs who have ANY tobacco evidence ("which MEPs have any tobacco
+  evidence", "every MEP with a tobacco record on file", "at least one piece of evidence"): target members, metric list, NO
+  tobacco_seat (every category with records is meant), no evidence_type unless one is named. Else false.
+  "Which MEPs have no analysed comments / zero comments?" = target members, metric list, rank_by comments_total, lowest_first
+  (no filter holds "no comments": the fewest come first). A vote position asked: metric count for "how many", list for "which".
   "How did German MEPs vote on the smoke-free recommendation?" = target votes, metric count, group_by position, member_state
   [Germany], topic_keywords ["smoke-free", "aerosol-free"]; "how did <MEP> vote on tobacco?" = member_facts for the MEP.
+  vote_position = the ONE position a vote question asks about: for ("voted for", "backed it", "supported the text") | against
+  ("voted against", "opposed it", "rejected it") | abstention ("abstained", "sat on the fence") | did not vote ("didn't vote",
+  "skipped the vote", "absent") | null when it asks how they voted at all ("how did they vote", "for or against?"). null too
+  for "why did X vote against …?": that is a premise to check against EVERY position (did they really vote against, how many
+  did, how the rest voted), never a list of the against votes. vote_part = amendments when it asks about the amendment or paragraph
+  votes ("am 12", "the amendments", "§ 3"), else final (null when no vote is asked about). "How did each EP group / member state
+  vote" = table group_by ep_group / member_state (the votes per group and position).
   "Who has the most Instagram followers" = target members, metric list, rank_by followers, highest_first, platform [Instagram].
   metric avg = the AVERAGE of a member measure (rank_by names it), per group or over all, target members: "Do women get more
   criticism than men?" = target members, metric avg, group_by gender, rank_by pct_critical, highest_first; "Are EPP or S&D MEPs
@@ -305,8 +351,10 @@ Return JSON only. Fields:
   text = the ask as a standalone question (who, filters, period written in; an ask that works on an earlier ask's result says
   so: "What do commenters criticise those MEPs for?").
   material = what its answer is made of: votes (roll-call votes on tobacco files) | comments (what commenters write, comment
-  cards) | own_posts (the MEPs' own posts) | evidence (tobacco evidence: meetings, questions, speeches, press) | facts (the
-  facts table: profile, committees, posts, followers, comment totals, tobacco category).
+  cards) | own_posts (the MEPs' own social-media posts) | own_words (what the MEPs THEMSELVES said or argued anywhere: their
+  speeches, parliamentary questions, press statements and own posts together: "what do X themselves say about Y", "in their
+  own words", "have they argued anything in public") | evidence (tobacco evidence: meetings, questions, speeches, press) |
+  facts (the facts table: profile, committees, posts, followers, comment totals, tobacco category).
   The material decides what is searched, so read it from the meaning: what the MEPs themselves put on their pages, feeds,
   channels or videos (however it is said, with or without the word "post") is own_posts, never evidence and never comments;
   what other people write under them is comments; a leadership post or a share of MEPs is facts. A question that sets one
@@ -317,11 +365,24 @@ Return JSON only. Fields:
   platform or member: "who talks most about X") | material_search (find and summarise comments, posts or evidence) |
   member_facts (facts about named MEPs).
   group_by = the grouping a table or count asks for (ep_group, member_state, party, platform, member, gender), else null.
-  refers_to_list = whether it is about the "[Listed under this answer …]" list: none | all (the whole list) | some (some of
-  its members: places in it, a subgroup of it) | rest (the OTHER members of a group, those NOT on the list).
+  who_from = whom it is about, against the conversation: question (who THIS question names or describes, nobody from before:
+  a new question, never a correction of the previous turn; "and the ECR group as a whole?" after one of its MEPs = the whole group; "now the other side: which MEPs have
+  tobacco-control evidence?" after a list of industry-tied MEPs = a new group; "and who has the most followers overall?" after a
+  list = everyone ranked again) | conversation (the member or members being discussed: "what does she post?", "and on
+  Facebook?") | list_all (the whole "[Listed under this answer …]" list: "what do they post?", "those MEPs") | list_some (some
+  of that list: places in it or a subgroup of it: "the first two", "the Lega ones among them"; ALWAYS for a correction of the
+  previous turn, "no, I meant the S&D ones", "the Greens ones instead", "actually the ESN ones": it re-picks from the list that
+  turn narrowed, never a new group) | rest (the OTHER
+  members of a group: those NOT on the list or not the member discussed: "and the other Italian MEPs, the ones without strong
+  ties?", "do the same for the other Lega MEPs"). A word pointing back ("them", "those", "these", "their") means the list or
+  the conversation, never question.
   uses_previous = true when it works on the result of an earlier ask of this question ("their commenters", "of those").
   answerable = false when the data can't answer it, with why saying what is missing (tone, politeness or sarcasm of comments
   are not measured; who the commenters are, followers' identities, payments are not held); else true and why null.
+  A question asking WHY MEPs did something the data records ("why did the Greens vote against X?") has what they did as its
+  own answerable ask, first (votes_table: it checks the premise), and the reasons as a second ask (evidence, material_search:
+  what is on record); never mark the whole question unanswerable because reasons may be missing. A count or list narrowed by
+  another fact ("of the MEPs who voted against X, how many have strong ties?") is ONE ask: one table with both filters.
   Examples (the meaning, not the words):
   "Which Italian MEPs voted against the recast, and what do their commenters criticise them for?" = two asks: {"Which Italian
   MEPs voted against the tobacco excise recast?", votes, votes_table, group_by null, none, uses_previous false} and {"What do
@@ -336,7 +397,7 @@ Return JSON only. Fields:
   count_rank, topic_keywords for vaping. "In which member state do MEPs post most about energy prices?" = {own_posts,
   topic_counts, group_by member_state}; "on which platform do people comment most about migration" = group_by platform.
   "and the other Italian MEPs, the ones without strong ties?" after a list of Italian MEPs with strong ties = one ask,
-  refers_to_list rest, member_state [Italy], listed_ref null: the Italian MEPs not on that list.
+  who_from rest, member_state [Italy], listed_ref null: the Italian MEPs not on that list.
   "Which MEPs' commenters are most polite?" = one ask {comments, material_search, answerable false, why "the politeness of
   comments is not measured"}.
 
@@ -385,7 +446,7 @@ def empty_route(question):
             "point_type": [], "platform": [], "sentiment": [], "date_from": None, "date_to": None, "table": None, "member_ids": [], "posts": [],
             "committees": [], "who": [], "evidence_type": [], "evidence_types": [], "tobacco_searched": None, "listed_ref": None,
             "follows_member": None, "about_earlier_answer": None, "change": None, "own_words": None, "limits": [], "about_tobacco": False,
-            "explain_listed_members": None, "topic_keywords": [], "asks": [], "by": "fallback"}
+            "explain_listed_members": None, "topic_keywords": [], "asks": [], "vote_position": None, "vote_part": None, "by": "fallback"}
 
 
 async def llm_route(question, history, store, note=None):
@@ -478,6 +539,7 @@ async def read_again(r):
 STEPS = (
     material.reading,    # tobacco, topic words, kinds of points, their own words: the question's material as read
     asks.reading,        # what the question asks, checked against what MAIA can do (needs the topic words above)
+    material.own_words,  # what the members themselves said: the reading's flag or an own-words ask (shape.reading reads it)
     limits.reading,      # advice, a task, what the data never holds; a request to do something illegal (refused, applied last)
     who.named,           # names and groups checked against the question's words
     shape.reading,       # the kind of answer as the question reads (needs the material and the names above)

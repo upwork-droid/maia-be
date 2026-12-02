@@ -4,17 +4,12 @@ import re
 
 from ..country import C
 from ..names import CONTEXT_WORDS, WORDS, clean_name, name_key
-from .patterns import (CHOICE_CUE, CORRECTION, DO_SAME, EXCEPT_WORDS, EXCLUDE_CUE, LISTED, ONLY_MET, ORDINALS, OTHER_SIDE, OWN_GROUP,
-                       PAST_WORDS, POINT_BACK, POINT_TO_LIST, POINTS_AT_GROUP, POINTS_AT_MEMBER, POSITION_WORDS, PRONOUNS, RANKING_WORDS,
-                       SEAT_WORDS, STATE_ADJ, WHO_POST, WHOLE_GROUP)
+from .patterns import (CHOICE_CUE, CORRECTION, EXCEPT_WORDS, EXCLUDE_CUE, LISTED, ORDINALS, OWN_GROUP, PAST_WORDS, POINT_BACK,
+                       POINT_TO_LIST, POINTS_AT_GROUP, POINTS_AT_MEMBER, POSITION_WORDS, PRONOUNS, STATE_ADJ, WHO_POST)
 from .reading import OWNER, Fields
 
 # the fields that say who a question is about (the reading's description of a group, read again when none came out)
 WHO_KEYS = ("member_names", "party", "ep_group", "member_state", "gender", "tobacco_seat", "evidence_type", "posts", "committees")
-
-
-def seats_in(question):
-    return next((seats for rx, seats in SEAT_WORDS if rx.search(question or "")), [])
 
 
 def listed_names(history, store, skip=0):
@@ -58,7 +53,7 @@ def member_label(store, mid):
     return f"{m['name_en']} ({m['member_state_name']}, {m['ep_group'] or m['party']})"
 
 
-def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, choice, has_filter, ticked, guesses, written=None):
+def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, choice, has_filter, ticked, guesses, written=None, who_from=None):
     """Who the question is about: the one place this is decided, in one order. -> (member_ids, confirm or None, stayed on the conversation).
       1. the user's answer to a pop-up       2. the list on screen       3. names the user wrote (a clash with the ticked member asks)
       4. the conversation's member           5. people the question describes       6. a guess (PM, a surname): can only ask, never decide"""
@@ -90,14 +85,6 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
                      [{"id": "all", "label": f"The {len(clash)} members described in this question"}])
             return [], ask("You wrote one member and have another ticked. Who is this about?", opts), False
         return named, None, False
-    attrs = {"party": "party", "ep_group": "ep_group", "member_state": "member_state_name", "tobacco_seat": "tobacco_seat"}
-    if DO_SAME.search(question) and any(out.get(k) for k in attrs):
-        # "do the same for the other Fratelli d'Italia MEPs": the group the words describe (a group by party is a filter, not a
-        # list, so it is listed here), without the member the conversation was about when it says "other"; the router had copied
-        # that member's name and the answer stayed on them (c-q02, 28 Nov)
-        group = [m["member_id"] for m in store.members if all(not out.get(k) or m.get(a) in out[k] for k, a in attrs.items())]
-        other = bool(re.search(r"\bother\b", question, re.I))
-        return [i for i in group if not (other and i in focus)], None, False
     if typed:
         if any(not v and not name.startswith("[") for name, v in ambiguous.items()):   # a name that fits nobody; a description that fits nobody never drops a written name
             return [], None, False
@@ -118,7 +105,9 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
             return [], None, False
         if people and any(not v for v in ambiguous.values()) and not history_reference(question):
             return [], None, False
-        if described and people and (WHOLE_GROUP.search(question) or DO_SAME.search(question)) and not POINTS_AT_MEMBER.search(question):
+        if described and people and who_from == "question" and not POINTS_AT_MEMBER.search(question):
+            # "and the ECR group as a whole?" after one of its MEPs: the group the question describes, never "who is this about?"
+            # (conv-07). The reading's who_from, not the words "as a whole" (group 6, 1 Dec 2026)
             return described, None, False
         if described and set(described) - set(focus) and not POINTS_AT_MEMBER.search(question):
             options = [{"id": "stay", "label": ", ".join(label(i) for i in focus)}]
@@ -225,16 +214,13 @@ def named(r):
     # a pronoun or a question word is never a name: "which of her Facebook posts …" came back with member_names ["her"] and the
     # reply "I couldn't find a member called 'her'" (h-e02, 27 Nov)
     out["member_names"] = [n for n in out.get("member_names") or [] if name_key(clean_name(n)) not in CONTEXT_WORDS | PRONOUNS]
-    if DO_SAME.search(question):
-        # "do the same for the other Lega MEPs with strong ties": who it is comes from these words, never from a name the router
-        # copied from the conversation (it stayed on that member, or kept them among "the other", 28 Nov)
+    if r.who_from == "rest":
+        # "do the same for the other Lega MEPs with strong ties": who it is comes from the group the question names (its words matched
+        # against the data's values), never from a name the router copied from the conversation (it stayed on that member, 28 Nov)
         for k, v in who_words(store, question).items():
             out[k] = out.get(k) or v
-        out["tobacco_seat"] = out.get("tobacco_seat") or seats_in(question)
         if any(out.get(k) for k in ("party", "ep_group", "member_state", "tobacco_seat")):
             out["member_names"] = []
-    if WHOLE_GROUP.search(question) and out.get("posts") and not re.search(r"\b(?:leader|chair|president|head|coordinator|vice|bureau)", question, re.I):
-        out["posts"] = []   # "the ECR group as a whole" is the group, not its post holders (1 run in 6 read a post "any · ECR")
     return out
 
 
@@ -250,13 +236,14 @@ def lists(r):
     # a correction refers to the list before the newest one, when the conversation has it
     back = 1 if CORRECTION.search(question) and listed_names(history, store, 1) else 0
     on_screen = listed_names(history, store, back)
-    if OTHER_SIDE.search(question):
-        # "now the other side: who are the tobacco-control MEPs?" is the opposite group, never a narrowing of the list on screen
-        # (which held the industry-aligned ones: nobody was left, c-p03, 30 Nov)
+    if r.who_from == "question" and not POINT_BACK.search(question):
+        # a question about whoever it names or describes itself: "now the other side: who are the tobacco-control MEPs?" is the
+        # opposite group, never a narrowing of the list on screen (which held the industry-aligned ones: nobody was left, c-p03,
+        # 30 Nov). The reading's who_from (group 6, 1 Dec 2026); a word pointing back still means the list
         out["listed_ref"] = None
         on_screen = None
         out["member_names"] = [n for n in out.get("member_names") or [] if store.names.mentions(question, [n])]
-    if back and not out.get("listed_ref") and re.search(r"\bones\b", question, re.I):
+    if back and not out.get("listed_ref") and r.who_from in ("list_all", "list_some"):
         out["listed_ref"] = {"which": "all", "positions": []}   # "no, I meant the Lega ones": the Lega ones OF that list
     if back and not any(out.get(k) for k in ("party", "ep_group", "member_state")):
         out.update(who_words(store, question))   # "the PfE ones instead": the router set no group (1 run in 16, 27 Nov)
@@ -279,12 +266,13 @@ def lists(r):
         out["listed_ref"] = {"which": "all", "positions": []}
     r.back, r.on_screen = back, on_screen
     r.listed = listed_members(history, out.get("listed_ref"), store, back)
-    if r.rest and on_screen:
+    if r.rest and (on_screen or r.focus_members):
         # "and the other Italian MEPs, the ones without strong ties?" after a list: the group the question describes WITHOUT the
-        # list's members (decide), never the list or a part of it. The ask says so (refers_to_list rest, asks.reading), whatever
+        # list's members (decide), never the list or a part of it. The ask says so (who_from rest, asks.reading), whatever
         # word points at the list (phase 4, 1 Dec 2026)
+        # The rest of the member being discussed too: "do the same for the other Lega MEPs" after one of them (group 6)
         out["listed_ref"] = None
-        r.listed, r.rest_of = [], list(on_screen)
+        r.listed, r.rest_of = [], list(on_screen or [i for i in r.focus_members if i in store.by_id])
     return out
 
 
@@ -433,23 +421,28 @@ def decide(r):
     focus_choice, known_names, pending_names, ambiguous = r.focus_choice, r.known_names, r.pending_names, r.ambiguous
     listed, written, focus = r.listed, r.written, r.focus
     ids, conf, kept = decide_who(store, question, r.out, r.found, ambiguous, r.who_ids, bool(listed), focus, focus_choice, r.has_filter,
-                                 r.ticked_members or [], r.guesses, written)
+                                 r.ticked_members or [], r.guesses, written, r.who_from)
     if r.rest_of is not None and focus_choice not in store.by_id:
-        # "the rest" of the list on screen (who.lists): the group the reading describes (its group, party, member state, gender)
-        # minus the list. Its tobacco category is what set the list apart, so it is no part of the group (who.seats drops it).
-        # Nobody left: said, never answered about everyone (the scope would otherwise take the whole group, the list too)
+        # "the rest" of the list on screen or of the members discussed (who.lists): the group the reading describes (its group, party, member state, gender)
+        # minus the list. Nobody left: said, never answered about everyone (the scope would otherwise take the whole group, the list too)
         attrs = {"party": "party", "ep_group": "ep_group", "member_state": "member_state_name", "gender": "gender"}
         on_list = set(r.rest_of)
-        ids = [m["member_id"] for m in store.members if m["member_id"] not in on_list
-               and all(not out.get(k) or m.get(a) in out[k] for k, a in attrs.items())]
+        group = [m for m in store.members if m["member_id"] not in on_list
+                 and all(not out.get(k) or m.get(a) in out[k] for k, a in attrs.items())]
+        # its tobacco category, checked against the data: kept when it still leaves members beyond the list ("do the same for the
+        # other Lega MEPs with strong ties": dropping it took every other Lega MEP, router_cases shapes, 1 Dec 2026), dropped when
+        # the list held all of them (the reading copied the list's own category: "the other Italian MEPs, the ones without strong
+        # ties" after the strong ones). who.seats then drops the category: the ids carry it
+        seat = out.get("tobacco_seat") or []
+        ids = [m["member_id"] for m in ([m for m in group if m["tobacco_seat"] in seat] if seat else []) or group]
         conf, kept = None, False
         if not ids:
             ambiguous["[other members of that group: everyone it describes is on the list above]"] = []
-    if (listed or kept) and out["query_type"] == "count_rank" and RANKING_WORDS.search(question) and not POINT_BACK.search(question) \
-            and not written and focus_choice not in store.by_id:
-        # a ranking follow-up with no word pointing back ("and who are most favourable?") ranks everyone again, not the rows of the
-        # list on screen or the conversation's members: it stayed on the 50 listed and found one member (19 Nov). "Among them" stays.
-        # The list's names go with it: they were left in member_names (1 Dec 2026)
+    if (listed or kept) and r.who_from == "question" and not POINT_BACK.search(question) and not written and focus_choice not in store.by_id:
+        # a follow-up about whoever it describes itself ("and who has the most followers overall?", "and who are most favourable?")
+        # covers everyone again, not the rows of the list on screen or the conversation's members: it stayed on the 50 listed and
+        # found one member (19 Nov). "Among them" stays. The list's names go with it. The reading's who_from, not the words "most /
+        # top" (RANKING_WORDS: group 6, 1 Dec 2026)
         ids, kept, out["listed_ref"], out["member_names"] = list(dict.fromkeys(r.who_ids)), False, None, []
     if focus_choice in ("all", "stay"):
         ambiguous.clear()
@@ -491,27 +484,27 @@ def decide(r):
 def table_seats(r):
     """The tobacco category and the who-fields, as the table reads them (shape.table decided the facts)."""
     out = Fields("who", r.out)
-    if r.favourable:   # "favourable" in a tobacco ranking is the industry side (shape.table)
-        out["tobacco_seat"] = [s.replace("Tobacco-control", "Industry ties") for s in out.get("tobacco_seat") or []]
+    if r.rank_side:   # a category of the other side than the ranking's measure contradicts it (shape.table)
+        other = "Tobacco-control" if r.rank_side == "industry" else "Industry ties"
+        out["tobacco_seat"] = [s for s in out.get("tobacco_seat") or [] if not s.startswith(other)]
     for field in r.no_data:   # a who-field the data holds no values for is never a filter (shape.table; the limit: limits.final)
         out[field] = []
-    if r.evidence_holders and not re.search(r"\b(?:strong|some|mixed|control|industry|met|meeting|unclear)\b", r.question, re.I):
-        out["tobacco_seat"] = []   # read as a list of tobacco categories it covered 163 of the 165 with evidence (28 Nov)
+    if r.evidence_holders:
+        # "every MEP with tobacco evidence" read as a list of every category with records covered 163 of the 165 (28 Nov): those
+        # categories together are no filter, so they go; a narrower set the reading chose stays (checked against the data's
+        # categories, not the question's words: group 5, 1 Dec 2026)
+        with_records = {s for s in r.store.enums.get("tobacco_seat") or [] if not s.startswith(("Not searched", "Searched:"))}
+        if with_records and with_records <= set(out.get("tobacco_seat") or []):
+            out["tobacco_seat"] = []
     return out
 
 
 def seats(r):
-    """The tobacco category, last: after the table's grouping, the evidence kinds and the vote asked about."""
-    out, question = Fields("who", r.out), r.question
+    """The tobacco category, last: after the table's grouping, as the reading has it (group 4, 1 Dec 2026: no word rules)."""
+    out = Fields("who", r.out)
     g = r.whole_too_field
     if g and OWNER.get(g) == "who" and out.get(g):
         out[g] = []   # "how many have strong ties, and how many were searched in all": the grouping gives both; its own filter left one row (h-num-02)
-    if out.get("evidence_types") and any(s.startswith("Met ") for s in out.get("tobacco_seat") or []) and not ONLY_MET.search(question):
-        # "MEPs who met tobacco-industry representatives" = their meeting evidence; the "met only" category on top excluded
-        # those with meetings AND stronger ties: nobody (h-multi-03)
-        out["tobacco_seat"] = [s for s in out["tobacco_seat"] if not s.startswith("Met ")]
-    if r.vote_pos and not out.get("tobacco_seat") and seats_in(question):
-        out["tobacco_seat"] = seats_in(question)   # "who voted against AND have strong ties": the category lost 1 run in 3 (28 Nov)
     if out.get("member_ids") and out.get("tobacco_seat") and not out.get("listed_ref"):
         # a named MEP's tobacco category is the answer, never a filter: "Does Erika Musterfrau have ties to the tobacco industry?" set
         # tobacco_seat = strong + some, which removed Musterfrau herself ("No MEPs match", 27 Nov). The panel's own tick still applies
