@@ -485,11 +485,15 @@ def test_two_asks_become_parts(ask, st):
     # the parts split the material, never who: the members the whole question was read to be about are every part's (unless a part
     # builds on an earlier one), whatever its own text says ("which of them should we approach first?" in five parts: one took
     # every Italian MEP instead of the listed ones, s-x05, 2 Dec 2026)
-    rt = {"member_ids": [AALTOLA], "asks": [an_ask("What is on file about them?", "evidence", "material_search"),
+    rt = {"member_ids": [AALTOLA], "listed_ref": {"which": "all", "positions": []}, "asks": [an_ask("What is on file about them?", "evidence", "material_search"),
                                            an_ask("What do commenters say about them?", "comments", "material_search")]}
     assert [p["member_ids"] for p in main.ask_pieces(rt)] == [[AALTOLA], [AALTOLA]]
     rt["asks"][1] = an_ask("What do their commenters say?", "comments", "material_search", uses_previous=True)
     assert [p["member_ids"] for p in main.ask_pieces(rt)] == [[AALTOLA], []]
+    # a group the question describes in words is not pinned: each piece reads its own description (c-brief-02, 2 Dec 2026)
+    described = {"member_ids": [AALTOLA], "asks": [an_ask("Which Italian MEPs have strong ties?", "facts", "members_table", who_from="question"),
+                                                  an_ask("What do commenters say about Italian MEPs with strong ties?", "comments", "material_search")]}
+    assert [p["member_ids"] for p in main.ask_pieces(described)] == [[], []]
     # one rule for every re-read piece (a part, the completeness gate's retry, a split): who stays the whole question's
     assert main.keep_who({"query_type": "topic_search", "member_ids": [], "listed_ref": None}, [AALTOLA])["member_ids"] == [AALTOLA]
     assert main.keep_who({"query_type": "out_of_scope", "member_ids": []}, [AALTOLA])["member_ids"] == []   # a refusal stays one
@@ -830,7 +834,8 @@ def test_final_text(c, st):
 
 # tables: a filter is applied (the totals equal a count made here) or the table is refused; a number never ignores a ticked filter
 TABLE_APPLIES = {"members": {"tobacco_side", "strength"}, "themes": {"sentiment", "platform"}, "member_platforms": {"platform"},
-                 "evidence": {"tobacco_side", "strength", "date_from"}, "votes": {"date_from"}}
+                 "evidence": {"tobacco_side", "strength", "date_from"}, "votes": {"date_from", "tobacco_side", "strength"}}
+# (votes take the evidence filters since 2 Dec 2026 as members do: the votes of the MEPs with such evidence, scope.table_sql)
 TF = {"Critical": {"sentiment": ["criticised"]}, "Facebook": {"platform": ["Facebook"]}, "2024": {"date_from": "2024-01-01", "date_to": "2024-12-31"},
       "Control": {"tobacco_side": ["tobacco-control"]}, "Strong": {"strength": ["strong"]}}
 
@@ -842,7 +847,11 @@ def truth(st, target, uf):
         return len([r for r in st.q("SELECT * FROM evidence WHERE point_type = 'evidence'")
                     if ok(r, "tobacco_side") and ok(r, "strength") and (not uf.get("date_from") or in_p(r["date"]))])
     if target == "votes":
-        return len([r for r in st.q("SELECT date FROM votes") if not uf.get("date_from") or in_p(r["date"])])
+        has = None if not (uf.get("tobacco_side") or uf.get("strength")) else {
+            r["member_id"] for r in st.q("SELECT member_id, tobacco_side, strength FROM evidence WHERE point_type = 'evidence'")
+            if ok(r, "tobacco_side") and ok(r, "strength")}
+        return len([r for r in st.q("SELECT member_id, date FROM votes")
+                    if (has is None or r["member_id"] in has) and (not uf.get("date_from") or in_p(r["date"]))])
     if target == "themes":
         return len([r for r in st.q("SELECT sentiment, platform FROM themes") if ok(r, "sentiment") and ok(r, "platform")])
     if target == "member_platforms":
@@ -943,6 +952,53 @@ def test_no_posts_on_a_platform_is_said_as_a_fact(st):
     assert "not proof" not in (res.get("coverage_note") or "")
 
 
+def test_votes_of_members_with_an_evidence_kind(st):
+    """"Do MEPs who meet tobacco companies vote against tobacco taxes?": the votes table of the members with that evidence, the
+    same predicate as a members table (scope.table_sql; c-shape-03, 2 Dec 2026). Expected from the tests' database."""
+    import psycopg as pg
+    conn = pg.connect(URL)
+    kind = conn.execute("SELECT evidence_type FROM api.evidence GROUP BY 1 ORDER BY count(DISTINCT member_id) DESC, 1 LIMIT 1").fetchone()[0]
+    want = dict(conn.execute("SELECT v.position, count(*) FROM api.votes v WHERE v.member_id IN (SELECT member_id FROM api.evidence "
+                             "WHERE evidence_type = %s) GROUP BY 1", [kind]).fetchall())
+    f = S.merge_filters({}, {**router.empty_route("q"), "evidence_types": [kind]})
+    t = R.run_table(st, {"target": "votes", "metric": "count", "group_by": "position"}, f)
+    assert not t.get("refused") and not t.get("not_applied"), t.get("description")
+    got = collections.Counter()
+    for r in t["rows"]:   # (one row per vote file and position: summed over the files)
+        got[r["position"]] += r["n"]
+    assert dict(got) == want and want
+
+
+def test_relevance_verdicts_are_kept(monkeypatch):
+    """retriever.judge_topic keeps its verdicts per topic, item and text: the same topic again makes no model call and gives the same
+    result; a changed text is judged again; a failed batch keeps its items but no verdict (2 Dec 2026)."""
+    REAL = REAL_JUDGE
+    calls = []
+
+    async def fake(messages, schema, name=None, **kw):
+        calls.append(name)
+        n = messages[-1]["content"].count("\n[")
+        return {"keep": list(range(0, n + 1, 2))}   # every other item is on the topic
+    monkeypatch.setattr(llm, "complete_json", fake)
+    monkeypatch.setattr(R, "_VERDICTS", collections.OrderedDict())
+    items = [{"id": f"c{i}", "kind": "comment", "text": f"comment {i} about vaping", "md": {"platform": "X", "text_original": ""}} for i in range(6)]
+    rx = re.compile("vaping")
+    kept1, info1 = asyncio.run(REAL("q", ["vaping"], items, rx))
+    n1 = len(calls)
+    kept2, info2 = asyncio.run(REAL("another wording, same topic", ["Vaping"], items, rx))
+    assert n1 > 0 and len(calls) == n1 and kept2 == kept1 and info2["known"] == len(items)
+    changed = [{**items[0], "text": "comment 0, edited"}] + items[1:]
+    asyncio.run(REAL("q", ["vaping"], changed, rx))
+    assert len(calls) == n1 + 1   # only the changed one judged again
+
+    async def down(*a, **k):
+        raise RuntimeError("model down")
+    monkeypatch.setattr(llm, "complete_json", down)
+    new = [{"id": "z1", "kind": "comment", "text": "new comment", "md": {"platform": "X", "text_original": ""}}]
+    kept3, info3 = asyncio.run(REAL("q", ["vaping"], new, rx))
+    assert kept3 == {"z1"} and info3["failed_batches"] and not any(k[1] == "z1" for k in R._VERDICTS)
+
+
 def test_fact_check_failure_never_breaks_the_answer(c):
     saved_check, saved_cj = verify.check, llm.complete_json
 
@@ -958,6 +1014,7 @@ def test_fact_check_failure_never_breaks_the_answer(c):
 
 
 REAL_VERIFY = verify.check   # (the module's own function, kept before the fixture stubs it)
+REAL_JUDGE = R.judge_topic   # (the same for the relevance check)
 
 
 def test_router_retry_and_outages(c):
@@ -1050,5 +1107,9 @@ def test_sources_table_named_first():
     apos = [{"member_id": "1", "member": "Erika MUSTERFRAU"}, {"member_id": "5", "member": "Gianni ESEMPIA'"}]
     got = answer.named_first("Gianni Esempià said so.", apos)   # an accent where the data writes an apostrophe
     assert [(r["member_id"], r["named"]) for r in got] == [("5", True), ("1", False)]
+    # a possessive: "Jan NOVÁK’s posts" names him (folded with the apostrophe it read "novaks": six named MEPs went under "not
+    # cited", 2 Dec 2026), the apostrophe of a name and a possessive after it too
+    got = answer.named_first("Jan NOVÁK’s posts and Gianni ESEMPIA'’s record.", rows[:2] + apos[1:])
+    assert [(r["member_id"], r["named"]) for r in got] == [("2", True), ("5", True), ("1", False)]
     ranked = [dict(r, rank=i) for i, r in enumerate(rows, 1)]
     assert answer.named_first("Novák", ranked) is ranked

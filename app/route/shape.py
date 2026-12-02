@@ -218,6 +218,11 @@ def votes(r):
         t.update({"target": "votes" if t.get("target") == "votes" else "members", "limit": int(t.get("limit") or 0) or 50})
     if out["query_type"] == "count_rank" and not t:
         t = {"target": "members", "metric": "count", "group_by": None, "order_by": None, "desc": True, "ranked": False, "limit": 20}
+    if t and t.get("target") in (None, "members") and t.get("metric") == "count" and not t.get("group_by"):
+        # a count over two or more values of one filter (two categories, two groups) is counted per value too: the total alone
+        # can't say "how many more MEPs have strong ties than strong tobacco-control evidence?" (47 together, h-num-01, 2 Dec 2026).
+        # The rows give each value, the totals the whole
+        t["group_by"] = next((k for k in ("tobacco_seat", "ep_group", "member_state", "party", "gender") if len(out.get(k) or []) >= 2), None)
     if listed and t and t.get("ranked") and int(t.get("limit") or 0) < len(listed):
         # "of those, who has the biggest audience?": the whole list ranked, its top first. With the top 1 only, the list under the
         # answer held one MEP and every later "their" meant that one (s-x02 .. s-x08, 28 Nov)

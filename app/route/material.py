@@ -161,8 +161,8 @@ def final(r):
             out["sentiment"] = []
     if r.vote_table:   # a question about how members voted, as the votes table (shape.votes)
         out["suggested_sources"] = list(dict.fromkeys(["facts"] + list(DEFAULT_SOURCES.get("count_rank") or []) + ["tobacco"]))
-        for k in ("point_type", "tobacco_side", "strength", "evidence_types", "evidence_type"):
-            out[k] = []   # set for a search of comments and evidence; a votes table can't take them and was refused
+        out["point_type"] = [x for x in out.get("point_type") or [] if x in ("evidence", "plenary")]   # commenters' points: not on votes
+        # (the evidence kinds, side and strength stay: the votes table takes them as "MEPs with that evidence", scope.table_sql)
     # a question about the previous answer gets the material that answer cited, by id (the search adds it: retriever.py)
     out["earlier_sources"] = earlier_source_ids(history) if out.get("about_earlier_answer") else ([], [])
     return out

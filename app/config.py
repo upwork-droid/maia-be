@@ -66,7 +66,8 @@ TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of t
 # (the answer is written after: 90 s in all, the user's limit, 28 Nov; nginx allows 90 s between reads, Cloud Run 120 s)
 # who may use MAIA (30 Nov 2026): dashboard roles, comma-separated. Empty = everyone with a dashboard login. While MAIA is
 # closed (before and around the 2 Dec demo) it is "eu-admin": the dashboard stays open to all, the MAIA tab and the chat only
-# to the admins. Opening it: gcloud run services update maia-be --update-env-vars "MAIA_ROLES=eu-admin eu-user" (or remove it)
+# to the admins. Since 2 Dec 2026 (deploy default "eu-admin eu-maia"): the admins and the accounts with MAIA's own role eu-maia
+# (hosting/auth0/users.py add … --maia, or maia … --on). Opening it to every dashboard user: MAIA_ROLES="eu-admin eu-user eu-maia"
 # (roles separated by commas, semicolons or spaces: Cloud Run's --set-env-vars splits on commas, so "eu-admin eu-user" there;
 # opening MAIA to everyone with a dashboard login: gcloud run services update maia-be --remove-env-vars MAIA_ROLES)
 MAIA_ROLES = frozenset(r.lower() for r in re.split(r"[,;\s]+", os.environ.get("MAIA_ROLES", "")) if r)

@@ -222,7 +222,9 @@ Return JSON only. Fields:
     current: true or null (the posts are this term's).
   committees: [{name, role}] for committee membership: name = keywords of the committee's English name ("Public Health",
     "Agriculture", "International Trade", "Environment"); role chair | vice-chair | member | substitute | any. A committee chair
-    named as a post goes in posts; "members of the ENVI committee" = committees [{"Environment", any}].
+    named as a post goes in posts; "members of the ENVI committee" = committees [{"Environment", any}]. Only when the question
+    LIMITS who to a committee's members: asking WHETHER or WHICH of some MEPs sit on committees ("does any of them sit on a
+    committee that deals with taxation or health?") is a question about their committees (their facts), never a committee filter.
 - evidence_type: the KIND of tobacco evidence, when the question names one. The kinds in the data: "Meeting: tobacco company",
   "Meeting: tobacco/nicotine trade association", "Meeting: tobacco retailers association", "Meeting: front group (tobacco topic)",
   "Meeting: front group (other topic)", "Meeting: lobbying firm with a tobacco client", "Meeting: health / tobacco-control group",
@@ -230,7 +232,9 @@ Return JSON only. Fields:
   "Plenary speech (against EU tobacco tax)", "Plenary speech (tobacco growers)", "Trade press (industry line)", "Trade press
   (health line)", "Industry conference speaker". Write the kind as the question narrows it: "meetings" for every meeting,
   "meeting tobacco company" for meetings with tobacco companies only, "parliamentary question", "plenary speech", "trade press",
-  "front group". One phrase per kind. Empty when not named.
+  "front group". One phrase per kind. Empty when not named. Only when the question LIMITS the evidence to a kind ("which MEPs
+  met tobacco companies", "their parliamentary questions"): a question asking to SHOW what kind of evidence there is ("the kind
+  of evidence behind the classification (meetings, questions, speeches, press)") sets no evidence_type.
 - A question about a person or a post is never out_of_scope, even if nobody in the data matches it: put the name in
   member_names (when the question is about that person) or the post in posts, and the system will say it is not in the data.
 - tobacco_seat = each MEP's overall tobacco category on the dashboard. A question about a NAMED MEP ("does X have ties?", "where

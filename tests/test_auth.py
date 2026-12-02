@@ -146,6 +146,13 @@ r = login(c, roles=("eu-admin", "admin"))
 check("admin: only the dashboard roles are kept, is_admin true", c.get("/api/me").json().get("roles") == ["eu-admin"]
       and c.get("/api/me").json().get("is_admin") is True)
 
+c = client()
+r = login(c, roles=("eu-user", "eu-maia", "admin"))
+check("MAIA's own role (eu-maia) is kept with a dashboard role; other roles are not", c.get("/api/me").json().get("roles") == ["eu-user", "eu-maia"])
+c = client()
+r = login(c, roles=("eu-maia",))
+check("eu-maia alone opens nothing: 403", r.status_code == 403)
+
 # ---------------------------------------------------------------- what must NOT get in
 print("rejected")
 c = client()

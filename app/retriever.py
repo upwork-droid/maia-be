@@ -6,6 +6,7 @@ import collections
 import contextvars
 import random
 import math
+import os
 import hashlib
 import datetime
 import re
@@ -322,12 +323,38 @@ def _cut(text, width, *rxs):
     return text[:width] + "…"
 
 
+# Relevance verdicts already given (2 Dec 2026): a comment judged on a topic is not judged again, so a topic asked again (tobacco,
+# vaping, defence) skips most of its 3,000-candidate check. Keyed by the topic words, the item and a hash of its text: a changed
+# comment is judged again, a new one is new. Only finished batches are kept (a failed batch keeps its items unchecked: never a
+# verdict). In this process's memory, at most VERDICTS_MAX; VERDICTS=0 turns it off
+VERDICTS_ON = os.environ.get("VERDICTS", "1") != "0"
+VERDICTS_MAX = 400_000
+_VERDICTS = collections.OrderedDict()
+
+
+def _verdict_key(topic, p):
+    return (topic, p["id"], hashlib.sha1((p.get("text") or "").encode()).hexdigest()[:12])
+
+
 async def judge_topic(question, keywords, items, rx, anchor=None):
     """The router model reads every candidate and keeps only those really on the topic (prompts.RELEVANCE: drops cheers / emoji,
     idioms and metaphors, zodiac symbolism, other senses of the word). Parallel batches; a failed batch keeps its items.
     Time budget (TOPIC_JUDGE_BUDGET_S): batches not finished by then are dropped, so a broad topic always answers within
     Firebase's 60 s; batches run in the order of `items`, so put first what must be checked. Returns (kept ids, info);
     info["judged"] = the ids that were checked."""
+    topic = "|".join(sorted({k.lower() for k in keywords})) + ("#anchor" if anchor is not None else "")
+    known_keep, known = set(), set()
+    if VERDICTS_ON:
+        todo = []
+        for p in items:
+            v = _VERDICTS.get(_verdict_key(topic, p))
+            if v is None:
+                todo.append(p)
+            else:
+                known.add(p["id"])
+                if v:
+                    known_keep.add(p["id"])
+        items = todo
     head = f"Question: {question}\nTopic words used to find the candidates: {', '.join(keywords)}\n\nItems:\n"
     sem = asyncio.Semaphore(config.TOPIC_JUDGE_PARALLEL)
     failed = []
@@ -349,6 +376,11 @@ async def judge_topic(question, keywords, items, rx, anchor=None):
                 out = await llm.complete_json([{"role": "system", "content": prompts.RELEVANCE},
                                                {"role": "user", "content": head + "\n".join(lines)}], RELEVANCE_SCHEMA, name="relevance")
                 keep = {i for i in out.get("keep") or [] if isinstance(i, int)}
+                if VERDICTS_ON:   # a finished batch: its verdicts are kept
+                    for n, p in enumerate(batch):
+                        _VERDICTS[_verdict_key(topic, p)] = n in keep
+                    while len(_VERDICTS) > VERDICTS_MAX:
+                        _VERDICTS.popitem(last=False)
                 return [p["id"] for n, p in enumerate(batch) if n in keep]
             except Exception as e:   # noqa: BLE001 - a failed check keeps the batch (better too much than silently nothing)
                 failed.append(f"{type(e).__name__}: {e}"[:200])
@@ -366,8 +398,10 @@ async def judge_topic(question, keywords, items, rx, anchor=None):
             kept |= set(t.result())
             judged |= {p["id"] for p in b}
     note_cut(f"relevance check time limit ({config.TOPIC_JUDGE_BUDGET_S:g} s: candidates not checked in time)", len(items), len(judged), "topic")
-    return kept, {"candidates": len(items), "failed_batches": failed, "judged": judged, "batches": len(batches),
-                  "unchecked": len(items) - len(judged), "budget_s": config.TOPIC_JUDGE_BUDGET_S}
+    kept |= known_keep   # (the verdicts kept from earlier questions on the same topic)
+    judged |= known
+    return kept, {"candidates": len(items) + len(known), "failed_batches": failed, "judged": judged, "batches": len(batches),
+                  "unchecked": len(items) - (len(judged) - len(known)), "budget_s": config.TOPIC_JUDGE_BUDGET_S, "known": len(known)}
 
 
 def _anchored(store, rows, anchor, on_post=None):
@@ -770,6 +804,22 @@ def topic_mentions_table(store, spec, f):
 
 
 def run_table(store, spec, f):
+    """_run_table, and for a votes table limited to one position, how the same MEPs voted in all: "why did every EPP MEP vote
+    against …?" listed the against votes and never said that not all did (h-premise-04, 2 Dec 2026). Whatever position the
+    reading chose, the answer sees every position of the same group."""
+    t = _run_table(store, spec, f)
+    if (spec or {}).get("target") == "votes" and (spec or {}).get("vote_position") and t and "description" in t:
+        whole = _run_table(store, {**spec, "vote_position": None, "group_by": "position", "metric": "count", "order_by": None}, f)
+        counts = collections.Counter()
+        for r in (whole or {}).get("rows") or []:
+            counts[r.get("position")] += r.get("n") or 0
+        if counts:
+            t["description"] += ("; ALL POSITIONS of these MEPs on the same vote(s), for context: "
+                                 + ", ".join(f"{p} {n}" for p, n in counts.most_common()))
+    return t
+
+
+def _run_table(store, spec, f):
     spec = dict(spec or {})
     if spec.get("target") == "topic_mentions":
         return topic_mentions_table(store, spec, f)

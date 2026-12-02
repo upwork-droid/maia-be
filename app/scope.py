@@ -695,6 +695,13 @@ def table_sql(target, f, order_by=None, measure=None):
             where += w
             params += p
             done.add("votes")
+        # the members' evidence, as for a members table: "do MEPs who meet tobacco companies vote against tobacco taxes?" is the votes
+        # of the MEPs with that evidence. Not applied before, the votes table was refused or the filter dropped (c-shape-03, 2 Dec 2026)
+        exists, vals = _evidence_exists(f, "m")
+        if exists:
+            where.append(exists)
+            params += vals
+            done |= {k for k in active if k != "point_type"} | ({"point_type"} if set(f.get("point_type") or []) <= EVIDENCE_POINTS else set())
         if period:
             add("in_period(v.date, ?, ?) = 1", period, "date")
     elif target == "change":   # comment_days cd JOIN members m (retriever.change_table): who as for members, the platform on cd
