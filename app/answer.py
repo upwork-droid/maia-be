@@ -149,7 +149,9 @@ def named_first(text, rows):
         return rows
     # accents and apostrophes left out on both sides: the data writes "<NAME>A'" where an answer writes "<Name>à"
     fold = lambda s: "".join(c for c in unicodedata.normalize("NFKD", s.lower()) if not unicodedata.combining(c) and c not in "'’`")  # noqa: E731
-    low = fold(text)
+    # (a possessive is cut off first: folded with it, "Erika MUSTERFRAU’s posts" read "musterfraus" and six MEPs the answer named were
+    # listed as "not cited", 2 Dec 2026; apostrophes inside a name, "PEDULLA'", "D'AMATO", are still dropped by fold)
+    low = fold(re.sub(r"['’`]s\b", " ", text))
     surname = {r["member_id"]: fold(name_parts(r["member"])[1]) for r in rows}
     shared = {s for s in surname.values() if list(surname.values()).count(s) > 1}
     said = lambda w: bool(w) and re.search(rf"(?<!\w){re.escape(w)}(?!\w)", low) is not None   # noqa: E731

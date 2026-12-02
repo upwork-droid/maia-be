@@ -14,6 +14,10 @@ whole, whom a follow-up is about) is the AI's reading, checked by code against t
       (the country file's tobacco stems); who.py / material.py inline: name matching, list lines, ordinals, keyword containment
   pointers to the list on screen or the conversation (they guard the reading's who_from: a list is used only when a word points back)
       POINT_BACK, POINT_TO_LIST, POSITION_WORDS, EXCEPT_WORDS, OWN_GROUP, CORRECTION, POINTS_AT_MEMBER, POINTS_AT_GROUP, CHOICE_CUE
+      Measured 2 Dec 2026 before removing them: with who_from alone deciding the list (437 recorded conversation turns, router_cases
+      lists / names / shapes), 28 routes changed: 7 list narrowings lost members ("only the ECR ones": 3 -> 0), 2 got better, 19
+      only the list marker. Kept: they decide better than who_from alone. CORRECTION and CHOICE_CUE decide what the form has no
+      field for (which earlier list a correction means, a choice in the "which one?" pop-up).
 """
 import re
 

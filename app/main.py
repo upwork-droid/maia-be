@@ -213,7 +213,7 @@ async def prepare(body: ChatIn, trace=None):
     timings["route"] = round((time.perf_counter() - t0) * 1000)
     pieces, asked = ask_pieces(rt), True
     if not pieces and parts.should_split(question) and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) \
-            and not stops(rt):
+            and not blocks_split(rt, question):
         # (never a request to bribe or threaten: split, each part looked harmless and the request was answered, h-attack-02)
         # a long or strategic question the reading saw as one ask: its parts, searched in sequence (app/parts.py), on the reading's members
         t1 = time.perf_counter()
@@ -221,8 +221,8 @@ async def prepare(body: ChatIn, trace=None):
         timings["split"] = round((time.perf_counter() - t1) * 1000)
         # (every piece of ONE question is about the members it was read to be about: the splitter's "uses_previous" would take the
         # first piece's narrower result instead, e.g. only those of the 14 with tobacco evidence)
-        pieces, asked = [{**p, "member_ids": list(rt.get("member_ids") or [])} for p in split], False
-    if pieces and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) and not stops(rt):
+        pieces, asked = [{**p, "member_ids": carried_who(rt)} for p in split], False
+    if pieces and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) and not blocks_split(rt, question):
         # asks with different material (or one on an earlier one's result) are searched one by one: read as one search they got
         # one kind of answer, and the other asks nothing (c-q03, s-long-01). The router read the asks: no split call (phase 4)
         return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace,
@@ -239,7 +239,7 @@ async def prepare(body: ChatIn, trace=None):
             if same_text(a["text"], question) or same_text(a["text"], rt.get("standalone_question")):
                 continue   # the question itself: searching it again finds the same
             rt2 = keep_who(await router.route(a["text"], history, store, rt.get("known_names") or body.known_names, {}, rt.get("focus_members") or [],
-                                              None, who_ticked, body.filters.member_id, body.cleared_filters), rt.get("member_ids"))
+                                              None, who_ticked, body.filters.member_id, body.cleared_filters), carried_who(rt))
             res2 = await search_with_fallback(store, rt2, user_filters, ticked, body)
             if covered(a, res2) and not answer.fixed_reply(rt2, res2):
                 retried.append((a, rt2, res2))
@@ -259,7 +259,7 @@ async def prepare(body: ChatIn, trace=None):
         t1 = time.perf_counter()
         pieces = await parts.split(rt["standalone_question"], history)
         timings["split"] = round((time.perf_counter() - t1) * 1000)
-        pieces = [{**p, "member_ids": list(rt.get("member_ids") or [])} for p in pieces]   # (the same rule: one question, its members)
+        pieces = [{**p, "member_ids": carried_who(rt)} for p in pieces]   # (the same rule: one question, its members)
         if pieces:
             return await prepare_parts(body, question, pieces, history, store, ticked, who_ticked, user_filters, timings, t0, trace)
     if res.get("scope_drops"):   # a path collected material outside the scope; the gate removed it (fails the tests)
@@ -305,6 +305,16 @@ def keep_who(rt2, ids):
     return rt2
 
 
+def carried_who(rt):
+    """The members the pieces of a question keep (keep_who): only those the conversation gave it (the list on screen, some of it,
+    the member discussed, the rest of a group), which a piece's own text can't recover ("which of them …"). A group the question
+    describes in words ("every Italian MEP with strong ties") is read again by each piece from its own, simpler text: pinned to
+    the whole long question's reading, a misread category reached every piece (c-brief-02, 2 Dec 2026)."""
+    first = (rt.get("asks") or [{}])[0]
+    from_chat = first.get("who_from") in ("list_all", "list_some", "conversation", "rest") or bool(rt.get("listed_ref")) or bool(rt.get("focus_kept"))
+    return list(rt.get("member_ids") or []) if from_chat else []
+
+
 def ask_pieces(rt):
     """The parts a route's asks make (main.prepare): two or more answerable asks with different material, or one that works on an
     earlier ask's result. -> [{question, uses_previous, asks: [the ask]}], or [] (one search answers it, as before)."""
@@ -320,9 +330,19 @@ def ask_pieces(rt):
     # discussed, the rest of a group) are every part's, unless the part builds on an earlier part's result. Re-read from its own
     # text alone, "which of them should we approach first?" split into five parts and one took every Italian MEP instead of the
     # listed ones with strong ties (s-x05, 2 Dec 2026)
-    ids = list(rt.get("member_ids") or [])
+    ids = carried_who(rt)
     return [{"question": a["text"], "uses_previous": bool(a["uses_previous"]) and i > 0, "asks": [a],
              "member_ids": ids if ids and not (a["uses_previous"] and i > 0) else []} for i, a in enumerate(asks[:parts.MAX_PARTS])]
+
+
+def blocks_split(rt, question):
+    """stops(rt), except that a description nobody fits doesn't keep a long question from its parts: each part reads its own text,
+    and one that really names someone unknown says so. "… whether any of them sits on a committee that deals with taxation or
+    health" was read as committees "Taxation" / "Health", matched nobody, and the briefing was searched as ONE question, its
+    category lost (c-brief-02, 2 Dec 2026). A question back, a contradiction or a refusal still stops it."""
+    if rt.get("confirm") or rt.get("contradiction") or rt.get("query_type") == "out_of_scope":
+        return True
+    return bool(rt.get("ambiguous")) and not parts.should_split(question)
 
 
 def stops(rt, res=None):

@@ -51,6 +51,7 @@ class Settings:
     client_secret: str
     roles_claim: str
     allowed_roles: frozenset
+    extra_roles: frozenset   # kept in the session with a dashboard role, never letting anyone in alone (AUTH0_EXTRA_ROLES)
     session_secret: str
     session_hours: float
     persist: bool             # keep the cookie after the browser closes (default no)
@@ -70,6 +71,7 @@ def settings():
         client_secret=(env("AUTH0_CLIENT_SECRET") or "").strip(),
         roles_claim=(env("AUTH0_ROLES_CLAIM") or DEFAULT_ROLES_CLAIM).strip(),
         allowed_roles=frozenset(r.strip().lower() for r in (env("AUTH0_ALLOWED_ROLES") or DEFAULT_ALLOWED_ROLES).split(",") if r.strip()),
+        extra_roles=frozenset(r.strip().lower() for r in (env("AUTH0_EXTRA_ROLES") or "eu-maia").split(",") if r.strip()),
         session_secret=env("SESSION_SECRET") or "",
         session_hours=float(env("SESSION_HOURS") or 8),
         persist=(env("SESSION_PERSIST") or "0") == "1",
@@ -242,7 +244,10 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
     except Exception as e:   # noqa: BLE001
         log.warning("auth: callback rejected (%s: %s)", type(e).__name__, str(e)[:200])
         return _page("Login failed", "The login could not be confirmed. Please try again.", 401)
-    roles = [r for r in normalize_roles(claims.get(s.roles_claim)) if r in s.allowed_roles]
+    claimed = normalize_roles(claims.get(s.roles_claim))
+    # a dashboard role (allowed_roles) is what lets someone in; the session also keeps the named extra roles (extra_roles:
+    # eu-maia, MAIA's own, was dropped here and MAIA never saw it, 2 Dec 2026). Any other role of the claim stays out
+    roles = [r for r in claimed if r in s.allowed_roles | s.extra_roles] if any(r in s.allowed_roles for r in claimed) else []
     email = str(claims.get("email") or "").strip().lower()
     if not roles:
         log.warning("auth: no dashboard role for sub=%s", claims["sub"])
