@@ -11,6 +11,7 @@ import collections
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -584,7 +585,11 @@ async def chat_stream(body: ChatIn, request: Request):
         async def replay():
             meta = {**hit["meta"], "request_id": uuid.uuid4().hex[:16], "cached": True}
             yield sse("meta", for_viewer(meta, request))
-            yield sse("delta", {"text": hit["text"]})
+            # streamed as a fresh answer is, a few words at a time: all at once it looked pre-written (2 Dec 2026). ~70 words a second
+            words = re.split(r"(\s+)", hit["text"])
+            for i in range(0, len(words), 8):
+                yield sse("delta", {"text": "".join(words[i:i + 8])})
+                await asyncio.sleep(0.06)
             await log_question(request, body, meta, hit["text"], "answered (kept answer)")
             yield sse("done", {**hit["done"], "cached": True})
         return StreamingResponse(replay(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

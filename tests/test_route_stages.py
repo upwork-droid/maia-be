@@ -496,3 +496,19 @@ def test_a_vote_is_read_from_the_form(ask):
     out = ask("How did MEPs vote on the recast?", {"query_type": "count_rank", "sql_mode": "table", "about_tobacco": True, "topic_keywords": ["recast"],
                                                   "table": table(target="votes", metric="count")})
     assert out["table"]["group_by"] == "position" and out["table"]["vote_position"] is None
+
+
+def test_another_group_named_after_a_list_is_that_group(ask, st):
+    """"what about the German market?" after a list of Italy's MEPs: the same question for the group named, never the list narrowed
+    to it (nobody); with a word pointing back ("which of them …") the list stays (2 Dec 2026). Expected from the tests' database."""
+    states = {}
+    for m in st.members:
+        states.setdefault(m["member_state_name"], []).append(m["member_id"])
+    (a, ids_a), (b, _) = [(k, v) for k, v in states.items()][:2]
+    listed = f"(answer)\n\n{router.LISTED} " + "; ".join(f"{k}. {st.by_id[i]['name_en']}" for k, i in enumerate(ids_a, 1)) + "]"
+    history = [{"role": "user", "content": f"Brief me on {a}"}, {"role": "assistant", "content": listed}]
+    rd = {"query_type": "topic_search", "member_state": [b], "listed_ref": {"which": "all", "positions": []}}
+    out = ask(f"what about the {b} market", rd, history)
+    assert out["listed_ref"] is None and out["member_state"] == [b]
+    out = ask(f"which of them are from {b}?", rd, history)
+    assert out["listed_ref"] is not None

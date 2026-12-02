@@ -368,7 +368,7 @@ Return JSON only. Fields:
   who_from = whom it is about, against the conversation: question (who THIS question names or describes, nobody from before:
   a new question, never a correction of the previous turn; "and the ECR group as a whole?" after one of its MEPs = the whole group; "now the other side: which MEPs have
   tobacco-control evidence?" after a list of industry-tied MEPs = a new group; "and who has the most followers overall?" after a
-  list = everyone ranked again) | conversation (the member or members being discussed: "what does she post?", "and on
+  list = everyone ranked again; "what about Germany?" after a brief on Italy's MEPs = the same question for Germany's MEPs) | conversation (the member or members being discussed: "what does she post?", "and on
   Facebook?") | list_all (the whole "[Listed under this answer …]" list: "what do they post?", "those MEPs") | list_some (some
   of that list: places in it or a subgroup of it: "the first two", "the Lega ones among them"; ALWAYS for a correction of the
   previous turn, "no, I meant the S&D ones", "the Greens ones instead", "actually the ESN ones": it re-picks from the list that

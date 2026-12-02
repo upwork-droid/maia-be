@@ -922,7 +922,7 @@ def test_a_kept_answer_is_the_same_question_on_the_same_data(c, monkeypatch):
     first, d1 = events(body)
     assert "checking" in first and not d1.get("cached")
     again, d2 = events({**body, "question": "  " + body["question"].upper() + " "})   # case and spaces don't matter
-    assert again == ["meta", "delta", "done"] and d2.get("cached") is True
+    assert again[0] == "meta" and again[-1] == "done" and set(again[1:-1]) == {"delta"} and d2.get("cached") is True   # streamed in pieces
     follow, d3 = events({**body, "history": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]})
     assert not d3.get("cached")
     version["v"] = "run-2"   # the data changed

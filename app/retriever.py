@@ -1913,7 +1913,7 @@ def _finish(ctx):
         # their own posts on a platform asked for: checked against the whole data, so "none" is said as a fact when it is one. "what
         # about his IG?" answered "this does not mean he has no Instagram posts" while the data holds none of his (835 Facebook and
         # 26 LinkedIn posts: 2 Dec 2026). The caveat stays for those who have posts there that this search didn't bring
-        plats = list(ctx.f.get("platform") or [])
+        plats = list(platforms_of(ctx.f))   # (the filters are read through scope.py)
         facts = []
         if missing and plats and "own_posts" in (ctx.route.get("point_type") or []):
             held = collections.defaultdict(dict)

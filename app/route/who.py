@@ -266,6 +266,16 @@ def lists(r):
         out["listed_ref"] = {"which": "all", "positions": []}
     r.back, r.on_screen = back, on_screen
     r.listed = listed_members(history, out.get("listed_ref"), store, back)
+    if r.listed and not POINT_BACK.search(question):
+        # a group named that nobody on the list belongs to, where the whole list is ONE other value of the same field: the same
+        # question for that group, never the list narrowed to it ("what about the German market?" after a brief on Italy's MEPs
+        # answered "none of the 39 on that list is from Germany", 2 Dec 2026). Checked against the data; a word pointing back
+        # ("which of them are German?") keeps the list, and the answer is that none are
+        for field, attr in (("member_state", "member_state_name"), ("ep_group", "ep_group"), ("party", "party")):
+            asked, on_list = set(out.get(field) or []), {store.by_id[i].get(attr) for i in r.listed if i in store.by_id}
+            if asked and len(on_list) == 1 and not asked & on_list:
+                out["listed_ref"], r.listed = None, []
+                break
     if r.rest and (on_screen or r.focus_members):
         # "and the other Italian MEPs, the ones without strong ties?" after a list: the group the question describes WITHOUT the
         # list's members (decide), never the list or a part of it. The ask says so (who_from rest, asks.reading), whatever
