@@ -1910,13 +1910,33 @@ def _finish(ctx):
             reached |= {m["id"] for m in res["members"]}
         rows = {r.get("name_en") or r.get("member") for r in (res.get("table") or {}).get("rows") or []}
         missing = [m for m in named if m not in reached and store.by_id[m]["name_en"] not in rows]
+        # their own posts on a platform asked for: checked against the whole data, so "none" is said as a fact when it is one. "what
+        # about his IG?" answered "this does not mean he has no Instagram posts" while the data holds none of his (835 Facebook and
+        # 26 LinkedIn posts: 2 Dec 2026). The caveat stays for those who have posts there that this search didn't bring
+        plats = list(ctx.f.get("platform") or [])
+        facts = []
+        if missing and plats and "own_posts" in (ctx.route.get("point_type") or []):
+            held = collections.defaultdict(dict)
+            for r in store.q(f"SELECT member_id::text AS m, platform, COUNT(*) AS n FROM api.platform_posts_search WHERE member_id::text IN "
+                             f"({','.join('?' * len(missing))}) GROUP BY 1, 2", list(missing)):
+                held[r["m"]][r["platform"]] = r["n"]
+            for m in list(missing):
+                if not any(held[m].get(p) for p in plats):
+                    other = ", ".join(f"{n:,} {p}" for p, n in sorted(held[m].items(), key=lambda x: -x[1]))
+                    facts.append(f"The data holds no {' or '.join(plats)} posts by {store.by_id[m]['name_en']}"
+                                 + (f" (it holds {other} posts by them)" if other else " (no own posts of theirs on any platform)") + ".")
+                    missing.remove(m)
+        if facts:
+            res["coverage_note"] = " ".join(facts)
         if missing:
             labels = [store.by_id[mid]["name_en"] for mid in missing]
             shown = ", ".join(labels[:10]) + (f" and {len(labels)-10} more" if len(labels) > 10 else "")
-            res["coverage_note"] = (f"Matching source material was included for {len(named)-len(missing)} of the {len(named)} requested members. "
-                                    f"No matching source material was included in this response for {shown}. "
-                                    "This describes the retrieved material, not proof that nothing exists in the dataset.")
-            res["coverage"] = {"requested": len(named), "covered": len(named)-len(missing), "missing_member_ids": missing,
+            res["coverage_note"] = ((res.get("coverage_note", "") + " ") if facts else "") + (
+                f"Matching source material was included for {len(named)-len(missing)} of the {len(named)} requested members. "
+                f"No matching source material was included in this response for {shown}. "
+                "This describes the retrieved material, not proof that nothing exists in the dataset.")
+        if facts or missing:
+            res["coverage"] = {"requested": len(named), "covered": len(named) - len(missing) - len(facts), "missing_member_ids": missing,
                                "note": res["coverage_note"]}
     res["scope"] = describe(scope, store, ctx.route.get("standalone_question"))
     if res.get("sources_narrowed"):
