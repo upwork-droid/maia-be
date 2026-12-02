@@ -931,6 +931,18 @@ def test_a_kept_answer_is_the_same_question_on_the_same_data(c, monkeypatch):
     answer_cache.clear()
 
 
+def test_no_posts_on_a_platform_is_said_as_a_fact(st):
+    """Own posts asked on a platform where the data holds none of the member's: said as a fact with what it does hold, never "not
+    proof that nothing exists" ("what about his IG?", 2 Dec 2026). Expected from the tests' database."""
+    import psycopg as pg
+    held = {p for (p,) in pg.connect(URL).execute("SELECT DISTINCT platform FROM api.platform_posts_search WHERE member_id::text = %s", [AALTOLA]).fetchall()}
+    absent = next(p for p in ("TikTok", "YouTube", "Instagram", "X", "LinkedIn", "Facebook") if p not in held)
+    route = {**router.empty_route("q"), "query_type": "overview", "member_ids": [AALTOLA], "platform": [absent], "point_type": ["own_posts"]}
+    res = asyncio.run(R.retrieve(st, route, {}, R.ALL_SOURCES))
+    assert f"The data holds no {absent} posts by {st.by_id[AALTOLA]['name_en']}" in (res.get("coverage_note") or "")
+    assert "not proof" not in (res.get("coverage_note") or "")
+
+
 def test_fact_check_failure_never_breaks_the_answer(c):
     saved_check, saved_cj = verify.check, llm.complete_json
 
