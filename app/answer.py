@@ -2,7 +2,7 @@
 import re
 import unicodedata
 
-from . import config, llm, prompts
+from . import memory, config, llm, prompts
 from .shared import OWN_POST_WORDS, without_sources_line
 from .scope import describe_filters  # noqa: F401
 from .country import INST
@@ -113,12 +113,25 @@ def messages(question, history, route, res, context):
     if route.get("ambiguous"):
         system += "\n\nSome names were ambiguous: " + "; ".join(f"{k} -> {v}" for k, v in route["ambiguous"].items())
     msgs = [{"role": "system", "content": system}]
-    hist = history[-2 * config.MAX_HISTORY_TURNS:]
-    last = max((i for i, h in enumerate(hist) if h["role"] == "assistant"), default=-1)
-    for i, h in enumerate(hist):
-        # the latest answer whole (the panel sends up to 4,000 characters; cut at 1,500 the model lost the second half of the
-        # answer a follow-up asked about, 18 Nov), older ones shorter; the ids line under an answer is for the code (shared.py)
-        msgs.append({"role": h["role"], "content": without_sources_line(h["content"])[:4000 if i == last else 1500]})
+    last = max((i for i, h in enumerate(history) if h["role"] == "assistant"), default=-1)
+
+    recent = len(history) - 2 * memory.FULL_TURNS
+
+    def read(i, h):
+        # the latest answer whole (the panel sends up to 8,000 characters: at 4,000 a long brief's last sections were lost to a
+        # follow-up, 3 Dec 2026; cut at 1,500 the model lost the second half, 18 Nov), older ones shorter; a recent question whole
+        # (up to 4,000 characters), an older one's start (its memory repeats it); the ids line under an answer is for the code
+        # (shared.py). An older turn the panel sent as its compact memory (app/memory.py) goes in without its list
+        c = without_sources_line(h["content"])
+        if memory.is_memory(c):
+            return memory.without_list(c)
+        if h["role"] == "user":
+            return c if i >= recent else c[:300]
+        return c[:8000 if i == last else 1500]
+
+    # every turn, fitted to the budget as read here (measured on the whole texts before the cut, four long answers alone passed
+    # it and every older memory was dropped, 3 Dec 2026)
+    msgs += memory.fit([{"role": h["role"], "content": read(i, h)} for i, h in enumerate(history)], memory.ANSWER_CHARS)
     q = route.get("standalone_question") or question
     msgs.append({"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}" + (f"\n(Standalone: {q})" if q != question else "")})
     return msgs

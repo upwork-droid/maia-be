@@ -137,6 +137,13 @@ def main():
         else:
             check("MAIA closed to dashboard users: no tab, the chat refuses an eu-user", h.get("enabled") is False and r.status_code == 403,
                   f"health enabled={h.get('enabled')}, chat {r.status_code}")
+    if not a.open_to_users:
+        # MAIA's own role (eu-maia, 2 Dec 2026): a dashboard user who has it sees the tab and may ask
+        with httpx.Client(base_url=a.url, timeout=90, cookies={"__session": cookie(sec, ["eu-user", "eu-maia"])}) as u:
+            h = u.get("/api/health").json() if u.get("/api/health").status_code == 200 else {}
+            r = u.post("/api/chat", json={"question": "How many MEPs are there?"})
+            check("MAIA open to eu-maia: the tab shows and the chat answers", h.get("enabled") is True and r.status_code == 200,
+                  f"health enabled={h.get('enabled')}, chat {r.status_code}")
     failed = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} checks passed" + (f"; failed: {', '.join(failed)}" if failed else ""))
     sys.exit(1 if failed else 0)

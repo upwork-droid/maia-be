@@ -74,8 +74,8 @@ MAIA_ROLES = frozenset(r.lower() for r in re.split(r"[,;\s]+", os.environ.get("M
 PARTS_WORDS_MIN = int(os.environ.get("PARTS_WORDS_MIN", "35"))
 PARTS_START_BY_S = float(os.environ.get("PARTS_START_BY_S", "60"))
 TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25); answers must stay < 60 s, so little room above this
-MAX_QUESTION_CHARS = 1000
-MAX_HISTORY_TURNS = 6
+MAX_QUESTION_CHARS = 4000   # (was 1000: a long brief was refused outright; long questions are searched in parts, 3 Dec 2026)
+# no limit on a conversation's turns (was 12, before that 6): older turns come as compact memories within a size budget (app/memory.py)
 ANSWER_MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", "4000"))   # 700-word answers (27 Nov; was 2500 for 450)   # includes reasoning tokens on reasoning models
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "20"))
 

@@ -294,12 +294,24 @@ def route_and_retrieve(client, body):
 
 
 def panel_history(history):
-    """What the panel sends (panel.js): the last 12 messages; only the newest answer keeps its "[Sources of this answer …]" line
-    and only the two newest lists their "[Listed under this answer …]" lines."""
-    out, lists, latest = [], 0, True
-    for h in reversed(history[-12:]):
+    """What the panel sends (panel.js): every turn (no turn limit, 3 Dec 2026); the newest 4 answers whole, older ones as their compact memory
+    (maia-be app/memory.py, 2 Dec 2026); only the newest answer keeps its "[Sources of this answer …]" line and only the two newest
+    lists their "[Listed under this answer …]" lines (a memory followed by its list line sent without its own copy of the list)."""
+    from app import memory
+    out, lists, latest, back = [], 0, True, 0
+    for h in reversed(history):
         if h["role"] == "assistant":
+            back += 1
             c = h["content"]
+            if back > memory.FULL_TURNS and h.get("memory"):
+                i = c.rfind("[Listed under this answer")
+                keep = ("\n\n" + c[i:].split("\n\n[Sources of this answer")[0]) if i >= 0 and lists < 2 else ""
+                lists += i >= 0
+                latest = False
+                # a list kept as its line goes once: the memory then without its own copy (panel.js)
+                mem = {k: v for k, v in h["memory"].items() if not (keep and k in ("listed", "listed_ids"))}
+                out.append({"role": "assistant", "content": memory.text(mem) + keep})
+                continue
             s = c.rfind("[Sources of this answer")
             if s >= 0 and not latest:
                 c = c[:s].rstrip()
@@ -309,10 +321,10 @@ def panel_history(history):
                 if lists >= 2:
                     c = c[:j].rstrip()
                 lists += 1
-            h = {**h, "content": c}
-        out.append(h)
+            out.append({"role": "assistant", "content": c})
+        else:
+            out.append({"role": h["role"], "content": h["content"]})
     return out[::-1]
-
 
 def carry(chat, q, d):
     """After a turn, what the panel keeps for the next one (panel.js): the names, the focus, and the answer in the history with
@@ -332,10 +344,10 @@ def carry(chat, q, d):
     flagged = "; ".join(re.sub(r"[\[\]]", "", str(x.get("claim") or x))[:200]
                         for x in ((d.get("verification") or {}).get("unsupported") or [])[:5])
     chat["history"] += [{"role": "user", "content": q},
-                        {"role": "assistant", "content": answer[:4000]
+                        {"role": "assistant", "content": answer[:8000]   # as panel.js keeps it (3 Dec 2026)
                          + (f"\n\n[Points the source check could not verify: {flagged}]" if flagged else "")
                          + (f"\n\n[Listed under this answer, in order: {listed}]" if listed else "")
-                         + (f"\n\n[Sources of this answer: {earlier}]" if earlier else "")}]
+                         + (f"\n\n[Sources of this answer: {earlier}]" if earlier else ""), "memory": d.get("memory")}]
 
 
 def main_():

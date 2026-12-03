@@ -5,7 +5,7 @@ Rules first (no LLM call), then one LLM call with a strict JSON schema. Any fail
 import asyncio
 import inspect
 
-from . import llm
+from . import config, llm, memory
 from .country import fill
 from .shared import SOURCES, without_sources_line
 # the stages (app/route/): their word patterns and vocabulary, and their steps. Other modules import some of these from here
@@ -59,7 +59,16 @@ def _arr(enum=None):
     return {"type": "array", "items": item}
 
 
-def schema(enums):
+def _committee_name(committees):
+    """A committee's name: one of the data's committees, by the subject it deals with; a committee the data doesn't have stays as
+    written, so the answer can say there is none (a strict enum would force a wrong one)."""
+    if not committees:
+        return {"type": "string"}
+    return {"type": "string", "description": "The committee as the data names it, the one whose subject the question means: "
+            + "; ".join(committees) + ". A committee not among these: its name as written."}
+
+
+def schema(enums, committees=None):
     table = {
         "type": "object", "additionalProperties": False,
         "required": ["target", "metric", "group_by", "rank_by", "direction", "limit", "also_show", "with_total", "with_evidence"],
@@ -101,7 +110,7 @@ def schema(enums):
                                                             "area": _nullable({"type": "string"}),
                                                             "current": _nullable({"type": "boolean"})}}},
         "committees": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["name", "role"],
-                                                  "properties": {"name": {"type": "string"},
+                                                  "properties": {"name": _committee_name(committees),
                                                                  "role": {"type": "string", "enum": ["chair", "vice-chair", "member", "substitute", "any"]}}}},
         "evidence_type": _arr(),
         "tobacco_searched": _nullable({"type": "boolean"}),
@@ -172,6 +181,7 @@ Return JSON only. Fields:
   topic_search, even with no MEP named.
 - standalone_question: the question rewritten to stand alone, resolving pronouns and follow-ups from the history (in English).
   An earlier answer may end with "[Listed under this answer, in order: 1. …; 2. …]": the MEPs shown under it. When the question POINTS BACK to that list with a word like "these", "those", "them", "they", "of them", "the ones above", "all of them", "the fifth one", "the first three", "the others", set listed_ref instead of copying names: {which: all} for the whole list, {which: positions, positions: [5]} or [1, 2, 3] for places in it, {which: all_except, positions: [...]} for "the others"; the code takes the exact MEPs from the most recent list. Plain "the MEPs", "MEPs" or "members" does NOT point back: it means all MEPs (or the group the question names), so listed_ref = null. Write the question without the names ("… the MEPs listed above …"). Use listed_ref ONLY when such a "[Listed under this answer …]" line is in the history: without one there is no list to refer to, so listed_ref = null and the group is described again from the earlier question (its filters, evidence type, group …) in the fields and in the standalone question. Otherwise listed_ref = null.
+  Turns before the last three come as "Earlier in this conversation", each answer as a compact memory {question, understood, kind, about: {members, filters}, numbers, summary, listed}. When the question goes back to one of those turns ("go back to the Italy brief: which of those voted against?", "the MEPs from the first answer"), take whom from that memory: its "listed" names (or the "[Listed under this answer …]" line right after it) in member_names (or its filters, when it was about a group), listed_ref null; its numbers may be quoted as they are. A pointing word without such a reference ("those", "the second one") still means the newest "[Listed under this answer …]" list.
 - suggested_sources: tobacco (evidence + plenary), comment_cards, comments (raw), facts (SQL table), posts (the MEPs' OWN posts
   and who engages with them: <<own_post_platforms>>).
 - point_type (only when the question limits the KIND of material): evidence, plenary (speeches), praised / criticised / theme /
@@ -220,11 +230,13 @@ Return JSON only. Fields:
     {group_chair, "EPP"}; "who chairs the health committee" = {committee_chair, "Public Health"}. Always give the area as
     written, even if no such group or committee exists ("the chair of the space committee" = {committee_chair, "Space"}).
     current: true or null (the posts are this term's).
-  committees: [{name, role}] for committee membership: name = keywords of the committee's English name ("Public Health",
-    "Agriculture", "International Trade", "Environment"); role chair | vice-chair | member | substitute | any. A committee chair
-    named as a post goes in posts; "members of the ENVI committee" = committees [{"Environment", any}]. Only when the question
-    LIMITS who to a committee's members: asking WHETHER or WHICH of some MEPs sit on committees ("does any of them sit on a
-    committee that deals with taxation or health?") is a question about their committees (their facts), never a committee filter.
+  committees: [{name, role}] for committee membership: name = the committee as the data names it (the list is given with the
+    field), the one whose subject the question means, also when the question describes it by its subject ("the farming
+    committee" = Agriculture and Rural Development); role chair | vice-chair | member | substitute | any. A committee chair named
+    as a post goes in posts; "members of the ENVI committee" = committees [{"Environment, Climate and Food Safety (ENVI)",
+    any}]. Only when the question LIMITS who to a committee's members: asking WHETHER or WHICH of some MEPs sit on committees
+    ("is any of them on a committee that handles trade or farming?") is a question about their committees (their facts), never
+    a committee filter.
 - evidence_type: the KIND of tobacco evidence, when the question names one. The kinds in the data: "Meeting: tobacco company",
   "Meeting: tobacco/nicotine trade association", "Meeting: tobacco retailers association", "Meeting: front group (tobacco topic)",
   "Meeting: front group (other topic)", "Meeting: lobbying firm with a tobacco client", "Meeting: health / tobacco-control group",
@@ -367,7 +379,9 @@ Return JSON only. Fields:
   capability = how MAIA answers it: members_table (count, rank, list or average MEPs by the facts table's columns) |
   votes_table (how MEPs voted, counted or listed) | topic_counts (how many comments or own posts MENTION a topic, per group,
   platform or member: "who talks most about X") | material_search (find and summarise comments, posts or evidence) |
-  member_facts (facts about named MEPs).
+  member_facts (facts about named MEPs) | write (something written only from what the question's other asks find, with no
+  data of its own: "end with a line I can put in our briefing note", "close with a headline for all of this"; uses_previous
+  true). Summarising what some material says is a search of that material (material_search), never write.
   group_by = the grouping a table or count asks for (ep_group, member_state, party, platform, member, gender), else null.
   who_from = whom it is about, against the conversation: question (who THIS question names or describes, nobody from before:
   a new question, never a correction of the previous turn; "and the ECR group as a whole?" after one of its MEPs = the whole group; "now the other side: which MEPs have
@@ -453,17 +467,49 @@ def empty_route(question):
             "explain_listed_members": None, "topic_keywords": [], "asks": [], "vote_position": None, "vote_part": None, "by": "fallback"}
 
 
+def router_turns(history):
+    """Each turn as the router reads it, fitted to memory.ROUTER_CHARS measured on that (3 Dec 2026: measured on the whole texts,
+    long answers pushed every older memory out). The last three turns: a question whole, an answer's first 1,500 characters and the
+    members listed under it (all of them, so "the fifth one" works; cut at 2,500 characters a list over ~100 members was only
+    partly seen, 3 Dec 2026). Older turns: the question's start and the answer's memory (app/memory.py), or the start of an answer
+    saved before memories existed. -> (older, recent), each [{role, content}]"""
+    n, read = len(history), []
+    for k, h in enumerate(history):
+        c = without_sources_line(h.get("content") or "")   # the ids under an answer are for the code (shared.py)
+        recent = k >= n - 6
+        if recent and h.get("role") != "user":
+            i = c.rfind(LISTED)   # the members listed under an earlier answer (sent by the panel)
+            c = c[:1500] + ("\n" + c[i:] if i > 1500 else "")
+        elif not recent and h.get("role") == "user":
+            c = f"Q: {c[:300]}"
+        elif not recent and not memory.is_memory(c):
+            c = f"A (start): {c[:300]}"
+        read.append({"role": h.get("role"), "content": c, "recent": recent})
+    read = memory.fit(read, memory.ROUTER_CHARS)
+    return ([{"role": h["role"], "content": h["content"]} for h in read if not h["recent"]],
+            [{"role": h["role"], "content": h["content"]} for h in read if h["recent"]])
+
+
+def earlier_turns(older):
+    """The turns before the last three (router_turns), oldest first, as one compact block. A follow-up can go back to them ("the
+    Italy brief earlier")."""
+    lines = [h["content"] for h in older]
+    return ("Earlier in this conversation, oldest first (each answer as its compact memory: question, how it was read, whom it was "
+            "about, its numbers, its summary, the MEPs listed under it):\n" + "\n".join(lines)) if lines else ""
+
+
 async def llm_route(question, history, store, note=None):
     hints = [f"{store.by_id[m]['name_en']} ({store.by_id[m]['member_state_name']})" for m in store.find_in_text(question)][:8]
     msgs = [{"role": "system", "content": SYSTEM}]
-    for h in history[-6:]:   # the last three turns
-        c = without_sources_line(h["content"])   # the ids under an answer are for the code (shared.py)
-        i = c.rfind(LISTED)   # the members listed under an earlier answer (sent by the panel): kept whole, so "the fifth one" works
-        msgs.append({"role": h["role"], "content": c[:1500] + ("\n" + c[i:i + 2500] if i > 1500 else "")})
+    older, recent = router_turns(history)
+    earlier = earlier_turns(older)
+    if earlier:
+        msgs.append({"role": "system", "content": earlier})
+    msgs += recent   # the last three turns
     if note:
         msgs.append({"role": "system", "content": note})
     msgs.append({"role": "user", "content": f"Question: {question}\nMember-name hints found in the question: {hints or 'none'}"})
-    out = await llm.complete_json(msgs, schema(store.enums))
+    out = await llm.complete_json(msgs, schema(store.enums, getattr(store, "committee_names", None)))
     # tolerate replies that stray from the schema: unknown keys dropped, single values -> lists, missing -> defaults
     base = empty_route(question)
     real = unwire(store.enums)

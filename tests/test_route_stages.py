@@ -175,6 +175,18 @@ def an_ask(text, material="comments", capability="material_search", **kw):
             "uses_previous": False, "answerable": True, "why": None, **kw}
 
 
+def test_every_ask_is_kept_and_writing_needs_no_search(ask):
+    """No cap on the asks: the first six were kept and the rest dropped before any check, so the 7th ask of an eight-point brief
+    was never searched nor said to be missing (c-long-01, 3 Dec 2026). An ask written from the findings is answerable, needs no
+    material of its own, and never decides the route's kind of answer."""
+    from app.route import asks
+    eight = [an_ask(f"Made-up ask number {i}?", "comments" if i % 2 else "evidence") for i in range(1, 8)] + \
+            [an_ask("Give me one closing line summarising all of this.", "facts", "write", uses_previous=True)]
+    out = ask("A long brief with eight numbered asks", {"query_type": "topic_search", "asks": [an_ask("Write it first.", "facts", "write")] + eight})
+    assert len(out["asks"]) == 9 and all(a["answerable"] for a in out["asks"])
+    assert [asks.searched(a) for a in out["asks"]] == [False] + [True] * 7 + [False]
+
+
 def test_asks_are_checked_against_what_maia_can_do(ask):
     """The AI's "answerable" is never trusted for a capability or a grouping MAIA doesn't have (asks.SUPPORTED); its own "not
     answerable" stands, with its why."""
@@ -414,6 +426,26 @@ def test_own_words_come_from_the_reading(ask):
     # a reading without asks (recorded before them): the flag decides, as before
     out = ask("What do MEPs say about vaping?", {"query_type": "topic_search", "topic_keywords": ["vaping"], "own_words": True})
     assert out["own_words"] is True and out["point_type"] == ["evidence", "plenary", "own_posts"]
+
+
+def test_a_category_narrows_a_committee_but_is_a_named_members_answer(ask, st):
+    """The tobacco category is a filter on members a description finds (a committee) and the answer for a member named: "MEPs with
+    strong ties on the X committee" lost the category and listed everyone on it (c-brief-02, 3 Dec 2026)."""
+    full = "role IN ('member', 'chair', 'vice-chair')"   # a committee's members (store.resolve_who): substitutes only when asked for
+    row = st.q("SELECT c.committee, c.code, m.name_en, m.tobacco_seat FROM committees c JOIN members m USING (member_id) "
+               f"WHERE m.tobacco_seat LIKE 'Industry ties%' AND c.{full} AND c.committee IN (SELECT committee FROM committees "
+               f"WHERE {full} GROUP BY committee HAVING COUNT(DISTINCT member_id) > 1) LIMIT 1")[0]
+    on_it = {r["member_id"] for r in st.q(f"SELECT DISTINCT member_id FROM committees WHERE committee = ? AND {full}", [row["committee"]])}
+    assert len(on_it) > 1
+    q = "Which MEPs with this category sit on that committee?"
+    out = ask(q, {
+        "query_type": "count_rank", "sql_mode": "table", "about_tobacco": True, "table": table(metric="list"),
+        "tobacco_seat": [row["tobacco_seat"]], "committees": [{"name": f"{row['committee']} ({row['code']})", "role": "any"}],
+        "asks": [an_ask(q, "facts", "members_table", who_from="question")]})
+    assert out["tobacco_seat"] == [row["tobacco_seat"]] and out["member_ids"] and set(out["member_ids"]) <= on_it
+    out = ask(f"Does {row['name_en']} have ties to the tobacco industry?", {
+        "query_type": "tobacco_position", "member_names": [row["name_en"]], "tobacco_seat": [row["tobacco_seat"]]})
+    assert out["tobacco_seat"] == [] and len(out["member_ids"]) == 1
 
 
 def test_table_details_are_the_readings_fields(ask, st):

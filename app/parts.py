@@ -4,7 +4,7 @@ question type, one search, and "What was found does not show …" for the other 
 
   1. should_split: long (WORDS_MIN+ words), several questions, a numbered list, or an advice / strategy question. Short questions
      are never split, so they behave exactly as before.
-  2. split: one router-model call (strict JSON) -> at most MAX_PARTS standalone parts. A strategy question ("which MEPs should we
+  2. split: one router-model call (strict JSON) -> one standalone part per thing asked (no cap: 3 Dec 2026). A strategy question ("which MEPs should we
      approach?") becomes the background questions the data can answer: how they voted, their evidence, roles, what they post,
      what commenters say. MAIA still doesn't choose (the advice limit).
   3. each part goes through the normal router and search. A part that builds on an earlier one ("of those …") gets the earlier
@@ -24,9 +24,9 @@ from .answer import fixed_reply
 from .router import ADVICE
 
 WORDS_MIN = int(getattr(config, "PARTS_WORDS_MIN", 35))
-MAX_PARTS = 6   # (4 lost the extra asks of an eight-point request, c-long-01, 28 Nov)
 START_BY_S = float(getattr(config, "PARTS_START_BY_S", 60))
 LISTED = "[Listed under this answer, in order:"
+LIST_GROUP_MAX = 100   # a part's group handed on whole up to this size; larger (everyone, a big group): only who it found material for
 SEVERAL = re.compile(r"\?[^?]{8,}\?|\(\s*[1-9a-d]\s*\)|(?:^|\s)[1-4][.)]\s|;\s|\b(?:firstly|secondly|thirdly)\b|\bas well as\b.*\?", re.S | re.I)
 
 SPLIT_SYSTEM = """You split a user's question to a research chatbot about Members of the European Parliament into the separate
@@ -45,9 +45,10 @@ Rules:
   works", "who would a campaign hurt"): MAIA doesn't choose. Write instead the 2-4 BACKGROUND questions the data can answer that
   the user needs to decide themselves (for example how the MEPs concerned voted, their tobacco evidence, their roles or committees,
   what they say or post on the topic, how commenters react). Never write a part that asks MAIA to pick or rank people for a purpose.
-- At most 6 parts, in the order the user asked them. Asks that need the same data for the same MEPs go into ONE part ("their party,
+- Every part the user asked, in the order asked: never leave one out, however many there are. Asks that need the same data for the same MEPs go into ONE part ("their party,
   group and committees"; "how they voted on the two files"). Never add topics the user didn't ask about (strategy background
-  excepted). An instruction about the answer's form (a table, a word limit, a memo) is not a part.
+  excepted). An instruction about the answer's form (a table, a word limit, a memo) is not a part, nor is a request to write
+  something from the findings ("one sentence for a newsletter summarising this"): the answer writes it.
 Reply with JSON only."""
 
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["split", "parts"],
@@ -64,7 +65,7 @@ def should_split(question):
 
 
 async def split(question, history):
-    """-> the parts ([{question, uses_previous}], 2..MAX_PARTS) or [] (ask it as one question). A failed call = one question."""
+    """-> the parts ([{question, uses_previous}], 2 or more) or [] (ask it as one question). A failed call = one question."""
     recent = [h for h in history[-4:] if h.get("role") in ("user", "assistant")]
     conv = "\n".join(f"{h['role']}: {(h.get('content') or '')[:600]}" for h in recent)
     msgs = [{"role": "system", "content": SPLIT_SYSTEM},
@@ -73,15 +74,28 @@ async def split(question, history):
         out = await llm.complete_json(msgs, SCHEMA, name="parts")
     except Exception:   # noqa: BLE001 - the question is then answered as one
         return []
-    parts = [p for p in out.get("parts") or [] if (p.get("question") or "").strip()][:MAX_PARTS]
+    parts = [p for p in out.get("parts") or [] if (p.get("question") or "").strip()]
     if not out.get("split") or len(parts) < 2:
         return []
     parts[0]["uses_previous"] = False
     return parts
 
 
-def _listed(res):
-    names = "; ".join(f"{i}. {s['member']}" for i, s in enumerate(res.get("stakeholders") or [], 1))
+def _members_about(res, store):
+    """The members a part is about, as the list a later part's "those" points to: a table of members is its own list (a top 5 stays
+    those 5); otherwise the members its search found material for, then the rest of the group it searched. "Those MEPs" in the
+    committee part of a five-part brief on 14 MEPs got the 9 with Facebook posts found by the part before (c-brief-02, 3 Dec 2026)."""
+    out = [s["member"] for s in res.get("stakeholders") or []]
+    scope = res.get("scope_obj")
+    member_rows = any(r.get("name_en") or r.get("member") for r in (res.get("table") or {}).get("rows") or [])
+    if member_rows or scope is None or scope.ids is None or len(scope.ids) > LIST_GROUP_MAX:
+        return out
+    rest = [m["name_en"] for m in store.members if m["member_id"] in scope.ids and m["name_en"] not in out]
+    return out + rest
+
+
+def _listed(res, store):
+    names = "; ".join(f"{i}. {n}" for i, n in enumerate(_members_about(res, store), 1))
     return f"\n\n{LISTED} {names}]" if names else ""
 
 
@@ -107,12 +121,12 @@ async def run(parts, history, store, search, t0):
             for d in done[:i]:
                 if d["res"] is not None:
                     hist += [{"role": "user", "content": d["part"]["question"]},
-                             {"role": "assistant", "content": f"(answer to: {d['part']['question']})" + _listed(d["res"])}]
+                             {"role": "assistant", "content": f"(answer to: {d['part']['question']})" + _listed(d["res"], store)}]
             last = next((d for d in reversed(done[:i]) if d["rt"]), None)
             known = (last["rt"].get("known_names") if last else None) or {}
             pending = (last["rt"].get("pending_names") if last else None) or {}
             focus = (last["rt"].get("focus_members") if last else None) or []
-            done[i] = await one(i, hist[-2 * config.MAX_HISTORY_TURNS:], known, pending, focus)
+            done[i] = await one(i, hist, known, pending, focus)
         else:
             tasks[i] = asyncio.create_task(one(i, history, None, None, None))
     for i in range(len(parts)):

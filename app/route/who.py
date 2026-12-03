@@ -515,8 +515,11 @@ def seats(r):
     g = r.whole_too_field
     if g and OWNER.get(g) == "who" and out.get(g):
         out[g] = []   # "how many have strong ties, and how many were searched in all": the grouping gives both; its own filter left one row (h-num-02)
-    if out.get("member_ids") and out.get("tobacco_seat") and not out.get("listed_ref"):
+    described = set(r.who_ids or [])   # members a description found (committees, posts): a group the category narrows
+    if any(i not in described for i in out.get("member_ids") or []) and out.get("tobacco_seat") and not out.get("listed_ref"):
         # a named MEP's tobacco category is the answer, never a filter: "Does Erika Musterfrau have ties to the tobacco industry?" set
-        # tobacco_seat = strong + some, which removed Musterfrau herself ("No MEPs match", 27 Nov). The panel's own tick still applies
+        # tobacco_seat = strong + some, which removed Musterfrau herself ("No MEPs match", 27 Nov). The panel's own tick still applies.
+        # Only for MEPs named or discussed: "Italian MEPs with strong ties on the Public Health committee" lost "strong ties" and
+        # listed every Italian on it (c-brief-02, 3 Dec 2026)
         out["tobacco_seat"] = []
     return out

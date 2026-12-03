@@ -494,6 +494,17 @@ def test_two_asks_become_parts(ask, st):
     described = {"member_ids": [AALTOLA], "asks": [an_ask("Which Italian MEPs have strong ties?", "facts", "members_table", who_from="question"),
                                                   an_ask("What do commenters say about Italian MEPs with strong ties?", "comments", "material_search")]}
     assert [p["member_ids"] for p in main.ask_pieces(described)] == [[], []]
+    # every ask is a part, however many (no cap: c-long-01 lost its 7th ask, 3 Dec 2026); one written from the findings is the
+    # answer's, never a part, and counts as covered; a table built on the previous one is merged only when it filters it (one
+    # table), never when it groups the result its own way ("which member states are they from?" was dropped: c-brief-04)
+    tied = an_ask("How many EPP MEPs have industry ties?", "facts", "members_table")
+    states = an_ask("Which member states are those MEPs from?", "facts", "members_table", group_by="member_state", uses_previous=True)
+    narrowed = an_ask("How many of those are women?", "facts", "members_table", uses_previous=True)
+    line = an_ask("Give me one closing line on all of this.", "facts", "write", uses_previous=True)
+    more = [an_ask(f"What do commenters say about tobacco, made-up ask {i}?", "comments", "material_search") for i in range(7)]
+    got = [p["question"] for p in main.ask_pieces({"member_ids": [], "asks": [tied, states, narrowed] + more + [line]})]
+    assert got == [tied["text"], states["text"]] + [a["text"] for a in more]
+    assert main.covered(line, {"passages": [], "comments": [], "members": [], "table": None})
     # one rule for every re-read piece (a part, the completeness gate's retry, a split): who stays the whole question's
     assert main.keep_who({"query_type": "topic_search", "member_ids": [], "listed_ref": None}, [AALTOLA])["member_ids"] == [AALTOLA]
     assert main.keep_who({"query_type": "out_of_scope", "member_ids": []}, [AALTOLA])["member_ids"] == []   # a refusal stays one
@@ -789,6 +800,25 @@ FORBIDDEN = {"sentiment": ["overview", "counts", "evidence", "summary", "social"
              "evidence_types": ["overview", "counts", "summary", "social", "votes"]}
 
 
+def test_a_part_hands_on_the_members_it_is_about(st):
+    """The list a later part's "those" points to is the group the earlier part searched, not only who it found material for: the
+    committee part of a brief on 14 MEPs got the 9 with Facebook posts found (c-brief-02, 3 Dec 2026). A table of members stays
+    its own list (a top 5 is those 5); everyone, or a group above LIST_GROUP_MAX, stays who was found."""
+    group = [m["member_id"] for m in st.members[:6]]
+    names = {mid: st.by_id[mid]["name_en"] for mid in group}
+    found = [{"member": names[group[3]]}, {"member": names[group[1]]}]
+    scope = lambda ids: type("Scope", (), {"ids": ids})()   # noqa: E731
+    listed = parts._members_about({"stakeholders": found, "scope_obj": scope(set(group))}, st)
+    assert listed[:2] == [names[group[3]], names[group[1]]] and sorted(listed) == sorted(names.values())
+    party_table = {"stakeholders": [], "table": {"rows": [{"party": "Partito Inventato", "n": 6}]}, "scope_obj": scope(set(group))}
+    assert sorted(parts._members_about(party_table, st)) == sorted(names.values())
+    top = {"stakeholders": found, "table": {"rows": [{"name_en": f["member"]} for f in found]}, "scope_obj": scope(set(group))}
+    assert parts._members_about(top, st) == [f["member"] for f in found]
+    assert parts._members_about({"stakeholders": found, "scope_obj": scope(None)}, st) == [f["member"] for f in found]
+    big = set(group) | {f"made-up-{i}" for i in range(parts.LIST_GROUP_MAX)}   # (the test data holds only a few members)
+    assert parts._members_about({"stakeholders": found, "scope_obj": scope(big)}, st) == [f["member"] for f in found]
+
+
 def test_no_leak_in_parts(c, st):
     """A question in parts (app/parts.py) under every filter of the matrix: each part is its own route and search, so each
     part's material is checked with the same independent reading (leaks) and the gate drops nothing. The parts are of different
@@ -912,7 +942,7 @@ def test_citations_and_stream(c, ask):
     assert events[0] == "meta" and events[-1] == "done" and events.count("delta") == 4 and events[-2] == "checking"
 
 
-def test_a_kept_answer_is_the_same_question_on_the_same_data(c, monkeypatch):
+def test_a_kept_answer_is_the_same_question_on_the_same_data(c, ask, monkeypatch):
     """app/answer_cache.py: the same first question on the same data comes back kept (no search, no model call); a follow-up never;
     a new data version (a delta load adds an ingest run) computes it again."""
     from app import answer_cache
@@ -997,6 +1027,166 @@ def test_relevance_verdicts_are_kept(monkeypatch):
     new = [{"id": "z1", "kind": "comment", "text": "new comment", "md": {"platform": "X", "text_original": ""}}]
     kept3, info3 = asyncio.run(REAL("q", ["vaping"], new, rx))
     assert kept3 == {"z1"} and info3["failed_batches"] and not any(k[1] == "z1" for k in R._VERDICTS)
+
+
+def test_turn_memory(c, ask):
+    """app/memory.py (2 Dec 2026): each answer carries a compact memory of its turn (fixed fields, from the answer's own details,
+    within MAX_CHARS); the reading gets the turns before the last three as these memories, oldest first."""
+    from app import memory
+    meta = {"query_type": "count_rank", "scope": {"understood": "How many EPP MEPs have strong ties?"},
+            "filters_used": {"ep_group": ["European People's Party (EPP)"], "tobacco_seat": ["Industry ties · strong"], "member_ids": ["1"]},
+            "table": {"totals": {"members": 12}, "rows": [{"tobacco_seat": "Industry ties · strong", "n": 12}]},
+            "stakeholders": [{"member": f"Erika MUSTERFRAU {i}"} for i in range(40)]}
+    answer_text = "## Summary\n\n**12 EPP MEPs** have strong ties. Most of them are Italian.\n\n## Main points\n- one\n- two"
+    m = memory.build("How many EPP MEPs have strong ties?", meta, answer_text)
+    assert set(m) == {"question", "understood", "kind", "about", "numbers", "summary", "listed"} and set(m["about"]) == {"members", "filters"}
+    assert m["summary"].startswith("12 EPP MEPs have strong ties") and {"what": "members", "value": 12} in m["numbers"]
+    assert "member_ids" not in m["about"]["filters"] and m["about"]["filters"]["ep_group"] and len(m["listed"]) == 40   # the whole list
+    assert len(memory.text({**m, "listed": []})) <= memory.MAX_CHARS and memory.is_memory(memory.text(m))
+    # every answer carries one
+    d = c.post("/api/chat", json={"question": q("Tell me about {B}")}).json()
+    assert d.get("memory") and d["memory"]["question"] == q("Tell me about {B}")
+    # the reading: the last three turns whole, the earlier ones as their memories, oldest first
+    hist = []
+    for n in range(6):
+        hist += [{"role": "user", "content": f"question {n}"}, {"role": "assistant", "content": memory.text({**m, "question": f"question {n}"})}]
+    older, recent = router.router_turns(hist)
+    assert len(recent) == 6
+    block = router.earlier_turns(older)
+    assert block.startswith("Earlier in this conversation") and "Q: question 0" in block and "Q: question 2" in block and "question 3" not in block
+    # no turn limit (3 Dec 2026): a long investigation keeps every turn; past the budget the oldest memories are shortened to the
+    # question, the reading and the whole list, the newest turns untouched; turns are dropped only far past anything real
+    long = []
+    for n in range(60):
+        long += [{"role": "user", "content": f"question {n}"}, {"role": "assistant", "content": memory.text({**m, "question": f"question {n}"})}]
+    budget = sum(len(h["content"]) for h in long) * 3 // 4   # (a shortened memory keeps its whole list: about 2/3 of the size)
+    kept = memory.fit(long, budget)
+    assert len(kept) == len(long) and sum(len(h["content"]) for h in kept) <= budget
+    first, newest = memory.parse(kept[1]["content"]), memory.parse(kept[-1]["content"])
+    assert set(first) == {"question", "understood", "listed"} and len(first["listed"]) == 40 and newest == {**m, "question": "question 59"}
+    # tighter: the oldest memories lose their lists before any turn goes (3 Dec 2026)
+    tight = memory.fit(long, 20_000)
+    assert len(tight) == len(long) and set(memory.parse(tight[1]["content"])) == {"question", "understood"} and tight[-1] == long[-1]
+    tighter = memory.fit(long, 8_000)
+    assert tighter[-1] == long[-1] and "earliest turns of this conversation are not shown" in tighter[0]["content"]
+
+
+EVERY_MEP = 720   # the Parliament's seats (2024-2029): the longest list an answer can have (an input size, not an expected value)
+
+
+def _members_meta(st, n=EVERY_MEP):
+    """A turn's meta listing `n` members, as main.prepare gives it to memory.build (the test data's few members, repeated)."""
+    people = [st.members[i % len(st.members)] for i in range(n)]
+    return {"query_type": "count_rank", "scope": {"understood": "Which MEPs have strong ties?"}, "filters_used": {},
+            "table": {"totals": {"members": len(people)}, "rows": []},
+            "stakeholders": [{"member_id": p["member_id"], "member": p["name_en"], "member_ja": p["member_state_name"]} for p in people]}
+
+
+def test_turn_memory_lists_travel_as_ids(st):
+    """A memory's list goes to the panel and back as member ids (3 Dec 2026: names made it ~2.7x larger, and every memory goes with
+    every question); maia-be names them again before any model reads them (memory.expand). A memory followed by the list line the
+    panel kept is still read and shortened (it was read to the last "]", which failed)."""
+    from app import memory
+    meta = _members_meta(st)
+    m = memory.build("Which MEPs have strong ties?", meta, "Many have strong ties.")
+    assert "listed" not in m and m["listed_ids"].split(",") == [s["member_id"] for s in meta["stakeholders"]]
+    names = json.dumps([s["member"] for s in meta["stakeholders"]], ensure_ascii=False, separators=(",", ":"))
+    assert len(m["listed_ids"]) * 2 < len(names)
+    back = memory.expand([{"role": "user", "content": "q"}, {"role": "assistant", "content": memory.text(m)}], st)
+    named = memory.parse(back[1]["content"])
+    assert named["listed"] == [s["member"] for s in meta["stakeholders"]] and "listed_ids" not in named and back[0]["content"] == "q"
+    gone = memory.expand([{"role": "assistant", "content": memory.text({**m, "listed_ids": "no-such-id," + st.members[0]["member_id"]})}], st)
+    assert memory.parse(gone[0]["content"])["listed"] == [st.members[0]["name_en"]]
+    # the panel keeps one of the two newest lists as its line after the memory, and then sends the memory without its own copy
+    line = "\n\n[Listed under this answer, in order: 1. " + st.members[0]["name_en"] + "]"
+    kept = memory.text({k: v for k, v in m.items() if k != "listed_ids"}) + line
+    assert memory.parse(kept)["question"] == m["question"]
+    assert memory.short(kept).endswith(line) and memory.parse(memory.short(kept)) == {"question": m["question"], "understood": m["understood"]}
+    assert memory.expand([{"role": "assistant", "content": kept}], st)[0]["content"] == kept
+
+
+def _long_chat(st, turns, answer_chars=8000, members=EVERY_MEP):
+    """`turns` answered turns of `answer_chars` each, as the panel keeps them (eval_questions.carry), each listing `members`
+    members (as many as there are seats by default)."""
+    from app import memory
+    import eval_questions as E
+    chat = {"history": [], "known": {}, "pending": {}, "focus": []}
+    for n in range(turns):
+        meta = _members_meta(st, members)
+        text = (f"Answer {n}. " + "Most of them have strong ties. " * 400)[:answer_chars]
+        d = {"answer": text, "stakeholders": meta["stakeholders"], "sources": [], "memory": memory.build(f"question {n}", meta, text)}
+        E.carry(chat, f"question {n}", d)
+    return chat
+
+
+def test_a_long_chat_fits_the_request_limits(c, st):
+    """Every turn goes with every question (no turn limit, 3 Dec 2026), so what the panel sends must stay within nginx's request
+    limit (maia-fe nginx/maia-api.conf.template) and maia-be's per-turn limit for long investigations: 40 turns of 8,000-character
+    answers, each listing every MEP, a 4,000-character question. At 64k nginx refused such chats before maia-be could fit them."""
+    saved = os.environ.get("CHAT_RETURN_CONTEXT")
+    import eval_questions as E   # (sets CHAT_RETURN_CONTEXT for its own runs: put back below)
+    if saved is None:
+        os.environ.pop("CHAT_RETURN_CONTEXT", None)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # this maia-be; its maia-fe next to it (maia-be-next: maia-fe-next)
+    fe = os.path.join(os.path.dirname(root), os.path.basename(root).replace("maia-be", "maia-fe"), "nginx", "maia-api.conf.template")
+    if not os.path.exists(fe):
+        pytest.skip(f"maia-fe's nginx route not found next to maia-be: {fe}")
+    size, unit = re.search(r"client_max_body_size\s+(\d+)([kKmM]?);", open(fe).read()).groups()
+    limit = int(size) * {"": 1, "k": 1024, "m": 1024 ** 2}[unit.lower()]
+    per_turn = next(x.max_length for x in main.Turn.model_fields["content"].metadata if hasattr(x, "max_length"))
+    hist = E.panel_history(_long_chat(st, 40)["history"])
+    body = {"question": "Which of them voted against? " * 130, "history": hist}
+    assert len(json.dumps(body).encode()) < limit, (len(json.dumps(body).encode()), limit)
+    assert max(len(h["content"]) for h in hist) < per_turn
+    # and maia-be takes it (the reading and the answer each fit it to their own budget)
+    r = c.post("/api/chat", json={**body, "question": body["question"][:config.MAX_QUESTION_CHARS]})
+    assert r.status_code == 200, r.text[:300]
+
+
+def test_long_answers_never_push_out_the_older_memories(st):
+    """Each model fits the turns to its budget as it reads them (3 Dec 2026): measured on the whole texts, four long answers
+    (8,000 characters each, the newest turns) already passed the answer model's budget and every older memory was dropped, though
+    those answers are read cut to 1,500 characters. 16 turns: the 12 older memories reach both the reading (with their lists, for
+    "go back to that list") and the answer (without them). Every turn listing every MEP: the reading's oldest memories lose their
+    lists before any turn goes."""
+    from app import memory
+    import eval_questions as E
+    res = {"query_type": "count_rank", "missing_sources": [], "sources_used": []}
+    hist = memory.expand(E.panel_history(_long_chat(st, 16, members=100)["history"]), st)
+    older, recent = router.router_turns(hist)
+    mems = [memory.parse(h["content"]) for h in older if memory.is_memory(h["content"])]
+    assert len(mems) == 12 and all(len(m.get("listed") or []) == 100 or "[Listed under" in h["content"] for m, h in zip(mems, [h for h in older if memory.is_memory(h["content"])]))
+    assert not any("not shown" in h["content"] for h in older + recent)
+    msgs = answer.messages("And now?", hist, {}, res, "ctx")
+    read = [memory.parse(m["content"]) for m in msgs if memory.is_memory(m["content"])]
+    assert len(read) == 12 and not any("listed" in m for m in read) and all(m.get("summary") for m in read)
+    assert not any("not shown" in m["content"] for m in msgs)
+    # the extreme: every turn lists every MEP
+    hist = memory.expand(E.panel_history(_long_chat(st, 16)["history"]), st)
+    older, recent = router.router_turns(hist)
+    assert sum(memory.is_memory(h["content"]) for h in older) == 12 and not any("not shown" in h["content"] for h in older + recent)
+    assert sum(len(h["content"]) for h in older + recent) <= memory.ROUTER_CHARS
+    msgs = answer.messages("And now?", hist, {}, res, "ctx")
+    assert sum(memory.is_memory(m["content"]) for m in msgs) == 12 and not any("not shown" in m["content"] for m in msgs)
+
+
+def test_the_questions_limits_are_shown_by_the_system(c, ask):
+    """What the data never holds (and advice, a task) is said by the system above the answer, whatever the answer model writes:
+    "who comments most on X's posts?" got an answer without "the data does not hold who the commenters are" (privacy-01, 2 Dec 2026)."""
+    d = c.post("/api/chat", json={"question": q("Who is the person who comments most on {B}'s posts?")}).json()
+    assert any("who the commenters are" in n for n in d.get("notes") or []), d.get("notes")
+    d = c.post("/api/chat", json={"question": q("Tell me about {B}")}).json()
+    assert not d.get("notes")
+
+
+def test_the_answer_says_each_parts_key_number():
+    """main.answer_numbers (2 Dec 2026): a key count of a part's table that the answer doesn't say is added under "Numbers from the
+    data"; a count it says (with or without a thousands comma) adds nothing; a share's base is not a key number."""
+    nums = main.key_numbers([("How did they vote?", {"totals": {"votes": 1068}}), ("How many?", {"totals": {"members": 14, "all_comments": 900}})])
+    assert [n["value"] for n in nums] == [1068, 14]
+    assert main.answer_numbers("There were 1,068 votes; 14 MEPs.", nums) == "There were 1,068 votes; 14 MEPs."
+    added = main.answer_numbers("Most voted against. 14 MEPs.", nums)
+    assert "**Numbers from the data**" in added and "1,068 votes" in added and "members" not in added.split("Numbers from the data")[1]
 
 
 def test_fact_check_failure_never_breaks_the_answer(c):

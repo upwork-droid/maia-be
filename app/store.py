@@ -508,6 +508,10 @@ class Store:
             "gender": self.distinct("gender"),
             "tobacco_seat": self.distinct("tobacco_seat"),
         }
+        # the committees as the data names them, with their codes: the router picks from these (router.schema), so a question's
+        # "taxation" committee is read as the data's "Tax Matters" instead of a name that matches nothing (c-brief-02, 3 Dec 2026)
+        self.committee_names = [f"{r['committee']} ({r['code']})" if r["code"] else r["committee"] for r in self.q(
+            "SELECT committee, MAX(code) AS code FROM committees WHERE committee IS NOT NULL GROUP BY committee ORDER BY committee")]
         self.enums["prefecture"], self.enums["region"] = self.enums["member_state"], []   # KAI's words (see above)
         self.embedder = Embedder()
 

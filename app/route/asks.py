@@ -9,14 +9,16 @@ A recorded reading without `asks` (or the fallback route) has none: every later 
 from .reading import Fields
 
 MATERIALS = ("votes", "comments", "own_posts", "own_words", "evidence", "facts")   # what an ask's answer is made of
-CAPABILITIES = ("members_table", "votes_table", "topic_counts", "material_search", "member_facts")   # the schema's words
+CAPABILITIES = ("members_table", "votes_table", "topic_counts", "material_search", "member_facts", "write")   # the schema's words
 GROUPINGS = ("ep_group", "member_state", "party", "platform", "member", "gender")                    # the schema's words
 # whom an ask is about, against the conversation (group 6, 1 Dec 2026): who the question itself names or describes, the member(s)
 # being discussed, the list on screen (whole or some of it), or the rest of a group (not on the list, not the member discussed).
 # Readings recorded before it have refers_to_list (none / all / some / rest), mapped here
 WHO_FROM = ("question", "conversation", "list_all", "list_some", "rest")
 OLD_REFERS = {"none": None, "all": "list_all", "some": "list_some", "rest": "rest"}
-MAX_ASKS = 6   # as parts.MAX_PARTS: more asks than that are not searched one by one
+# No cap on the number of asks (3 Dec 2026): the first six were kept and the rest dropped before any check, so "which EP group do
+# most of them belong to?", the 7th ask of an eight-point brief, was never searched nor said to be missing (c-long-01). Each ask
+# is searched in its own part; what time leaves unsearched is said (parts.run)
 
 # What MAIA can do: each capability -> the materials it answers from and the groupings it can split by (None = no grouping;
 # a capability whose "group_by" is None is a search, which has no grouping: the reading's is dropped, never refused). The one
@@ -29,9 +31,12 @@ SUPPORTED = {
     "topic_counts": {"materials": {"comments", "own_posts"}, "group_by": {None, "ep_group", "member_state", "party", "platform", "member"}},
     "material_search": {"materials": set(MATERIALS), "group_by": None},
     "member_facts": {"materials": set(MATERIALS), "group_by": None},
+    # written from what the other asks found ("one sentence for a newsletter summarising this"): no search of its own (3 Dec 2026:
+    # read as a facts search, it took a part). Writing posts, messages or campaigns stays a limit (limits.reading)
+    "write": {"materials": set(MATERIALS), "group_by": None},
 }
 WORDS = {"members_table": "count or rank members", "votes_table": "count votes", "topic_counts": "count the comments or posts on a topic",
-         "material_search": "search", "member_facts": "look up member facts"}
+         "material_search": "search", "member_facts": "look up member facts", "write": "write from the findings"}
 GROUP_WORDS = {"ep_group": "EP group", "member_state": "member state", "party": "national party", "platform": "platform",
                "member": "member", "gender": "gender"}
 MATERIAL_WORDS = {"votes": "votes", "comments": "comments", "own_posts": "own posts", "own_words": "what the MEPs themselves said",
@@ -74,6 +79,11 @@ def checked(ask, n, question):
             "who_from": who_from, "uses_previous": bool(a.get("uses_previous")) and n > 0, "answerable": answerable, "why": why}
 
 
+def searched(ask):
+    """An ask that needs material of its own: answerable, and not written from what the others found."""
+    return ask["answerable"] and ask["capability"] != "write"
+
+
 # ---------------------------------------------------------------- the stage's step (router.STEPS)
 
 def reading(r):
@@ -81,15 +91,15 @@ def reading(r):
     answerable ask is: its material and capability (the material and the kind of answer: material.own_posts, shape.kind,
     shape.votes), a topic count (shape builds its table), and whom the first ask is about (who_from: who decides it)."""
     out = Fields("asks", r.out)
-    asks = [checked(a, n, out["standalone_question"] or r.question) for n, a in enumerate((out.get("asks") or [])[:MAX_ASKS])]
+    asks = [checked(a, n, out["standalone_question"] or r.question) for n, a in enumerate(out.get("asks") or [])]
     for a in asks:
         if a["capability"] == "topic_counts" and a["answerable"] and not out.get("topic_keywords"):
             # no topic words to count (a tobacco question carries tobacco as a flag, not as words): the material is searched
             # instead, never refused (the same fallback as above)
             a["capability"], a["group_by"] = "material_search", None
     out["asks"] = asks
-    first = next((a for a in asks if a["answerable"]), None)
-    r.ask, r.ask_materials = first, {a["material"] for a in asks if a["answerable"] and a["material"]}
+    first = next((a for a in asks if searched(a)), None)
+    r.ask, r.ask_materials = first, {a["material"] for a in asks if searched(a) and a["material"]}
     r.count_ask = first if first and first["capability"] == "topic_counts" else None
     r.who_from = asks[0]["who_from"] if asks else None
     r.rest = r.who_from == "rest"

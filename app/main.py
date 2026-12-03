@@ -22,8 +22,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import answer, answer_cache, auth, config, parts, prompts, quotes, retriever, router, usage_store, verify
-from .route.asks import MATERIAL_WORDS
+from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes, retriever, router, usage_store, verify
+from .route.asks import MATERIAL_WORDS, searched
 from .scope import kind_of
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
 from .store import Store
@@ -115,7 +115,9 @@ def may_use_maia(u):
 
 class Turn(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(max_length=30000)   # an answer + the whole list of members under it
+    # an answer (the panel keeps 8,000 characters) + the whole list of members under it (~30 characters a member: every MEP is
+    # ~22,000) + its source ids. At 30,000 an answer listing every MEP could be refused (3 Dec 2026); this only guards against abuse
+    content: str = Field(max_length=100_000)
 
 
 class Filters(BaseModel):
@@ -196,7 +198,9 @@ async def prepare(body: ChatIn, trace=None):
     store = STATE["store"]
     if not config.CHAT_MODEL:
         raise HTTPException(500, "No chat model set (CHAT_MODEL or OPENAI_CHAT_MODEL)")
-    history = [h.model_dump() for h in body.history][-2 * config.MAX_HISTORY_TURNS:]
+    # every turn (no turn limit), each memory's list named again (app/memory.py). Each model fits the turns to its own budget, as it
+    # reads them (router.router_turns, answer.messages)
+    history = memory.expand([h.model_dump() for h in body.history], store)
     timings = {}
     t0 = time.perf_counter()
     ticked = body.sources if body.sources != "auto" else "auto"
@@ -270,6 +274,8 @@ async def prepare(body: ChatIn, trace=None):
     context, sources = prompts.build_context(res, STATE["people_index"])
     meta = {
         "request_id": uuid.uuid4().hex[:16],   # ties a "Missed something?" report to this answer
+        "notes": shown_limits(rt.get("limits")),   # the question's own limits, shown above the answer by the panel (2 Dec 2026)
+        "key_numbers": key_numbers([(None, res.get("table"))]),
         "query_type": res["query_type"], "router": rt.get("by"), "sources_used": res["sources_used"],
         "suggested_sources": res["suggested_sources"], "missing_sources": res["missing_sources"],
         "standalone_question": rt.get("standalone_question"), "filters_used": {k: v for k, v in res["filters_used"].items() if v not in (None, [])},
@@ -295,6 +301,45 @@ async def prepare(body: ChatIn, trace=None):
     return meta, fixed, msgs, t0
 
 
+def key_numbers(tables):
+    """The totals the answer stands on: each table's (a part's) totals, as [{part, what, value}]. answer_numbers() makes sure the
+    answer says them (2 Dec 2026)."""
+    out = []
+    for part, t in tables:
+        for k, v in ((t or {}).get("totals") or {}).items():
+            # (the counts an answer stands on; not a share's base, "all_comments", nor a topic count's mentions, which its rows give)
+            if k in ("members", "votes", "records") and isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                out.append({"part": part, "what": k, "value": v})
+    return out[:12]
+
+
+def answer_numbers(text, nums):
+    """The text, with a short "Numbers from the data" list for any key number it doesn't say: a long answer over several parts
+    dropped a part's count (68 votes, 104 votes, 373 members: c-brief-01, c-brief-04, c-long-01, 2 Dec 2026). Deterministic,
+    from the tables' own totals; the answer is otherwise untouched."""
+    said = lambda v: any(re.search(rf"(?<![\d.,]){re.escape(x)}(?![\d])", text or "") for x in {f"{v:,}", str(v)})   # noqa: E731
+    missing = [n for n in nums or [] if not said(n["value"])]
+    if not missing:
+        return text
+    def label(part):   # the part's question, cut at a word: "…on a committee dealing with tax: 2 members" read as a wrong fact (3 Dec 2026)
+        part = (part or "Total").strip().rstrip("?")
+        return part if len(part) <= 90 else part[:90].rsplit(" ", 1)[0].rstrip(",;:") + " …"
+    lines = [f"- {label(n['part'])}: {n['value']:,} {n['what']}" for n in missing]
+    return (text or "").rstrip() + "\n\n**Numbers from the data**\n" + "\n".join(lines)
+
+
+def shown_limits(limits):
+    """The question's own limits (router: advice, a task, what the data never holds, own posts on a platform), as the panel shows
+    them above the answer: said by the system, not left to the answer model, which dropped "the data does not hold who the
+    commenters are" (privacy-01) and "MAIA doesn't pick targets" (s-x05) (2 Dec 2026). Each once, as a sentence."""
+    out = []
+    for x in limits or []:
+        x = (x or "").strip()
+        if x and x not in out:
+            out.append(x)
+    return [x[0].upper() + x[1:] + ("" if x.endswith(".") else ".") for x in out][:4]
+
+
 def keep_who(rt2, ids):
     """A part, a retried ask or a piece of a split question decides its material, never who: the members the whole question was
     read to be about stay its members (the list on screen, the member discussed, the rest of a group). Re-read from its own text
@@ -318,12 +363,14 @@ def carried_who(rt):
 def ask_pieces(rt):
     """The parts a route's asks make (main.prepare): two or more answerable asks with different material, or one that works on an
     earlier ask's result. -> [{question, uses_previous, asks: [the ask]}], or [] (one search answers it, as before)."""
-    asks = [a for a in rt.get("asks") or [] if a["answerable"]]
+    asks = [a for a in rt.get("asks") or [] if searched(a)]   # (an ask written from the findings is the answer's: no part)
     # an ask that counts or filters the facts table over the previous ask's table ("of the MEPs who voted against, how many have
     # strong ties?") is a filter on that same table, which the route already has with both: searched apart, each part lost half
-    # (router_cases votes, 1 Dec 2026). Never a part of its own
+    # (router_cases votes, 1 Dec 2026). Never a part of its own. One that GROUPS them its own way ("which member states are they
+    # from?", "which EP group do most of them belong to?") is another table: merged, it was dropped (c-brief-04, c-long-01, 3 Dec)
     asks = [a for i, a in enumerate(asks) if not (i and a["uses_previous"] and a["material"] == "facts" and a["capability"] == "members_table"
-                                                   and asks[i - 1]["capability"] in ("votes_table", "members_table"))]
+                                                   and asks[i - 1]["capability"] in ("votes_table", "members_table")
+                                                   and a["group_by"] in (None, asks[i - 1]["group_by"]))]
     if len(asks) < 2 or (len({a["material"] for a in asks}) < 2 and not any(a["uses_previous"] for a in asks[1:])):
         return []
     # the parts split the material, never who: the members the whole question was read to be about (the list on screen, the member
@@ -332,7 +379,7 @@ def ask_pieces(rt):
     # listed ones with strong ties (s-x05, 2 Dec 2026)
     ids = carried_who(rt)
     return [{"question": a["text"], "uses_previous": bool(a["uses_previous"]) and i > 0, "asks": [a],
-             "member_ids": ids if ids and not (a["uses_previous"] and i > 0) else []} for i, a in enumerate(asks[:parts.MAX_PARTS])]
+             "member_ids": ids if ids and not (a["uses_previous"] and i > 0) else []} for i, a in enumerate(asks)]
 
 
 def blocks_split(rt, question):
@@ -362,6 +409,8 @@ def covered(ask, res):
     t = res.get("table") or {}
     rows = bool(t.get("rows"))
     members = res.get("members") or []
+    if ask["capability"] == "write":
+        return True   # written from what the other asks found
     if ask["capability"] == "topic_counts":
         return t.get("target") == "topic_mentions" and rows
     return {"votes": lambda: (t.get("target") == "votes" and rows) or any(m["md"].get("votes") for m in members),
@@ -481,6 +530,8 @@ def parts_answer(body, question, pieces, results, history, store, timings, t0, t
     focus = list(dict.fromkeys(i for r in ran for i in (r["rt"].get("focus_members") or [])))
     meta = {
         "request_id": uuid.uuid4().hex[:16], "query_type": "parts", "router": "parts", "sources_used": mres["sources_used"],
+        "notes": shown_limits(([router.LIMIT_ADVICE] if router.ADVICE.search(question) else []) + [x for r in ran for x in (r["rt"].get("limits") or [])]),
+        "key_numbers": key_numbers([(r["part"]["question"], (r["res"] or {}).get("table")) for r in ran if r["res"] and not r["fixed"]]),
         "suggested_sources": mres["suggested_sources"], "missing_sources": [], "standalone_question": question,
         "filters_used": {k: v for k, v in ((first["res"] or {}).get("filters_used") or {}).items() if v not in (None, [])} if first else {},
         "sources": sources, "table": next((r["res"].get("table") for r in ran if r["res"] and r["res"].get("table") and not r["fixed"]), None),
@@ -542,11 +593,14 @@ async def chat(body: ChatIn, request: Request):
     else:
         text, verification = await verify.check_and_repair(text, msgs)   # check and correct exact flagged sentences before delivery
     meta["timings_ms"]["verify"] = round((time.perf_counter() - t2) * 1000)
+    if not fixed:
+        text = answer_numbers(text, meta.get("key_numbers"))
     out = {"answer": text, "answer_labeled": prompts.label_citations(text, meta["sources"]), "citations_used": used, **for_viewer(meta, request),
            "unverified_quotes": [] if fixed else quotes.unverified_quotes(text, verify.source_material(msgs)),
            "verification": verification, "cut_off": cut_off}
     if not fixed and out.get("stakeholders"):   # the MEPs the answer names first (answer.named_first), as the stream's done event
         out["stakeholders"] = answer.named_first(text, out["stakeholders"])
+    out["memory"] = memory.build(body.question, {**meta, "stakeholders": out.get("stakeholders") or []}, text)   # (app/memory.py)
     if os.environ.get("CHAT_RETURN_CONTEXT") == "1":   # tests only (the eval's faithfulness judge): exactly what the answer model read
         out["context"] = "\n\n".join(m["content"] for m in msgs or [])
     return out
@@ -662,6 +716,11 @@ async def chat_stream(body: ChatIn, request: Request):
                     yield sse("replace", {"text": written})
                 if verification and verification["unsupported"]:
                     log.info("verify req=%s: %d unsupported", meta["request_id"], len(verification["unsupported"]))
+            if not fixed:
+                completed = answer_numbers(written, meta.get("key_numbers"))
+                if completed != written:
+                    written = completed
+                    yield sse("replace", {"text": written})
             unverified = [] if fixed else quotes.unverified_quotes(written, verify.source_material(msgs))
             outcome = ("asked which member" if meta.get("confirm") else "fixed reply" if fixed else "cut off" if cut_off
                        else "answered, source check not finished" if verification and verification.get("checked") is False else "answered")
@@ -670,7 +729,7 @@ async def chat_stream(body: ChatIn, request: Request):
             # the sources table, the MEPs the answer names first (answer.named_first): the panel replaces the meta event's order
             stake = meta.get("stakeholders") if fixed else answer.named_first(written, meta.get("stakeholders"))
             done = {"citations_used": used, "unverified_quotes": unverified, "verification": verification, "cut_off": cut_off,
-                    "stakeholders": stake,
+                    "stakeholders": stake, "memory": memory.build(body.question, {**meta, "stakeholders": stake}, written),
                     "timings_ms": {**meta["timings_ms"], "answer": t_answer, "verify": (verification or {}).get("ms", 0),
                                    "total": round((time.perf_counter() - t0) * 1000)}}
             if outcome == "answered" and ckey:   # kept only when fully answered and checked (app/answer_cache.py)
