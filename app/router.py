@@ -310,7 +310,10 @@ Return JSON only. Fields:
   "How many MEPs met tobacco companies" = target evidence, metric count, evidence_type ["meeting tobacco company"].
   with_total = true when the question wants the part AND the whole it is part of ("how many EPP MEPs have strong ties, and how
   many are there in all?", "what share of Italian MEPs have strong ties", "out of all Polish MEPs, how many …"): metric count,
-  the filters as asked; the system shows the part beside the whole. Else false (a share is never metric avg).
+  the filters as asked; the system shows the part beside the whole. The whole can be any group the question describes, named
+  first or last, also the MEPs searched for tobacco ties ("how many Spanish MEPs were checked, and how many of those came out as
+  tobacco-control?" = with_total, member_state [Spain], tobacco_searched true, tobacco_seat the control category): two counts
+  of one group, the part and its whole, are ONE count with its total, never the part alone. Else false (a share is never metric avg).
   with_evidence = true when the question wants only the MEPs who have ANY tobacco evidence ("which MEPs have any tobacco
   evidence", "every MEP with a tobacco record on file", "at least one piece of evidence"): target members, metric list, NO
   tobacco_seat (every category with records is meant), no evidence_type unless one is named. Else false.

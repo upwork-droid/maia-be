@@ -296,6 +296,15 @@ def build():
                   "out of all {g}, how many are strongly tied to the tobacco industry"):
             cases.append({"kind": "[meaning 5] the part and the whole", "q": w.format(g=f"{ADJ[st]} MEPs"), "ids": by(member_state_name=st),
                           "check": "with total"})
+    # the whole a described group, the MEPs searched for tobacco ties (c-long-01, 3 Dec 2026): worded unlike the router's example
+    for w in ("how many MEPs did the tobacco search cover, and of those how many are strongly tied?",
+              "Total MEPs screened for tobacco links vs. the number with strong ties?",
+              "Of everyone looked at for tobacco ties, how many is that, and how many turned out strongly linked to the industry?"):
+        cases.append({"kind": "[meaning 5] the part and the whole (searched)", "q": w, "ids": None, "check": "with total searched"})
+    for st in ("Germany", "Portugal"):
+        w = "How many {g} were screened for tobacco ties, and how many of them are strongly tied?"
+        cases.append({"kind": "[meaning 5] the part and the whole (searched)", "q": w.format(g=f"{ADJ[st]} MEPs"),
+                      "ids": by(member_state_name=st), "check": "with total searched"})
     for w in ("Which MEPs have any tobacco evidence?", "list every MEP with a tobacco record on file", "MEPs with at least one piece of tobacco evidence"):
         cases.append({"kind": "[meaning 5] only MEPs with evidence", "q": w, "ids": None, "check": "with evidence"})
     for w in ("Which MEPs have no analysed comments?", "MEPs without a single comment in the data", "who has zero comments analysed"):
@@ -386,6 +395,7 @@ def meaning_checks():
         "favourable industry new": favourable("industry", True),
         "met evidence": lambda r: bool(r.get("evidence_types")) and not any(s.startswith("Met ") for s in r.get("tobacco_seat") or []),
         "with total": lambda r: t(r).get("group_by") == "tobacco_seat" and not r.get("tobacco_seat"),
+        "with total searched": lambda r: t(r).get("group_by") == "tobacco_seat" and not r.get("tobacco_seat") and r.get("tobacco_searched") is True,
         "with evidence": lambda r: r.get("query_type") == "count_rank" and "evidence" in (r.get("point_type") or []) and not r.get("tobacco_seat"),
         "no comments": lambda r: (t(r).get("order_by"), t(r).get("desc")) == ("comments_total", False),
         "vote count": lambda r: t(r).get("target") == "votes" and t(r).get("metric") == "count" and t(r).get("vote_position") == "against",
