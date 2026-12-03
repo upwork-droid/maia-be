@@ -70,11 +70,39 @@ FIXED_PREFIXES = ("I can only answer", "Which member do you mean", "I couldn't f
                   "I can't give this number", "I can't tell which members", "I couldn't read the period", "Choose ")
 
 
-ANSWER_CHECKS = ("answer_contains", "answer_contains_any", "answer_contains_sql")   # answer_starts stays: fixed replies need no LLM
+ANSWER_CHECKS = ("answer_contains", "answer_contains_any", "answer_contains_sql", "covers")   # answer_starts stays: fixed replies need no LLM
 
 
 RETRACTION = re.compile(r"cannot be substantiated|overstat|my (?:earlier|previous) answer (?:was wrong|overstated|was not supported)|"
                         r"not supported by the (?:material|sources) (?:available|here)", re.I)   # KAI disowning its own answer (18 Nov)
+
+
+def part_population_checks(expect, response, store):
+    """Check each requested part's actual scope and table against independent SQL, even without the answer step."""
+    parts = {str(p["part"]): p for p in (response.get("population_trace") or {}).get("parts") or []}
+    checks = []
+    for k, sql in expect.get("part_members_sql", {}).items():
+        part = parts.get(str(k)) or {}
+        search = part.get("search") or {}
+        expected = {str(r["member_id"]) for r in store.q(sql)}
+        actual = search.get("member_ids")
+        if search.get("all_members"):
+            actual = [m["member_id"] for m in store.members]
+        got = {str(mid) for mid in actual or []}
+        ok = not part.get("skipped") and search.get("scope_available") and actual is not None and got == expected
+        checks.append({"check": f"part {k} population matches SQL", "ok": bool(ok),
+                       "detail": "" if ok else f"expected {len(expected)}, got {len(got)}; "
+                       f"extra {sorted(got - expected)[:8]}; missing {sorted(expected - got)[:8]}"})
+    for k, sql in expect.get("part_tables_sql", {}).items():
+        table = ((parts.get(str(k)) or {}).get("search") or {}).get("table")
+        expected = store.q(sql)
+        columns = list(expected[0]) if expected else []
+        canonical = lambda rows: sorted(json.dumps({c: row.get(c) for c in columns}, sort_keys=True, default=str) for row in rows)   # noqa: E731
+        ok = table is not None and canonical(table.get("rows") or []) == canonical(expected)
+        checks.append({"check": f"part {k} table matches SQL", "ok": ok,
+                       "detail": "" if ok else f"expected {expected}; got {table.get('rows') if table else 'no table'}"})
+    return checks
+
 
 def checks(item, d, store, with_answer=True):
     e = item.get("expect", {})
@@ -87,7 +115,7 @@ def checks(item, d, store, with_answer=True):
     plain = lambda t: (t or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')   # noqa: E731
     answer = plain(d.get("answer"))
     comments = [s for s in srcs if s["kind"] == "comment"]
-    out = []
+    out = part_population_checks(e, d, store)
 
     def c(name, ok, detail=""):
         out.append({"check": name, "ok": bool(ok), "detail": "" if ok else str(detail)[:300]})
@@ -286,11 +314,12 @@ def md_report(path, run, results):
 
 def route_and_retrieve(client, body):
     """--no-answer: the same router + SQL + Chroma + context as /api/chat, without the answer call. A fixed reply (no LLM) is kept."""
+    trace = {}
     try:
-        meta, fixed, _msgs, _t0 = client.portal.call(main.prepare, main.ChatIn(**body))
+        meta, fixed, _msgs, _t0 = client.portal.call(main.prepare, main.ChatIn(**body), trace)
     except Exception as e:   # noqa: BLE001
         return 500, {"answer": f"{type(e).__name__}: {e}"[:300]}
-    return 200, {**meta, "answer": fixed or "", "citations_used": []}
+    return 200, {**meta, "answer": fixed or "", "citations_used": [], "population_trace": trace.get("population")}
 
 
 def panel_history(history):

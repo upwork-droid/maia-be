@@ -450,6 +450,131 @@ def an_ask(text, material, capability, **kw):
             "uses_previous": False, "answerable": True, "why": None, **kw}
 
 
+def test_table_group_followups_keep_the_selected_country(ask, st, monkeypatch):
+    """The router gets the country counts, then its chosen country scopes votes and the next EP-group breakdown (no model call)."""
+    from app import memory
+    monkeypatch.setenv("CHAT_RETURN_CONTEXT", "1")
+    from eval_questions import checks, part_population_checks
+
+    first = "Which member state has the most MEPs with strong industry ties?"
+    second = "How did MEPs from that member state vote?"
+    third = "Which EP group do most of them belong to?"
+    whole = "For a briefing: " + " ".join((first, second, third))
+    category = "Industry ties · strong"
+    country = st.q("SELECT member_state_name FROM members WHERE tobacco_seat = ? GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1",
+                   [category])[0]["member_state_name"]
+    expected = {r["member_id"] for r in st.q("SELECT member_id FROM members WHERE member_state_name = ? AND tobacco_seat = ?",
+                                           [country, category])}
+    pieces = [{"question": first, "uses_previous": False}, {"question": second, "uses_previous": True},
+              {"question": third, "uses_previous": True,
+               "asks": [an_ask(third, "facts", "members_table", group_by="ep_group", uses_previous=True)]}]
+    monkeypatch.setitem(PARTS, whole, pieces)
+    monkeypatch.setitem(ROUTES, first, {"query_type": "count_rank", "sql_mode": "table", "tobacco_seat": [category],
+                                      "table": {"target": "members", "metric": "count", "group_by": "member_state"}})
+    monkeypatch.setitem(ROUTES, second, {"query_type": "count_rank", "sql_mode": "table", "member_state": [country], "tobacco_seat": [],
+                                       "population_ref": "part:1:row:1",
+                                       "table": {"target": "votes", "metric": "count", "group_by": "position"}})
+    monkeypatch.setitem(ROUTES, third, {"query_type": "count_rank", "sql_mode": "table",
+                                      "population_ref": "part:2", "platform": ["LinkedIn"], "point_type": ["own_posts"],
+                                      "material_request": {"platform": [], "point_type": [], "suggested_sources": ["facts"]},
+                                      "listed_ref": {"which": "all", "positions": []},
+                                      "table": {"target": "members", "metric": "count", "group_by": "ep_group"}})
+    real_run, real_route = parts.run, router.route
+    results, histories = [], {}
+
+    async def run(*a, **kw):
+        found = await real_run(*a, **kw)
+        results.extend(found)
+        return found
+
+    async def route(question, history, *a, **kw):
+        histories[question] = history
+        return await real_route(question, history, *a, **kw)
+
+    monkeypatch.setattr(parts, "run", run)
+    monkeypatch.setattr(router, "route", route)
+    response = ask(whole)
+    assert response["query_type"] == "parts"
+    earlier = memory.parse(histories[second][-1]["content"])
+    assert earlier["about"]["filters"]["tobacco_seat"] == [category]
+    table = earlier["table"]
+    assert {r["member_state"]: r["n"] for r in table["rows"]} == {
+        r["member_state_name"]: r["n"] for r in st.q("SELECT member_state_name, count(*) AS n FROM members WHERE tobacco_seat = ? GROUP BY 1", [category])}
+    assert all(set(r["res"]["scope_obj"].ids) == expected for r in results[1:])
+    assert {r["ep_group"]: r["n"] for r in results[-1]["res"]["table"]["rows"]} == {
+        r["ep_group"]: r["n"] for r in st.q("SELECT ep_group, count(*) AS n FROM members WHERE member_state_name = ? AND tobacco_seat = ? GROUP BY 1",
+                                           [country, category])}
+    trace = response["population_trace"]
+    assert trace["parts"][1]["router"]["reading"]["member_state"] == [country]
+    assert trace["parts"][1]["router"]["reading"]["tobacco_seat"] == []
+    assert set(trace["parts"][1]["search"]["member_ids"]) == expected
+    assert trace["parts"][-1]["search"]["filters"]["platform"] == []
+    assert trace["parts"][-1]["search"]["filters"]["point_type"] == []
+    who_sql = ("SELECT member_id FROM members WHERE tobacco_seat = 'Industry ties · strong' AND member_state_name = "
+               "(SELECT member_state_name FROM members WHERE tobacco_seat = 'Industry ties · strong' "
+               "GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1)")
+    expectations = {"part_members_sql": {"2": who_sql, "3": who_sql},
+                    "part_tables_sql": {"3": f"SELECT ep_group, count(*) AS n FROM members WHERE member_id IN ({who_sql}) GROUP BY 1"}}
+    assert all(c["ok"] for c in part_population_checks(expectations, response, st))
+    broadened = json.loads(json.dumps(response))
+    broadened["population_trace"]["parts"][1]["search"]["member_ids"] = [m["member_id"] for m in st.members]
+    assert not all(c["ok"] for c in part_population_checks(expectations, broadened, st))
+    missing_table = json.loads(json.dumps(response))
+    missing_table["population_trace"]["parts"][-1]["search"]["table"] = None
+    assert not all(c["ok"] for c in part_population_checks(expectations, missing_table, st))
+    assert not all(c["ok"] for c in part_population_checks(expectations, {}, st))
+    retrieval_expectations = {**expectations, "covers": {"a written summary": ["this text was never generated"]}}
+    measured = checks({"expect": retrieval_expectations}, response, st, with_answer=False)
+    assert all(c["ok"] for c in measured)
+    assert not any(c["check"].startswith("every ask addressed") for c in measured)
+    monkeypatch.delenv("CHAT_RETURN_CONTEXT")
+    assert "population_trace" not in ask(whole)
+
+
+def test_population_matches_use_the_vote_table_predicate(st):
+    from app import populations
+
+    final = " OR ".join("file LIKE ?" for _ in S.FINAL_VOTE_MARKS)
+    files = st.q(f"SELECT file FROM votes WHERE {final} GROUP BY file "
+                 "HAVING bool_or(position = 'against') AND bool_or(position <> 'against') ORDER BY file LIMIT 1",
+                 [f"%{mark}%" for mark in S.FINAL_VOTE_MARKS])
+    assert files, "the fixture needs a final vote with both against and other positions"
+    file = files[0]["file"]
+    route = {**router.empty_route("Which of these voted against?"), "query_type": "count_rank", "sql_mode": "table",
+             "table": {"target": "votes", "metric": "count", "group_by": "position", "vote_files": [file.split(" — ", 1)[0]],
+                       "vote_part": "final", "vote_position": "against"}}
+    scope = S.build_scope(st, route, {}, ["facts"])
+    table = R.run_table(st, route["table"], scope.f)
+    result = {"part": {"question": "Which of these voted against?"}, "rt": route,
+              "res": {"scope_obj": scope, "filters_used": scope.f, "table": table}}
+    options = {c["ref"]: c for c in populations.options(result, st, 1)}
+    expected = {r["member_id"] for r in st.q("SELECT DISTINCT member_id FROM votes WHERE file = ? AND position = 'against'", [file])}
+    assert set(options["part:1:matches"]["ids"]) == expected
+    assert set(options["part:1:row:1"]["ids"]) == expected
+    assert expected != set(options["part:1:scope"]["ids"])
+
+
+def test_member_table_populations_keep_evidence_eligibility(st):
+    from app import populations
+
+    named = [m["member_id"] for m in st.members]
+    route = {**router.empty_route("Which groups have members with strong evidence?"), "member_ids": named,
+             "strength": ["strong"], "query_type": "count_rank", "sql_mode": "table",
+             "table": {"target": "members", "metric": "count", "group_by": "ep_group"}}
+    scope = S.build_scope(st, route, {}, ["facts"])
+    assert set(scope.ids) == set(named)   # named members retain identity; the table applies the evidence restriction
+    table = R.run_table(st, route["table"], scope.f)
+    assert not table["not_applied"]
+    result = {"part": {"question": "Which groups have members with strong evidence?"}, "rt": route,
+              "res": {"scope_obj": scope, "filters_used": scope.f, "table": table}}
+    options = {c["ref"]: c for c in populations.options(result, st, 1)}
+    expected = {r["member_id"] for r in st.q("SELECT DISTINCT member_id FROM evidence WHERE strength = 'strong'")}
+    assert set(options["part:1:matches"]["ids"]) == expected
+    represented = set().union(*(set(c["ids"]) for key, c in options.items() if ":row:" in key and not key.endswith(":group")))
+    assert represented == expected
+    assert expected != set(named)
+
+
 def test_two_asks_become_parts(ask, st):
     """Two asks with different material (the second on the first's MEPs) are searched one by one, the parts made from the asks:
     no split call (phase 4). Read as one search, one kind of answer left the other ask with nothing (c-q03)."""
@@ -516,9 +641,10 @@ def test_two_asks_become_parts(ask, st):
     assert ask(q)["query_type"] == "count_rank"
 
 
-def test_completeness_gate_says_what_it_could_not_cover(ask, name, st):
+def test_completeness_gate_says_what_it_could_not_cover(ask, name, st, monkeypatch):
     """Every answerable ask gets material of its kind, or it is searched alone once; still nothing: a LIMIT line names it. An ask
     the data can't answer: a LIMIT line with why (phase 4; CLAUDE.md 4: no silent half-answers)."""
+    monkeypatch.setenv("CHAT_RETURN_CONTEXT", "1")
     q = "How old is {A}, what do they post on TikTok, and are their commenters polite?"
     posts = "What does {A} post on TikTok?".format(**FMT)
     ROUTES[q.format(**FMT)] = {**ROUTES[q_("How old is {A}?")], "platform": ["TikTok"],   # (their posts elsewhere would count as own posts)
@@ -555,6 +681,8 @@ def test_completeness_gate_says_what_it_could_not_cover(ask, name, st):
     finally:
         router.route = real
     assert d["query_type"] != "parts" and posts in seen
+    assert any(p["question"] == posts and p["router"] and p["retrieval"]
+               for p in d["population_trace"]["retry_attempts"])
     ctx = LAST["msgs"][-1]["content"]
     assert f'LIMIT: nothing was found for this part of the question: "{posts}"' in ctx and "LIMIT: MAIA can't answer" in ctx
     # searched alone, the ask finds its material: the answer is in parts, the first search and the ask's own
@@ -563,6 +691,8 @@ def test_completeness_gate_says_what_it_could_not_cover(ask, name, st):
     ROUTES[q.format(**FMT)]["asks"][1] = an_ask(linkedin, "own_posts", "material_search")
     d = ask(q, pending_names={"x": [AALTOLA]})
     assert d["query_type"] == "parts" and [p["question"] for p in d["parts"]][1] == linkedin
+    assert len(d["population_trace"]["parts"]) == len(d["parts"])
+    assert all(p["router"] and p["retrieval"] for p in d["population_trace"]["parts"])
     assert [(a["text"], a["covered"]) for a in d["asks"] if a["answerable"]] == [(q_("How old is {A}?"), True), (linkedin, True)]
 
 
@@ -942,6 +1072,21 @@ def test_citations_and_stream(c, ask):
     assert events[0] == "meta" and events[-1] == "done" and events.count("delta") == 4 and events[-2] == "checking"
 
 
+def test_streaming_population_trace_bypasses_cached_answers(c, ask, monkeypatch):
+    from app import answer_cache
+
+    monkeypatch.setenv("CHAT_RETURN_CONTEXT", "1")
+    monkeypatch.setattr(answer_cache, "ON", True)
+    def no_cache_key(*a, **kw):
+        raise AssertionError("diagnostic requests must compute a fresh population trace")
+    monkeypatch.setattr(answer_cache, "key", no_cache_key)
+    with c.stream("POST", "/api/chat/stream", json={"question": q("How old is {A}?")}) as response:
+        lines = list(response.iter_lines())
+    meta = json.loads(next(line[6:] for line in lines if line.startswith("data: ")))
+    assert meta["population_trace"]["router"]["reading"]
+    assert meta["population_trace"]["search"]["scope_available"]
+
+
 def test_a_kept_answer_is_the_same_question_on_the_same_data(c, ask, monkeypatch):
     """app/answer_cache.py: the same first question on the same data comes back kept (no search, no model call); a follow-up never;
     a new data version (a delta load adds an ingest run) computes it again."""
@@ -1227,7 +1372,7 @@ def test_router_retry_and_outages(c):
     assert "event: error" in r.text and "didn't respond" in r.text and "event: delta" not in r.text   # two: "please retry", never a general search
     saved = main.prepare
 
-    async def boom(body):
+    async def boom(body, trace=None):
         raise RuntimeError("Error code: 429 - insufficient_quota")
     main.prepare = boom
     try:

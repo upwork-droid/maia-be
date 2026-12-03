@@ -11,6 +11,7 @@ The retriever writes no filter condition of its own (tests/test_offline.py fails
 tests/test_offline.py reads the final text the model receives and fails when any of these lets through what a filter forbids.
 """
 import calendar
+import copy
 import dataclasses
 import datetime
 import re
@@ -822,7 +823,14 @@ def build_scope(store, route, user_filters, sources, ignore=(), member_from=None
         origin["members"] = (("chip" if member_from == "chip" else "panel") if user.get("member_id")
                              else "list" if isinstance(route.get("listed_ref"), dict)
                              else "chosen" if route.get("who_chosen") else "conversation" if route.get("focus_kept") else "question")
-    return Scope(f, who_member_ids(store, f), compatible_sources(sources, f), origin)
+    ids = who_member_ids(store, f)
+    reference = route.get("population_ids")
+    if reference is not None:
+        allowed = set(reference)
+        ids = [mid for mid in (ids if ids is not None else reference) if mid in allowed]
+        f["member_ids"] = ids
+        origin["members"] = "list"
+    return Scope(f, ids, compatible_sources(sources, f), origin)
 
 
 def _table_member_id(store, row):
@@ -893,6 +901,8 @@ def enforce(scope, res, store=None):
         res["members"] = keep
     table = res.get("table")
     if table and table.get("not_applied"):
+        res.setdefault("table_rejections", []).append({"reason": "unapplied filters",
+            "filters": list(table["not_applied"]), "table": copy.deepcopy(table)})
         res["table"] = None
         # the table IS the answer (a count, a change): say why there is none, never "I found nothing" (19 Nov)
         # … unless the platform's own material answers it: "which of their Facebook posts got the most comments?" or "who posts most
@@ -913,6 +923,8 @@ def enforce(scope, res, store=None):
         bad = [(i, table_row_reason(scope, table, row, store)) for i, row in enumerate(table.get("rows") or [])]
         bad = [(i, why) for i, why in bad if why]
         if bad:
+            res.setdefault("table_rejections", []).append({"reason": "row outside scope",
+                "rows": bad, "table": copy.deepcopy(table)})
             drops += [{"id": f"table-row-{i + 1}", "via": "table", "why": why} for i, why in bad]
             res["table"] = None   # totals and rows are one unit: never show partially filtered aggregates
             res["scope_error"] = "table filter validation failed"

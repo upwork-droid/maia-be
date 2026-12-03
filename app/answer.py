@@ -17,6 +17,8 @@ def STORE_BY_ID():
 
 def fixed_reply(route, res):
     """Answers that need no LLM call (out of scope, no matching members, unclear name). None = call the LLM."""
+    if route.get("population_error"):
+        return route["population_error"]
     if route.get("contradiction"):
         a, b = route["contradiction"]
         adj = {v: k for k, v in (INST.get("member_state_adjectives") or {}).items()}

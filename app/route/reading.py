@@ -18,6 +18,8 @@ OWNERS = {
     "limits": {"limits", "contradiction"},
     "asks": {"asks"},   # what the question asks, one ask per thing (route/asks.py, phase 4)
 }
+OWNERS["who"].update({"population_ref", "population_ids", "population_error", "population_protocol"})
+OWNERS["material"].add("material_request")
 OWNER = {field: stage for stage, fields in OWNERS.items() for field in fields}
 
 

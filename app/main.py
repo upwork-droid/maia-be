@@ -8,6 +8,7 @@ With AUTH0_DOMAIN set it also runs the Auth0 login for the whole site (app/auth.
 import asyncio
 import concurrent.futures
 import collections
+import copy
 import json
 import logging
 import os
@@ -212,8 +213,11 @@ async def prepare(body: ChatIn, trace=None):
     question = body.question.strip()
     # the whole question is read first, always: its reading decides who, and any parts keep it (keep_who). Split before it was read,
     # "which of them should we approach first?" (advice: a strategic question) lost the 14 listed MEPs in every part (s-x05, 2 Dec 2026)
+    reading_trace = {} if trace is not None else None
     rt = await router.route(question, history, store, body.known_names, body.pending_names, body.focus_members, focus_choice, who_ticked,
-                            body.filters.member_id, body.cleared_filters)
+                            body.filters.member_id, body.cleared_filters, trace=reading_trace)
+    if trace is not None:
+        trace["population"] = {"router": reading_trace}
     timings["route"] = round((time.perf_counter() - t0) * 1000)
     pieces, asked = ask_pieces(rt), True
     if not pieces and parts.should_split(question) and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) \
@@ -233,26 +237,39 @@ async def prepare(body: ChatIn, trace=None):
                                    rt["asks"] if asked else None)
     # the search runs in a worker thread with its own event loop: the index and database reads are blocking, and on one CPU a
     # broad topic can take tens of seconds; off the main loop, other questions and the health check keep being answered
-    res = await search_with_fallback(store, rt, user_filters, ticked, body)
+    retrieval_trace = {} if trace is not None else None
+    res = await search_with_fallback(store, rt, user_filters, ticked, body, trace=retrieval_trace)
+    if trace is not None:
+        trace["population"]["retrieval"] = retrieval_trace
     if rt.get("asks") and not stops(rt, res):
         # the completeness gate (phase 4): every answerable ask got material of its kind, or it is searched alone once; still
         # nothing, or not answerable: the answer says so (a LIMIT line), never a silent half-answer (CLAUDE.md 4)
         missing = [a for a in rt["asks"] if a["answerable"] and not covered(a, res)]
         retried = []
+        retry_traces = []
         for a in missing:
             if same_text(a["text"], question) or same_text(a["text"], rt.get("standalone_question")):
                 continue   # the question itself: searching it again finds the same
+            retry_reading = {} if trace is not None else None
             rt2 = keep_who(await router.route(a["text"], history, store, rt.get("known_names") or body.known_names, {}, rt.get("focus_members") or [],
-                                              None, who_ticked, body.filters.member_id, body.cleared_filters), carried_who(rt))
-            res2 = await search_with_fallback(store, rt2, user_filters, ticked, body)
+                                              None, who_ticked, body.filters.member_id, body.cleared_filters, trace=retry_reading), carried_who(rt))
+            retry_retrieval = {} if trace is not None else None
+            res2 = await search_with_fallback(store, rt2, user_filters, ticked, body, trace=retry_retrieval)
+            retry_detail = {"router": retry_reading, "after_keep_who": copy.deepcopy(rt2), "retrieval": retry_retrieval,
+                            "search": _search_population(res2)} if trace is not None else None
+            if trace is not None:
+                retry_traces.append({"question": a["text"], **retry_detail})
             if covered(a, res2) and not answer.fixed_reply(rt2, res2):
-                retried.append((a, rt2, res2))
+                retried.append((a, rt2, res2, retry_detail))
+        if trace is not None:
+            trace["population"]["retry_attempts"] = retry_traces
         if retried:
-            done = [a for a, _, _ in retried]
+            done = [a for a, _, _, _ in retried]
             results = [{"part": {"question": rt.get("standalone_question") or question, "asks": [a for a in rt["asks"] if a["answerable"] and a not in done]},
-                        "rt": rt, "res": res, "fixed": answer.fixed_reply(rt, res), "skipped": False, "ms": 0}]
+                        "rt": rt, "res": res, "fixed": answer.fixed_reply(rt, res), "skipped": False, "ms": 0,
+                        "population_trace": {"router": reading_trace, "retrieval": retrieval_trace}}]
             results += [{"part": {"question": a["text"], "asks": [a]}, "rt": rt2, "res": res2, "fixed": None, "skipped": False, "ms": 0}
-                        for a, rt2, res2 in retried]
+                        | {"population_trace": detail} for a, rt2, res2, detail in retried]
             timings["search"] = round((time.perf_counter() - t0) * 1000)
             return parts_answer(body, question, [r["part"] for r in results], results, history, store, timings, t0, trace, rt["asks"])
         res["limits"] = list(res.get("limits") or []) + [limit_line(a) for a in rt["asks"] if not a["answerable"] or a in missing]
@@ -272,6 +289,8 @@ async def prepare(body: ChatIn, trace=None):
     # a Japanese question gets each comment's Japanese original in the context, so its quotes can be word for word
     res["question_ja"] = bool(prompts.JA_TEXT.search(body.question))
     context, sources = prompts.build_context(res, STATE["people_index"])
+    if trace is not None:
+        trace["population"]["search"] = _search_population(res)
     meta = {
         "request_id": uuid.uuid4().hex[:16],   # ties a "Missed something?" report to this answer
         "notes": shown_limits(rt.get("limits")),   # the question's own limits, shown above the answer by the panel (2 Dec 2026)
@@ -453,11 +472,13 @@ REFUSED_WORDS = {"sentiment": "a stance", "platform": "a platform", "date": "a p
                  "strength": "an evidence strength", "evidence_types": "an evidence type", "point_type": "a kind of card point"}
 
 
-async def search_with_fallback(store, rt, user_filters, ticked, body):
+async def search_with_fallback(store, rt, user_filters, ticked, body, trace=None):
     """retriever.retrieve, in a worker thread. A count whose table can't take a filter ("how many MEPs who met tobacco companies
     vote against …", a stance, a platform) is searched again as a question about the material itself and answered from that,
     with the limit said: "I can't give this number limited to …" ended long requests (c-shape-03, c-q03, 28 Nov)."""
     res = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt, user_filters, ticked, body.ignore, body.member_from))
+    if trace is not None:
+        trace.update(initial=_search_population(res), used="initial")
     refused = res.get("table_refused")
     if refused and rt.get("query_type") == "count_rank":
         rt2 = {**rt, "query_type": "topic_search" if rt.get("topic_keywords") else "overview", "sql_mode": None, "table": None}
@@ -468,11 +489,15 @@ async def search_with_fallback(store, rt, user_filters, ticked, body):
             rt2["point_type"] = []
             rt2["tobacco_seat"] = rt.get("tobacco_seat") or [x for x in store.enums["tobacco_seat"] if not x.startswith(("Not searched", "Searched:"))]
         res2 = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt2, user_filters, ticked, body.ignore, body.member_from))
+        if trace is not None:
+            trace["fallback"] = {"route": copy.deepcopy(rt2), "result": _search_population(res2)}
         if res2.get("passages") or res2.get("comments") or res2.get("members"):
             names = " and ".join(REFUSED_WORDS.get(k, k) for k in refused)
             res2["limits"] = list(res2.get("limits") or []) + [
                 f"no data table counts this limited to {names}: the answer is from the material found, not an exact count"]
             res2["timings"] = {**res.get("timings", {}), **{f"fallback_{k}": v for k, v in (res2.get("timings") or {}).items()}}
+            if trace is not None:
+                trace["used"] = "fallback"
             return res2
     return res
 
@@ -482,24 +507,58 @@ async def prepare_parts(body, question, pieces, history, store, ticked, who_tick
     with a PART block each, one answer. The meta event carries the parts, the sources of all of them and one sources table.
     asks: the question's asks when the parts are made from them (ask_pieces), else None."""
     fixed_who = {p["question"]: p.get("member_ids") or [] for p in pieces}   # (ask_pieces: the whole question's members)
+    readings = {}
 
     async def search(q, hist, known, pending, focus):
+        reading_trace = {} if trace is not None else None
         rt = await router.route(q, hist, store, body.known_names if known is None else known, {} if pending is None else pending,
-                                body.focus_members if focus is None else focus, None, who_ticked, body.filters.member_id, body.cleared_filters)
+                                body.focus_members if focus is None else focus, None, who_ticked, body.filters.member_id, body.cleared_filters,
+                                trace=reading_trace)
         rt = keep_who(rt, fixed_who.get(q))
-        res = await search_with_fallback(store, rt, user_filters, ticked, body)
+        if trace is not None:
+            readings[id(rt)] = {"router": reading_trace, "carried_member_ids": list(fixed_who.get(q) or []),
+                                "after_keep_who": copy.deepcopy(rt)}
+        retrieval_trace = {} if trace is not None else None
+        res = await search_with_fallback(store, rt, user_filters, ticked, body, trace=retrieval_trace)
+        if trace is not None:
+            readings[id(rt)]["retrieval"] = retrieval_trace
         if res.get("scope_drops"):
             log.warning("scope gate dropped %d items (part %r): %s", len(res["scope_drops"]), q[:80], res["scope_drops"][:5])
         return rt, res
-    results = await parts.run(pieces, history, store, search, t0)
+    results = await parts.run(pieces, history, store, search, t0, question=question)
+    if trace is not None:
+        trace.setdefault("population", {})["parts"] = [
+            {"part": k, "question": r["part"]["question"], "uses_previous": r["part"].get("uses_previous", False),
+             "skipped": r["skipped"], **readings.get(id(r["rt"]), {}), "search": _search_population(r["res"])}
+            for k, r in enumerate(results, 1)]
     timings["search"] = round((time.perf_counter() - t0) * 1000)
     return parts_answer(body, question, pieces, results, history, store, timings, t0, trace, asks)
+
+
+def _search_population(res):
+    if res is None:
+        return None
+    scope = res.get("scope_obj")
+    ids = list(scope.ids) if scope is not None and scope.ids is not None else None
+    return copy.deepcopy({"filters": res.get("filters_used"), "member_ids": ids,
+                          "scope_available": scope is not None, "all_members": scope is not None and scope.ids is None,
+                          "member_count": len(ids) if ids is not None else None,
+                          "table": res.get("table"), "scope_drops": res.get("scope_drops") or [],
+                          "table_refused": res.get("table_refused"), "sources_used": res.get("sources_used"),
+                          "sources_narrowed": res.get("sources_narrowed"), "missing_sources": res.get("missing_sources"),
+                          "table_rejections": res.get("table_rejections") or [],
+                          "limits": res.get("limits") or []})
 
 
 def parts_answer(body, question, pieces, results, history, store, timings, t0, trace=None, asks=None):
     """The answer of a question in parts, from each part's route and search (prepare_parts, or the completeness gate's retry). Each
     part's asks are checked for material of their kind (the part's "asks", else its own route's); an ask with none, or not
     answerable, gets a LIMIT line (phase 4)."""
+    if trace is not None:
+        trace.setdefault("population", {}).setdefault("parts", [
+            {"part": k, "question": r["part"]["question"], "skipped": r["skipped"],
+             **(r.get("population_trace") or {}), "search": _search_population(r["res"])}
+            for k, r in enumerate(results, 1)])
     context, sources, mres = parts.merge(results, STATE["people_index"])
     checks, lines = [], []
     for r in results:
@@ -573,8 +632,9 @@ def service_error(e):
 async def chat(body: ChatIn, request: Request):
     """Non-streaming JSON (used by eval_questions.py and curl tests)."""
     rate_limit(request)
+    trace = {} if os.environ.get("CHAT_RETURN_CONTEXT") == "1" else None
     try:
-        meta, fixed, msgs, t0 = await prepare(body)
+        meta, fixed, msgs, t0 = await prepare(body, trace)
     except Exception as e:   # noqa: BLE001
         raise HTTPException(503, service_error(e)) from None
     t1 = time.perf_counter()
@@ -603,6 +663,7 @@ async def chat(body: ChatIn, request: Request):
     out["memory"] = memory.build(body.question, {**meta, "stakeholders": out.get("stakeholders") or []}, text)   # (app/memory.py)
     if os.environ.get("CHAT_RETURN_CONTEXT") == "1":   # tests only (the eval's faithfulness judge): exactly what the answer model read
         out["context"] = "\n\n".join(m["content"] for m in msgs or [])
+        out["population_trace"] = trace.get("population") if trace is not None else None
     return out
 
 
@@ -653,7 +714,8 @@ async def chat_stream(body: ChatIn, request: Request):
     """Server-Sent Events: meta (sources first) -> delta* (answer text) -> done | error."""
     rate_limit(request)
     # the same first question on the same data: the answer already given (app/answer_cache.py), at once
-    ckey = answer_cache.key(body, await asyncio.to_thread(answer_cache.data_version, STATE["store"])) if answer_cache.cacheable(body) else None
+    trace = {} if os.environ.get("CHAT_RETURN_CONTEXT") == "1" else None
+    ckey = answer_cache.key(body, await asyncio.to_thread(answer_cache.data_version, STATE["store"])) if trace is None and answer_cache.cacheable(body) else None
     hit = answer_cache.get(ckey)
     if hit:
         async def replay():
@@ -671,7 +733,7 @@ async def chat_stream(body: ChatIn, request: Request):
     async def events():
         # the search runs while the stream is already open: a question in parts can search for a minute, and a keep-alive every
         # 10 s keeps every proxy on the way from closing a silent connection (nginx: 90 s between reads)
-        task = asyncio.create_task(prepare(body))
+        task = asyncio.create_task(prepare(body, trace))
         while True:
             done, _ = await asyncio.wait({task}, timeout=10)
             if done:
@@ -679,6 +741,8 @@ async def chat_stream(body: ChatIn, request: Request):
             yield ": searching\n\n"
         try:
             meta, fixed, msgs, t0 = task.result()
+            if trace is not None:
+                meta["population_trace"] = trace.get("population")
         except Exception as e:   # noqa: BLE001 - the panel shows it with a Retry button (same as a failure mid-answer)
             await log_question(request, body, None, "", "could not be answered")
             yield sse("error", {"message": service_error(e)})

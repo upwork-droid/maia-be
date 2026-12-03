@@ -10,8 +10,9 @@ These hold for every change. Several are enforced by code (marked); the rest are
    code checks it against the data and the limits. No word rules: a new word pattern for one wording is a patch.
    *Enforced:* `tests/test_router_principles.py` + `router_budget.json` (run by check_scope.sh before every deploy); a hook
    stops Claude adding one or raising the budget. Only the user raises the budget, by hand.
-3. **The second bug of a kind is a design bug.** At the second misread wording, filter not honoured, etc.: name the pattern,
-   propose the structural fix, and let the user choose. A stopgap only right before a deadline, labelled as one.
+3. **The second bug of a kind is a design bug.** At the second misread wording, filter not honoured, etc.: name the pattern
+   and fix the owning design/data contract. Do not substitute wording rules, repeated prompt patches or filter-clearing
+   exceptions for a needed design change. A temporary stopgap requires the user's explicit request and must be labelled.
 4. **No silent half-answers.** Every ask in a question gets material, or the answer says what it couldn't cover.
 
 ## Tests and measurement

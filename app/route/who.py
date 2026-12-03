@@ -523,3 +523,45 @@ def seats(r):
         # listed every Italian on it (c-brief-02, 3 Dec 2026)
         out["tobacco_seat"] = []
     return out
+
+
+def population(r):
+    """The router chooses a prior population; code validates the reference and binds its exact members."""
+    from .. import populations
+
+    out = Fields("who", r.out)
+    request, choices = populations.context(r.history)
+    ref = out.get("population_ref")
+    if not request:
+        return out
+    if ref is None and not out.get("population_protocol"):
+        return out   # recordings and stub readings from before the reference protocol
+    if ref == "new":
+        ids = list(dict.fromkeys([*r.written.values(), *getattr(r, "who_ids", [])]))
+        out.update(population_ids=None, member_ids=ids, listed_ref=None, list_missing=False, focus_kept=False)
+        out["focus_members"] = ids if len(ids) <= 10 else []
+        if (out.get("confirm") or {}).get("kind") == "focus":
+            out["confirm"] = None
+        r.ids = ids
+        return out
+    choice = choices.get(ref) if isinstance(ref, str) else None
+    if choice is None or any(mid not in r.store.by_id for mid in choice["ids"]):
+        out["population_error"] = "I couldn't resolve the earlier population for this part. Please retry this question."
+        out["population_ids"] = []
+        return out
+    ids = list(dict.fromkeys(choice["ids"]))
+    if r.written:
+        explicit = set(r.written.values())
+        ids = list(dict.fromkeys(ids + list(explicit))) if out["query_type"] == "compare" else [mid for mid in ids if mid in explicit]
+    if out.get("posts") or out.get("committees"):
+        described = set(getattr(r, "who_ids", []))
+        ids = [mid for mid in ids if mid in described]
+    out.update(population_ids=ids, member_ids=ids, listed_ref=None, list_missing=False, focus_kept=False)
+    out["focus_members"] = ids if len(ids) <= 10 else []
+    if not r.written:
+        if (out.get("confirm") or {}).get("kind") == "focus":
+            out["confirm"] = None
+        if not out.get("ambiguous"):
+            out["member_names"] = []
+    r.ids = ids
+    return out

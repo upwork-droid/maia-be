@@ -8,7 +8,7 @@ question type, one search, and "What was found does not show …" for the other 
      approach?") becomes the background questions the data can answer: how they voted, their evidence, roles, what they post,
      what commenters say. MAIA still doesn't choose (the advice limit).
   3. each part goes through the normal router and search. A part that builds on an earlier one ("of those …") gets the earlier
-     parts as conversation history, with their "[Listed under this answer …]" lists, so the chat rules resolve it; a part that
+     parts as conversation history, with their scope, tables and "[Listed under this answer …]" lists, so the router resolves it; a part that
      doesn't is searched at the same time as the others. The user's ticked filters apply to every part.
   4. no part starts after START_BY_S seconds (the answer still has to be written: 90 s in all). A part that wasn't searched, or
      found nothing, or needs a name made clear, says so in its block, and the answer says so in its section.
@@ -19,7 +19,7 @@ import asyncio
 import re
 import time
 
-from . import config, llm, prompts
+from . import config, llm, memory, populations, prompts
 from .answer import fixed_reply
 from .router import ADVICE
 
@@ -99,10 +99,35 @@ def _listed(res, store):
     return f"\n\n{LISTED} {names}]" if names else ""
 
 
-async def run(parts, history, store, search, t0):
+def _previous_answer(result, store, number=None):
+    """The facts a later part can refer to: its scope, member list and table, without choosing a row for the router."""
+    res, rt = result["res"], result["rt"] or {}
+    mem = memory.build(result["part"]["question"], {**res, "standalone_question": rt.get("standalone_question")}, "")
+    mem.pop("listed_ids", None)
+    mem["listed"] = _members_about(res, store)
+    if number is not None:
+        if "population_options" not in result:
+            result["population_options"] = populations.options(result, store, number)
+        mem["population_options"] = result["population_options"]
+    if res.get("table") is not None:
+        mem["table"] = {k: v for k, v in res["table"].items()
+                        if k in ("target", "metric", "description", "columns", "rows", "totals", "shown", "total_rows", "partial")}
+    if result["fixed"]:
+        mem["summary"] = result["fixed"]
+    return memory.text(mem) + _listed(res, store)
+
+
+async def run(parts, history, store, search, t0, question=None):
     """Search each part: search(question, history, known, pending, focus) -> (rt, res). A part that uses the previous ones waits
-    for them and gets them as history; the others run at once. -> [{part, rt, res, fixed, skipped, ms}] in the parts' order."""
+    for them and gets their facts and the original question's plan as history; the others run at once.
+    -> [{part, rt, res, fixed, skipped, ms}] in the parts' order."""
     done, tasks, state = [None] * len(parts), {}, {"known": None, "pending": None, "focus": None}
+    question_context = []
+    if question:
+        plan = {"question": question, "parts": [p["question"] for p in parts],
+                "summary": "The following turns are intermediate searches for this one question. "
+                           "Resolve each part's references in the original question's context."}
+        question_context = [{"role": "user", "content": question}, {"role": "assistant", "content": memory.text(plan)}]
 
     async def one(i, hist, known, pending, focus):
         if time.perf_counter() - t0 > START_BY_S:
@@ -114,14 +139,17 @@ async def run(parts, history, store, search, t0):
 
     for i, p in enumerate(parts):
         if p.get("uses_previous") and i:
-            for j in range(i):   # everything before it first, then it sees their lists
+            for j in range(i):   # everything before it first, then it sees their results
                 if done[j] is None:
                     done[j] = await tasks[j]
-            hist = list(history)
-            for d in done[:i]:
+            hist = list(history) + question_context
+            hist.append({"role": "assistant", "content": memory.text({"part_request": {
+                "number": i + 1, "question": p["question"], "original_question": question,
+                "ask": (p.get("asks") or [None])[0], "uses_previous": True}})})
+            for number, d in enumerate(done[:i], 1):
                 if d["res"] is not None:
                     hist += [{"role": "user", "content": d["part"]["question"]},
-                             {"role": "assistant", "content": f"(answer to: {d['part']['question']})" + _listed(d["res"], store)}]
+                             {"role": "assistant", "content": _previous_answer(d, store, number)}]
             last = next((d for d in reversed(done[:i]) if d["rt"]), None)
             known = (last["rt"].get("known_names") if last else None) or {}
             pending = (last["rt"].get("pending_names") if last else None) or {}

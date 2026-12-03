@@ -66,7 +66,7 @@ Chroma onto maia-db (Postgres + pgvector) and then made EU-specific. Read only: 
 ## Long questions in parts (sequential search, 28-29 Nov 2026)
 
 `app/parts.py` + `main.prepare_parts`. A question of 35+ words (`PARTS_WORDS_MIN`), with several questions, a numbered list, or an
-advice / strategy question is split by one router-model call into at most 4 standalone parts; short questions never are, so they
+advice / strategy question can be split by one router-model call into standalone parts with no part cap; short questions never are, so they
 behave exactly as before. Each part goes through the normal router and search: a part on an earlier one's result ("of those MEPs,
 …") waits for it and gets it as conversation history with its "[Listed under this answer …]" list (the chat rules resolve it); the
 others run at the same time. The panel's ticked filters apply to every part, and every part's material passes the gate under its
@@ -75,6 +75,43 @@ own scope (`tests/test_offline.py::test_no_leak_in_parts`). No part starts after
 searches). A part that found nothing, needs a name made clear or wasn't searched in time says so in its own section. A strategy
 question ("which MEPs should we approach?") becomes the background questions the data can answer; MAIA still doesn't choose.
 The inspector shows each part's route and material (a part selector).
+
+### Population and material contract (4 Dec 2026)
+
+A dependent part returns two separate readings: `population_ref` selects an earlier population, and `material_request`
+describes the material requested by this part. The part schema places material fields inside that fresh object, rather than
+reusing material filters from previous answers. The material stage owns that reading; there are no table-specific filter-clearing rules.
+
+`app/populations.py` builds the available references from actual results. A grouped member table's default population is
+the members represented by its returned groups, retaining the original eligibility conditions. `:scope` is the wider search
+population, `:matches` is the population satisfying the table's actual predicates, and `:found` is the members for whom
+material was found. A row's `:group` reference deliberately expands to its full profile group when the question asks for that.
+Member and record-table matches use the existing `scope.table_sql` predicates; unsupported exact row selectors
+are omitted. Attribute checks retain the continuing population even when no member matches the checked attribute.
+
+The router chooses a reference from an enum; code validates its IDs and intersects them with current filters, panel filters,
+and explicit member/role/committee narrowing. Empty or invalid references never fall back to everyone. `new` deliberately
+starts another population, clearing inherited list/focus state. Only reference labels and counts go to the model; code resolves the IDs.
+
+### Population-selection diagnostics (3 Dec 2026)
+
+`main.prepare(body, trace)` records `trace.population`: the router's initial reading, changes at each routing stage,
+the members carried into each part, and each search's exact filters, member IDs, sources and table. A table refusal and any
+fallback to text are recorded before the final result replaces them. Tracing is opt-in and does not
+change the route or add model calls. Evaluations retain it as `population_trace`, including with `--no-answer`;
+`/api/chat` returns it only when the existing test-only `CHAT_RETURN_CONTEXT=1` flag is enabled.
+Streaming returns the same diagnostics in its meta event and bypasses cached answers in this diagnostic mode. Completeness
+retries are traced too. The scope gate retains rejected tables and their reasons before removing them from answer material.
+
+`part_members_sql` and `part_tables_sql` in a question's expectations compare the numbered parts' populations and table
+rows with independent SQL. A missing trace or required table fails the check. `c-long-01` checks its vote and EP-group
+parts this way: mentioning the expected group in the answer is no longer enough.
+
+To inspect previously recorded AI replies without new model calls:
+
+```bash
+bash run.sh population-replay ../.venv/bin/python route_replay.py replay reports/long_corpus.jsonl --out reports/population_replay.md --trace-out reports/population_replay.jsonl
+```
 
 ## Test sets and generated cases
 

@@ -1756,6 +1756,8 @@ async def retrieve(store, route, user_filters, requested_sources, ignore=(), mem
            "sources_narrowed": [s for s in requested_used if s not in used],
            "passages": [], "comments": [], "members": [], "table": None, "themes": {}, "no_members": False, "timings": {}}
     ctx = Ctx(store, route, scope, res)
+    if route.get("population_error"):
+        return _finish(ctx)
     # how described members were found (post, committee, role, district lookups): the answer must know WHY they are listed
     res["who_found"] = [w for w in route.get("who") or [] if w.get("members") and not str(w.get("descriptor", "")).startswith("evidence type")]
     res["limits"] = list(route.get("limits") or [])   # limits the router's code found in the question: said first (prompts.build_context)

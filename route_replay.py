@@ -94,7 +94,7 @@ class NotRecorded(Exception):
     pass
 
 
-def replay(corpus, ignore, out):
+def replay(corpus, ignore, out, trace_out=None):
     from app import llm, router, store as ST
     store = ST.Store()
     queue = contextvars.ContextVar("replies", default=None)
@@ -110,12 +110,17 @@ def replay(corpus, ignore, out):
 
     cases = [json.loads(line) for line in open(corpus, encoding="utf-8") if line.strip()]
     same, diffs, failed, field_count = 0, [], [], collections.Counter()
+    traces = []
 
     async def one(case):
         queue.set(list(case["llm"] or []))
         i = case["inputs"]
-        return await router.route(i["question"], i["history"] or [], store, i["known_names"], i["pending_names"], i["focus_members"],
-                                  i["focus_choice"], i["has_filter"] or False, i["ticked_members"], i["cleared"])
+        trace = {} if trace_out else None
+        result = await router.route(i["question"], i["history"] or [], store, i["known_names"], i["pending_names"], i["focus_members"],
+                                    i["focus_choice"], i["has_filter"] or False, i["ticked_members"], i["cleared"], trace=trace)
+        if trace_out:
+            traces.append({"source": case.get("source"), "inputs": i, "raw_readings": case["llm"], "population": trace})
+        return result
 
     for k, case in enumerate(cases):
         if case.get("error") or case.get("route") is None:
@@ -147,6 +152,10 @@ def replay(corpus, ignore, out):
     if failed:
         lines += ["## Failed to replay", ""] + [f"- #{k} {c['inputs']['question'][:100]}: {why}" for k, c, why in failed]
     open(out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    if trace_out:
+        with open(trace_out, "w", encoding="utf-8") as f:
+            for trace in traces:
+                f.write(json.dumps(plain(trace), ensure_ascii=False) + "\n")
     print(f"{total} routes replayed: {same} identical, {len(diffs)} different, {len(failed)} failed -> {out}")
     for f, n in field_count.most_common(12):
         print(f"  {f:24} {n}")
@@ -163,6 +172,7 @@ def main():
     p.add_argument("corpus")
     p.add_argument("--ignore", default="", help="comma-separated route fields not compared")
     p.add_argument("--out", default=None)
+    p.add_argument("--trace-out", help="JSONL with the recorded AI reading and each population-selection change; no new AI calls")
     a = ap.parse_args()
     if a.cmd == "record":
         tool = [x for x in a.tool if x != "--"]
@@ -171,7 +181,7 @@ def main():
         record(a.corpus, tool[0], tool[1:])
     else:
         out = a.out or os.path.splitext(a.corpus)[0] + "_replay.md"
-        sys.exit(replay(a.corpus, {f for f in a.ignore.split(",") if f}, out))
+        sys.exit(replay(a.corpus, {f for f in a.ignore.split(",") if f}, out, a.trace_out))
 
 
 if __name__ == "__main__":

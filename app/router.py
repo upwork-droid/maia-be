@@ -3,9 +3,11 @@
 Rules first (no LLM call), then one LLM call with a strict JSON schema. Any failure falls back to a plain topic search.
 """
 import asyncio
+import copy
 import inspect
+import json
 
-from . import config, llm, memory
+from . import config, llm, memory, populations
 from .country import fill
 from .shared import SOURCES, without_sources_line
 # the stages (app/route/): their word patterns and vocabulary, and their steps. Other modules import some of these from here
@@ -15,7 +17,7 @@ from .route.limits import LIMIT_ADVICE, LIMIT_OWN_POSTS, LIMIT_TASK, contradicti
 from .route.patterns import (ADVICE, ALL_SOURCES, DEFAULT_SOURCES, DIRECTIONS, ILLEGAL, LISTED, NEEDS, POINT_BACK,  # noqa: F401
                              POINT_TO_LIST, TOBACCO_ORDER)
 from .route.material import expand_families, specific_keywords  # noqa: F401
-from .route.reading import Reading
+from .route.reading import OWNERS, Reading
 from .route.shape import open_period, table_from_route, vote_files_in  # noqa: F401
 from .route.who import listed_members, listed_names, member_label  # noqa: F401
 
@@ -104,6 +106,7 @@ def schema(enums, committees=None):
         "listed_ref": _nullable({"type": "object", "additionalProperties": False, "required": ["which", "positions"],
                                  "properties": {"which": {"type": "string", "enum": ["all", "positions", "all_except"]},
                                                 "positions": {"type": "array", "items": {"type": "integer"}}}}),
+        "population_ref": _nullable({"type": "string"}),
         "posts": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["title", "rank", "area", "current"],
                                              "properties": {"title": _nullable({"type": "string"}),
                                                             "rank": {"type": "string", "enum": POST_RANKS},
@@ -182,6 +185,17 @@ Return JSON only. Fields:
 - standalone_question: the question rewritten to stand alone, resolving pronouns and follow-ups from the history (in English).
   An earlier answer may end with "[Listed under this answer, in order: 1. …; 2. …]": the MEPs shown under it. When the question POINTS BACK to that list with a word like "these", "those", "them", "they", "of them", "the ones above", "all of them", "the fifth one", "the first three", "the others", set listed_ref instead of copying names: {which: all} for the whole list, {which: positions, positions: [5]} or [1, 2, 3] for places in it, {which: all_except, positions: [...]} for "the others"; the code takes the exact MEPs from the most recent list. Plain "the MEPs", "MEPs" or "members" does NOT point back: it means all MEPs (or the group the question names), so listed_ref = null. Write the question without the names ("… the MEPs listed above …"). Use listed_ref ONLY when such a "[Listed under this answer …]" line is in the history: without one there is no list to refer to, so listed_ref = null and the group is described again from the earlier question (its filters, evidence type, group …) in the fields and in the standalone question. Otherwise listed_ref = null.
   Turns before the last three come as "Earlier in this conversation", each answer as a compact memory {question, understood, kind, about: {members, filters}, numbers, summary, listed}. When the question goes back to one of those turns ("go back to the Italy brief: which of those voted against?", "the MEPs from the first answer"), take whom from that memory: its "listed" names (or the "[Listed under this answer …]" line right after it) in member_names (or its filters, when it was about a group), listed_ref null; its numbers may be quoted as they are. A pointing word without such a reference ("those", "the second one") still means the newest "[Listed under this answer …]" list.
+  Earlier parts of the same question also come as memories, with their table (columns, rows, totals and whether partial) when
+  available. Resolve references to a table's groups or results from those rows and the earlier question. Selecting a group
+  from a filtered table NARROWS its original member population: combine that group's filter with the eligibility conditions
+  in about.filters (category, committee, evidence, etc.), in both the filter fields and standalone_question. The group's full
+  population is not the selected subset. Keep those conditions through later dependent parts unless the question explicitly
+  changes them. A member list covers the whole earlier scope; let the question's meaning decide whether it refers to a table
+  group or to the whole member list. Never infer a unique winner when the rows are tied.
+  A memory with parts gives the full original question and its search plan. These are intermediate searches within ONE user
+  question. Resolve each reference in that original context: a search for a population's posts, reactions or an attribute
+  reports findings about that population; it does not by itself replace the population for later parts with only the members
+  found in that search. An attribute check can return no matching members without changing whom the later parts concern.
 - suggested_sources: tobacco (evidence + plenary), comment_cards, comments (raw), facts (SQL table), posts (the MEPs' OWN posts
   and who engages with them: <<own_post_platforms>>).
 - point_type (only when the question limits the KIND of material): evidence, plenary (speeches), praised / criticised / theme /
@@ -467,6 +481,8 @@ def empty_route(question):
             "point_type": [], "platform": [], "sentiment": [], "date_from": None, "date_to": None, "table": None, "member_ids": [], "posts": [],
             "committees": [], "who": [], "evidence_type": [], "evidence_types": [], "tobacco_searched": None, "listed_ref": None,
             "follows_member": None, "about_earlier_answer": None, "change": None, "own_words": None, "limits": [], "about_tobacco": False,
+            "population_ref": None, "population_ids": None, "population_error": None, "population_protocol": False,
+            "material_request": None,
             "explain_listed_members": None, "topic_keywords": [], "asks": [], "vote_position": None, "vote_part": None, "by": "fallback"}
 
 
@@ -474,13 +490,14 @@ def router_turns(history):
     """Each turn as the router reads it, fitted to memory.ROUTER_CHARS measured on that (3 Dec 2026: measured on the whole texts,
     long answers pushed every older memory out). The last three turns: a question whole, an answer's first 1,500 characters and the
     members listed under it (all of them, so "the fifth one" works; cut at 2,500 characters a list over ~100 members was only
-    partly seen, 3 Dec 2026). Older turns: the question's start and the answer's memory (app/memory.py), or the start of an answer
+    partly seen, 3 Dec 2026). Structured memories keep their facts whole, including tables from earlier parts. Older turns:
+    the question's start and the answer's memory (app/memory.py), or the start of an answer
     saved before memories existed. -> (older, recent), each [{role, content}]"""
     n, read = len(history), []
     for k, h in enumerate(history):
         c = without_sources_line(h.get("content") or "")   # the ids under an answer are for the code (shared.py)
         recent = k >= n - 6
-        if recent and h.get("role") != "user":
+        if recent and h.get("role") != "user" and not memory.is_memory(c):
             i = c.rfind(LISTED)   # the members listed under an earlier answer (sent by the panel)
             c = c[:1500] + ("\n" + c[i:] if i > 1500 else "")
         elif not recent and h.get("role") == "user":
@@ -504,15 +521,41 @@ def earlier_turns(older):
 async def llm_route(question, history, store, note=None):
     hints = [f"{store.by_id[m]['name_en']} ({store.by_id[m]['member_state_name']})" for m in store.find_in_text(question)][:8]
     msgs = [{"role": "system", "content": SYSTEM}]
-    older, recent = router_turns(history)
-    earlier = earlier_turns(older)
-    if earlier:
-        msgs.append({"role": "system", "content": earlier})
-    msgs += recent   # the last three turns
+    request, choices = populations.context(history)
+    route_schema = schema(store.enums, getattr(store, "committee_names", None))
+    if request:
+        route_schema["properties"]["population_ref"] = {"type": "string", "enum": ["new", *choices]}
+        material_fields = [k for k in route_schema["properties"] if k in OWNERS["material"]]
+        material_schema = {k: route_schema["properties"].pop(k) for k in material_fields}
+        route_schema["required"] = [k for k in route_schema["required"] if k not in material_fields] + ["material_request"]
+        route_schema["properties"]["material_request"] = {"type": "object", "additionalProperties": False,
+            "required": material_fields, "properties": material_schema}
+        msgs.append({"role": "system", "content": "This is one part of a larger question. Select population_ref from the exact "
+                     "population choices below. A table row already includes its original eligibility conditions. A continuing "
+                     "population excludes people outside those conditions. An explicit request for the entire profile group "
+                     "uses that row's broader :group choice, which intentionally includes those other members. "
+                     "population stays the same through questions about its attributes; matching population and found material "
+                     "are separate choices, used only when the question specifically refers to that subset. Select new only "
+                     "when the part independently describes a new or explicitly broader population. Never copy member names "
+                     "or a listed_ref to reproduce a population choice. Read the current part's material requirements afresh: "
+                     "earlier platforms, kinds of records, dates and stances do not become restrictions on this part. The "
+                     "Put the current part's full material reading in material_request, independently of population_ref. "
+                     "Include a platform, stance or kind only when this part requests it, including legitimate platform metrics. "
+                     "The planned ask states the requested material/capability. Prior records below describe populations, not "
+                     "material filters to inherit.\n" + json.dumps(populations.payload(request, choices), ensure_ascii=False)})
+    else:
+        older, recent = router_turns(history)
+        earlier = earlier_turns(older)
+        if earlier:
+            msgs.append({"role": "system", "content": earlier})
+        msgs += recent   # the last three turns
     if note:
         msgs.append({"role": "system", "content": note})
     msgs.append({"role": "user", "content": f"Question: {question}\nMember-name hints found in the question: {hints or 'none'}"})
-    out = await llm.complete_json(msgs, schema(store.enums, getattr(store, "committee_names", None)))
+    out = await llm.complete_json(msgs, route_schema)
+    requested_material = out.get("material_request") if request else None
+    if isinstance(requested_material, dict):
+        out = {**out, **{k: v for k, v in requested_material.items() if k in OWNERS["material"]}}
     # tolerate replies that stray from the schema: unknown keys dropped, single values -> lists, missing -> defaults
     base = empty_route(question)
     real = unwire(store.enums)
@@ -532,6 +575,9 @@ async def llm_route(question, history, store, note=None):
     if out.get("query_type") not in QUERY_TYPES:
         out["query_type"] = "topic_search"
     out["by"] = "llm"
+    out["population_protocol"] = request is not None
+    if isinstance(requested_material, dict):
+        out["material_request"] = {k: copy.deepcopy(out[k]) for k in requested_material if k in out and k in OWNERS["material"]}
     return out
 
 
@@ -543,7 +589,15 @@ CLEARED_NOTE = ("The user has just cleared these filters: {}. Earlier turns no l
                 "standalone_question, unless this question itself asks for them.")
 
 
-async def route(question, history, store, known_names=None, pending_names=None, focus_members=None, focus_choice=None, has_filter=False, ticked_members=None, cleared=None):
+def _population_snapshot(r):
+    keys = OWNERS["who"] | {"query_type", "sql_mode", "table", "asks", "evidence_type", "evidence_types", "tobacco_side", "strength",
+                            "suggested_sources", "point_type", "platform", "sentiment", "own_words", "topic_keywords"}
+    return copy.deepcopy({**{k: r.out.get(k) for k in sorted(keys)},
+                          "on_screen_ids": r.on_screen, "listed_ids": r.listed, "described_ids": r.who_ids,
+                          "selected_ids": r.ids, "who_from": r.who_from, "rest_of": r.rest_of})
+
+
+async def route(question, history, store, known_names=None, pending_names=None, focus_members=None, focus_choice=None, has_filter=False, ticked_members=None, cleared=None, trace=None):
     # No silent fallback: a "who is X" question answered by a general search looks complete but isn't. One retry for a
     # temporary error (connection, 5xx, timeout); a key or budget refusal is not retried. Then the user sees "please retry".
     for attempt in (1, 2):
@@ -555,6 +609,13 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             if fatal or attempt == 2:
                 raise RouterUnavailable(f"{type(e).__name__}: {e}"[:300]) from e
             await asyncio.sleep(1.5)
+    if trace is not None:
+        request, choices = populations.context(history)
+        older, recent = router_turns(history) if not request else ([], [])
+        trace.update(question=question, history={"older": older, "recent": recent}, reading=copy.deepcopy(out), steps=[])
+        if request:
+            trace["population_context"] = copy.deepcopy(populations.payload(request, choices))
+            trace["population_schema"] = {"type": "string", "enum": ["new", *choices]}
     if cleared:
         # the user just cleared these filters, so the search goes back to everything: earlier turns can't bring them back. What this question
         # says on its own still counts, and only the router can tell ("only on X?"), so it reads the question alone, with no word lists here
@@ -570,9 +631,19 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             else:
                 out[key] = alone.get(key) or []
     r = Reading(question, history, store, known_names, pending_names, focus_members, focus_choice, has_filter, ticked_members, out)
+    if trace is not None:
+        trace["before_steps"] = copy.deepcopy(out)
     for step in STEPS:
+        before = _population_snapshot(r) if trace is not None else None
         fields = step(r)
         out.update(await fields if inspect.isawaitable(fields) else fields)
+        if trace is not None:
+            after = _population_snapshot(r)
+            changed = {k: {"before": before[k], "after": after[k]} for k in after if before[k] != after[k]}
+            if changed:
+                trace["steps"].append({"step": f"{step.__module__.rsplit('.', 1)[-1]}.{step.__name__}", "changed": changed})
+    if trace is not None:
+        trace["final"] = copy.deepcopy(out)
     return out
 
 
@@ -609,6 +680,7 @@ STEPS = (
     who.table_seats,     # the tobacco category and who-fields as the table reads them
     shape.votes,         # the whole and the part, the period, the votes (when who found nobody), defaults; the refusal last
     who.seats,           # the tobacco category, last
+    who.population,      # an explicit earlier population, resolved to exact IDs independently of material
     material.final,      # the material as the table reads it; the earlier answer's sources
     limits.final,        # what the data holds no values for; a contradiction
 )

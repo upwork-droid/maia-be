@@ -47,6 +47,9 @@ def _side_fits_evidence(store, types, sides):
 def reading(r):
     """The material as the question itself asks for it: tobacco, the topic words, the kinds of points."""
     out, question = Fields("material", r.out), r.question
+    request = out.get("material_request")
+    if isinstance(request, dict):
+        out.update({k: v for k, v in request.items() if OWNER.get(k) == "material" and k != "material_request"})
     out["about_tobacco"] = out.get("about_tobacco") is True
     out["topic_keywords"] = expand_families(specific_keywords([k.strip() for k in out.get("topic_keywords") or []
                                                                 if isinstance(k, str) and len(k.strip()) >= 2][:15]))
