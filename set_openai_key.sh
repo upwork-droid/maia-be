@@ -8,7 +8,7 @@
 # so a key without credit is never put in place, and never echoed. Switching back: run it again with the old key copied.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(dirname "$HERE")"                      # the maia folder: maia-be, maia-be-next, ...
+ROOT="$(dirname "$HERE")"                      # the maia folder: maia-be (prod), maia-be-dev, ...
 PY="$ROOT/.venv/bin/python"
 PROJECT=research-tool-pro1 SERVICE=maia-be REGION=asia-southeast1 SECRET=maia-openai-api-key
 LIVE=0; [ "${1:-}" = "--live" ] && LIVE=1

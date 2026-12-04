@@ -1272,7 +1272,7 @@ def test_a_long_chat_fits_the_request_limits(c, st):
     import eval_questions as E   # (sets CHAT_RETURN_CONTEXT for its own runs: put back below)
     if saved is None:
         os.environ.pop("CHAT_RETURN_CONTEXT", None)
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # this maia-be; its maia-fe next to it (maia-be-next: maia-fe-next)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # this maia-be; its maia-fe next to it (maia-be-dev: maia-fe-dev)
     fe = os.path.join(os.path.dirname(root), os.path.basename(root).replace("maia-be", "maia-fe"), "nginx", "maia-api.conf.template")
     if not os.path.exists(fe):
         pytest.skip(f"maia-fe's nginx route not found next to maia-be: {fe}")
