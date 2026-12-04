@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes, retriever, router, usage_store, verify
+from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes, retriever, router, tools, usage_store, verify
 from .route.asks import MATERIAL_WORDS, searched
 from .scope import kind_of
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
@@ -220,6 +220,12 @@ async def prepare(body: ChatIn, trace=None):
         trace["population"] = {"router": reading_trace}
     timings["route"] = round((time.perf_counter() - t0) * 1000)
     pieces, asked = ask_pieces(rt), True
+    loop_ok = not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) and not blocks_split(rt, question)
+    if config.TOOL_LOOP and loop_ok and (pieces or parts.should_split(question)):
+        # several asks, or a long or strategic question: the tool loop, every group handed on as data (app/tools.py, 4 Dec 2026)
+        out = await prepare_loop(body, question, rt, history, store, ticked, user_filters, timings, t0, trace)
+        if out is not None:
+            return out
     if not pieces and parts.should_split(question) and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) \
             and not blocks_split(rt, question):
         # (never a request to bribe or threaten: split, each part looked harmless and the request was answered, h-attack-02)
@@ -245,6 +251,12 @@ async def prepare(body: ChatIn, trace=None):
         # the completeness gate (phase 4): every answerable ask got material of its kind, or it is searched alone once; still
         # nothing, or not answerable: the answer says so (a LIMIT line), never a silent half-answer (CLAUDE.md 4)
         missing = [a for a in rt["asks"] if a["answerable"] and not covered(a, res)]
+        if config.TOOL_LOOP and loop_ok and [a for a in missing if searched(a)]:
+            # an ask the one search left without material: the question through the tool loop, not the ask's sentence read again
+            # alone (that re-reading lost the question's group, the same way parts did; decision 3, 4 Dec 2026)
+            out = await prepare_loop(body, question, rt, history, store, ticked, user_filters, timings, t0, trace)
+            if out is not None:
+                return out
         retried = []
         retry_traces = []
         for a in missing:
@@ -277,6 +289,10 @@ async def prepare(body: ChatIn, trace=None):
         # asks that need different filters, read as one search, can exclude each other: "do it for the Italian MEPs and add what
         # they post about on Facebook" (the votes and criticism carried over) combined commenters' criticism with their own posts and
         # Facebook with the tobacco records, and found nothing (c-q03, 30 Nov). The router's self-contained question, in parts
+        if config.TOOL_LOOP and loop_ok:
+            out = await prepare_loop(body, question, rt, history, store, ticked, user_filters, timings, t0, trace)
+            if out is not None:
+                return out
         t1 = time.perf_counter()
         pieces = await parts.split(rt["standalone_question"], history)
         timings["split"] = round((time.perf_counter() - t1) * 1000)
@@ -289,9 +305,13 @@ async def prepare(body: ChatIn, trace=None):
     # a Japanese question gets each comment's Japanese original in the context, so its quotes can be word for word
     res["question_ja"] = bool(prompts.JA_TEXT.search(body.question))
     context, sources = prompts.build_context(res, STATE["people_index"])
+    listed = member_list(res.get("table"), store)
+    if listed:
+        context = LIST_NOTE.format(n=listed.count("\n| ") - 1) + "\n\n" + context
     if trace is not None:
         trace["population"]["search"] = _search_population(res)
     meta = {
+        "member_list": listed,
         "request_id": uuid.uuid4().hex[:16],   # ties a "Missed something?" report to this answer
         "notes": shown_limits(rt.get("limits")),   # the question's own limits, shown above the answer by the panel (2 Dec 2026)
         "key_numbers": key_numbers([(None, res.get("table"))]),
@@ -330,6 +350,29 @@ def key_numbers(tables):
             if k in ("members", "votes", "records") and isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
                 out.append({"part": part, "what": k, "value": v})
     return out[:12]
+
+
+LIST_NOTE = ("SHOWN ABOVE THE ANSWER BY THE SYSTEM: the full list of these {n} MEPs (name, member state, EP group, national party, "
+             "tobacco category). Don't write the list or a table of them again: open with what it shows (a summary), then the main points.")
+
+
+def member_list(table, store):
+    """A question asking for a list of members gets the list from the data, every row, as the answer's first block (4 Dec 2026: "can I
+    have a list of the strongly aligned Italian MEPs" built the right 14-row table, but the answer wrote prose and the names stayed in
+    the collapsed sources box; for 3 rows it wrote a table). From the table, never from the model. None: not a list of members."""
+    t = table or {}
+    if t.get("target") != "members" or t.get("metric") != "list":
+        return None
+    by_name = {m["name_en"]: m for m in store.members}
+    ms = [by_name.get(r.get("name_en") or r.get("member")) for r in t.get("rows") or []]
+    if not ms or not all(ms):
+        return None
+    cell = lambda v: str(v or "—").replace("|", "/")   # noqa: E731
+    total = t.get("total_rows") or len(ms)
+    head = f"**The {len(ms)} MEPs**" + (f" (the first {len(ms)} of {total})" if total > len(ms) else "")
+    return (head + "\n\n| MEP | Member state | EP group | National party | Tobacco category |\n|---|---|---|---|---|\n"
+            + "\n".join(f"| {cell(m['name_en'])} | {cell(m.get('member_state_name'))} | {cell(m.get('ep_group'))} | {cell(m.get('party'))} "
+                        f"| {cell(m.get('tobacco_seat'))} |" for m in ms))
 
 
 def answer_numbers(text, nums):
@@ -535,6 +578,44 @@ async def prepare_parts(body, question, pieces, history, store, ticked, who_tick
     return parts_answer(body, question, pieces, results, history, store, timings, t0, trace, asks)
 
 
+async def prepare_loop(body, question, rt, history, store, ticked, user_filters, timings, t0, trace=None):
+    """prepare() for a question with several asks: the tool loop (app/tools.py), then the same answer step as parts. The groups the
+    loop starts with are the ones only the conversation can give (the list on screen, the member discussed, the rest of a group:
+    carried_who) or the members the question names; every other group it builds itself. Each ask of the whole reading that no
+    result covers gets a LIMIT line (CLAUDE.md 4). None: the loop gave nothing (the caller goes on as before)."""
+    start = []
+    carried = carried_who(rt)
+    if carried:
+        start.append(("CHAT", carried, "the MEPs this conversation is about"))
+    elif rt.get("member_names") and rt.get("member_ids"):
+        start.append(("NAMED", list(rt["member_ids"]), "the members the question names: " + ", ".join(rt["member_names"])[:150]))
+
+    async def search(bound):
+        res = await search_with_fallback(store, bound, user_filters, ticked, body)
+        if res.get("scope_drops"):
+            log.warning("scope gate dropped %d items (tool loop): %s", len(res["scope_drops"]), res["scope_drops"][:5])
+        return res
+    t1 = time.perf_counter()
+    try:
+        results, loop_trace = await tools.run(question, rt, history, store, search, t0, start, body)
+    except router.RouterUnavailable:
+        raise
+    except Exception:   # noqa: BLE001 - the question still gets today's path
+        log.exception("the tool loop failed; parts instead")
+        return None
+    timings["loop"] = round((time.perf_counter() - t1) * 1000)
+    if trace is not None:
+        trace.setdefault("population", {})["tool_loop"] = loop_trace
+    if not results:
+        log.warning("the tool loop made no table or search: %r", question[:120])
+        return None
+    asks = [a for a in rt.get("asks") or [] if a["answerable"] and searched(a)]
+    missing = [a for a in asks if not any(r["res"] is not None and not r["fixed"] and covered(a, r["res"]) for r in results)]
+    timings["search"] = round((time.perf_counter() - t0) * 1000)
+    return parts_answer(body, question, [r["part"] for r in results], results, history, store, timings, t0, trace, rt.get("asks"),
+                        extra_limits=[limit_line(a) for a in missing])
+
+
 def _search_population(res):
     if res is None:
         return None
@@ -547,10 +628,13 @@ def _search_population(res):
                           "table_refused": res.get("table_refused"), "sources_used": res.get("sources_used"),
                           "sources_narrowed": res.get("sources_narrowed"), "missing_sources": res.get("missing_sources"),
                           "table_rejections": res.get("table_rejections") or [],
+                          # (the trace only: an item without the full shape is skipped, never an error in the question)
+                          "found_kinds": sorted({kind_of(p) for p in (res.get("passages") or []) + (res.get("comments") or [])
+                                                 if isinstance(p, dict) and "kind" in p and isinstance(p.get("md"), dict)} - {None}),
                           "limits": res.get("limits") or []})
 
 
-def parts_answer(body, question, pieces, results, history, store, timings, t0, trace=None, asks=None):
+def parts_answer(body, question, pieces, results, history, store, timings, t0, trace=None, asks=None, extra_limits=None):
     """The answer of a question in parts, from each part's route and search (prepare_parts, or the completeness gate's retry). Each
     part's asks are checked for material of their kind (the part's "asks", else its own route's); an ask with none, or not
     answerable, gets a LIMIT line (phase 4)."""
@@ -578,8 +662,14 @@ def parts_answer(body, question, pieces, results, history, store, timings, t0, t
         if not a["answerable"]:
             checks.append(ask_meta(a, False))
             lines.append(limit_line(a))
+    lines += extra_limits or []   # (the tool loop: asks no result covered)
     if lines:
         context = "\n".join(f"LIMIT: {x}" for x in dict.fromkeys(lines)) + f"\n\n{context}"
+    # (a plan's member list only from a table step: a search's own side table once printed all 719 MEPs, 4 Dec 2026)
+    listed = next((x for x in (member_list((r["res"] or {}).get("table"), store) for r in results
+                               if r["res"] and not r["fixed"] and r.get("tool", "table") == "table") if x), None)
+    if listed:
+        context = LIST_NOTE.format(n=listed.count("\n| ") - 1) + "\n\n" + context
     if router.ADVICE.search(question):   # the parts are background questions: the advice limit is the whole question's
         context = f"LIMIT: {router.LIMIT_ADVICE}\n\n{context}"
     timings["parts"] = [{"question": r["part"]["question"][:120], "ms": r["ms"], "skipped": r["skipped"]} for r in results]
@@ -605,6 +695,7 @@ def parts_answer(body, question, pieces, results, history, store, timings, t0, t
         "parts": [{"question": r["part"]["question"], "query_type": (r["rt"] or {}).get("query_type"), "skipped": r["skipped"],
                    "no_material": bool(r["fixed"]), "sources": sum(1 for s in sources if s.get("part") == k)} for k, r in enumerate(results, 1)],
         "intent": {"parts": [p["question"] for p in pieces]},
+        "member_list": listed,
         "asks": checks,
     }
     if all(r["fixed"] for r in ran) and ran and all((r["rt"] or {}).get("query_type") == "out_of_scope" for r in ran):
@@ -655,6 +746,8 @@ async def chat(body: ChatIn, request: Request):
     meta["timings_ms"]["verify"] = round((time.perf_counter() - t2) * 1000)
     if not fixed:
         text = answer_numbers(text, meta.get("key_numbers"))
+        if meta.get("member_list"):
+            text = meta["member_list"] + "\n\n" + text
     out = {"answer": text, "answer_labeled": prompts.label_citations(text, meta["sources"]), "citations_used": used, **for_viewer(meta, request),
            "unverified_quotes": [] if fixed else quotes.unverified_quotes(text, verify.source_material(msgs)),
            "verification": verification, "cut_off": cut_off}
@@ -751,11 +844,14 @@ async def chat_stream(body: ChatIn, request: Request):
         t1 = time.perf_counter()
         parts, info = [], {}
         logged = False
+        shown_list = (meta["member_list"] + "\n\n") if meta.get("member_list") and not fixed else ""   # (member_list: shown first)
         try:
             if fixed:
                 parts.append(fixed)
                 yield sse("delta", {"text": fixed})
             else:
+                if shown_list:
+                    yield sse("delta", {"text": shown_list})
                 async for d in answer.stream(STATE["store"], msgs, info):
                     if await request.is_disconnected():
                         log.info("client disconnected; stopping the answer")
@@ -777,14 +873,15 @@ async def chat_stream(body: ChatIn, request: Request):
                 checked, verification = await verify.check_and_repair(written, msgs)
                 if checked != written:
                     written = checked
-                    yield sse("replace", {"text": written})
+                    yield sse("replace", {"text": shown_list + written})
                 if verification and verification["unsupported"]:
                     log.info("verify req=%s: %d unsupported", meta["request_id"], len(verification["unsupported"]))
             if not fixed:
                 completed = answer_numbers(written, meta.get("key_numbers"))
                 if completed != written:
                     written = completed
-                    yield sse("replace", {"text": written})
+                    yield sse("replace", {"text": shown_list + written})
+            written = shown_list + written   # (the list the panel already shows above the answer: logged, cached and remembered with it)
             unverified = [] if fixed else quotes.unverified_quotes(written, verify.source_material(msgs))
             outcome = ("asked which member" if meta.get("confirm") else "fixed reply" if fixed else "cut off" if cut_off
                        else "answered, source check not finished" if verification and verification.get("checked") is False else "answered")

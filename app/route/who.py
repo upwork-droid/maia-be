@@ -4,7 +4,7 @@ import re
 
 from ..country import C
 from ..names import CONTEXT_WORDS, WORDS, clean_name, name_key
-from .patterns import (CHOICE_CUE, CORRECTION, EXCEPT_WORDS, EXCLUDE_CUE, LISTED, ORDINALS, OWN_GROUP, PAST_WORDS, POINT_BACK,
+from .patterns import (CHOICE_CUE, CORRECTION, EXCEPT_WORDS, LISTED, ORDINALS, OWN_GROUP, PAST_WORDS, POINT_BACK,
                        POINT_TO_LIST, POINTS_AT_GROUP, POINTS_AT_MEMBER, POSITION_WORDS, PRONOUNS, STATE_ADJ, WHO_POST)
 from .reading import OWNER, Fields
 
@@ -151,18 +151,6 @@ def _describes(store, mid, text):
     return any(w and re.search(r"(?<!\w)" + re.escape(w.lower()) + r"(?!\w)", text) for w in words)
 
 
-def excluded(store, question):
-    """{field: [values]} named right after an exclusion cue (within a few words)."""
-    out = {}
-    for m in EXCLUDE_CUE.finditer(question or ""):
-        part = question[m.end():m.end() + 70]
-        part = re.split(r"[.;?!]|\bbut\b", part)[0]
-        for k, v in who_words(store, part).items():
-            out.setdefault(k, [])
-            out[k] += [x for x in v if x not in out[k]]
-    return out
-
-
 def who_words(store, question):
     """The EP groups, national parties and member states a question names in so many words (the country file's group aliases,
     singular too; member-state adjectives): the safety net when the router set none of them. -> {field: [values]}"""
@@ -247,12 +235,15 @@ def lists(r):
         out["listed_ref"] = {"which": "all", "positions": []}   # "no, I meant the Lega ones": the Lega ones OF that list
     if back and not any(out.get(k) for k in ("party", "ep_group", "member_state")):
         out.update(who_words(store, question))   # "the PfE ones instead": the router set no group (1 run in 16, 27 Nov)
-    for field, gone in excluded(store, question).items():
-        allv = store.enums.get(field) or []
-        # the model may have kept ONLY the excluded value: then the rest is every other value (1 run in 2 had member_state=[Germany])
-        keep = [v for v in (out.get(field) or []) if v not in gone] or [v for v in allv if v not in gone]
-        out[field] = keep if keep != allv else []
-    named_groups = {k: v for k, v in who_words(store, question).items() if k not in excluded(store, question)}.get("ep_group")
+    for field in ("member_state", "ep_group", "party"):
+        # the ones the question leaves out, as the reading wrote them (its *_except fields, 4 Dec 2026: before, a word rule found them
+        # after "except" / "other than" … and missed "non-French"): every other value, or the named ones less those
+        gone = out.get(field + "_except") or []
+        if gone:
+            allv = store.enums.get(field) or []
+            keep = [v for v in (out.get(field) or []) if v not in gone] or [v for v in allv if v not in gone]
+            out[field] = keep if keep != allv else []
+    named_groups = {k: v for k, v in who_words(store, question).items() if not out.get(k + "_except")}.get("ep_group")
     if named_groups and out.get("ep_group") and not set(named_groups) & set(out["ep_group"]):
         out["ep_group"] = named_groups   # the question names the group in so many words: "Greens/EFA" was read as ECR (1 run in 74)
     if not out.get("listed_ref") and on_screen and POINT_TO_LIST.search(question):

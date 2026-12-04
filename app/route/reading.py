@@ -9,7 +9,8 @@ import dataclasses
 
 # the route's fields by the stage that decides them; "by" (who read the question: the AI, a stub, the fallback) is the reading's own
 OWNERS = {
-    "who": {"member_names", "member_ids", "listed_ref", "party", "ep_group", "member_state", "gender", "tobacco_seat", "tobacco_searched",
+    "who": {"member_names", "member_ids", "listed_ref", "party", "ep_group", "member_state", "member_state_except", "ep_group_except",
+            "party_except", "gender", "tobacco_seat", "tobacco_searched",
             "known_names", "pending_names", "focus_members", "confirm", "ambiguous", "who", "who_chosen", "focus_kept", "list_missing",
             "posts", "committees", "follows_member", "standalone_question"},
     "material": {"suggested_sources", "point_type", "sentiment", "platform", "own_words", "about_tobacco", "topic_keywords", "evidence_types",

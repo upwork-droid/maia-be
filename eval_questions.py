@@ -104,6 +104,9 @@ def part_population_checks(expect, response, store):
     return checks
 
 
+SOURCE_KINDS = {"comments": ("comment",), "comment_cards": ("comment_card",), "posts": ("post",), "tobacco": ("evidence",)}
+
+
 def traced_searches(response):
     """Every search a question ran, whatever the path: the single search, each part, each retry (population_trace). -> [search]"""
     pt = response.get("population_trace") or {}
@@ -127,7 +130,9 @@ def group_checks(expect, response, store):
         return [{"check": "searches traced", "ok": False, "detail": "no population trace in the response"}]
     for label, want in (expect.get("searches_members_sql") or {}).items():
         expected = {str(r["member_id"]) for r in store.q(want["sql"])}
-        cands = [s for s in searches if set(s.get("sources_used") or []) & set(want["sources"])]
+        # (a search's sources_used is every ticked source, also for a table: what it actually brought decides, when recorded)
+        kinds = {k for src in want["sources"] for k in SOURCE_KINDS.get(src, ())}
+        cands = [s for s in searches if (set(s["found_kinds"]) & kinds if "found_kinds" in s else set(s.get("sources_used") or []) & set(want["sources"]))]
         ok = any(members(s) == expected for s in cands)
         out.append({"check": f"a search of {'/'.join(want['sources'])} covered exactly {label} ({len(expected)})", "ok": ok,
                     "detail": "" if ok else "; ".join(f"{len(members(s))}{' (all MEPs)' if s.get('all_members') else ''}"

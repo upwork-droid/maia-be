@@ -120,6 +120,9 @@ def schema(enums, committees=None):
         "party": _arr(enums["party"]),
         "ep_group": _arr(enums["ep_group"]),
         "member_state": _arr(enums["member_state"]),
+        "member_state_except": _arr(enums["member_state"]),
+        "ep_group_except": _arr(enums["ep_group"]),
+        "party_except": _arr(enums["party"]),
         "gender": _arr(enums.get("gender")),
         "tobacco_seat": _arr(enums["tobacco_seat"]),
         "tobacco_side": _arr(TOBACCO_SIDES),
@@ -296,7 +299,9 @@ Return JSON only. Fields:
   top: the categories already say it.
 - filters (empty list / null when not asked): party (national party, as in the list: "AfD" = "Alternative für Deutschland"),
   ep_group (the political group in the Parliament: "EPP", "S&D", "Renew", "Greens", "ECR", "Patriots", "ESN", "The Left",
-  "non-attached"), member_state (the country, as in the list: "German MEPs" = Germany), gender (Female / Male: "women",
+  "non-attached"), member_state (the country, as in the list: "German MEPs" = Germany); member_state_except, ep_group_except,
+  party_except: the ones a question leaves OUT ("except the Italians", "non-French MEPs", "leaving out the EPP"), never put in
+  member_state / ep_group / party themselves; gender (Female / Male: "women",
   "female MEPs", "men"; comparing women and men = group_by gender instead), tobacco_seat, tobacco_side, strength, point_type,
   platform, sentiment (praised / criticised / mixed / neutral), date_from / date_to (YYYY-MM-DD). sentiment uses the comment
   cards' stance words: supportive ("loved for", praise), critical ("criticised for"), mixed, neutral (includes off-topic
@@ -477,7 +482,7 @@ Rules:
 
 def empty_route(question):
     return {"query_type": "topic_search", "standalone_question": question, "suggested_sources": [], "sql_mode": None, "member_names": [],
-            "party": [], "ep_group": [], "member_state": [], "gender": [], "tobacco_seat": [], "tobacco_side": [], "strength": [],
+            "party": [], "ep_group": [], "member_state": [], "member_state_except": [], "ep_group_except": [], "party_except": [], "gender": [], "tobacco_seat": [], "tobacco_side": [], "strength": [],
             "point_type": [], "platform": [], "sentiment": [], "date_from": None, "date_to": None, "table": None, "member_ids": [], "posts": [],
             "committees": [], "who": [], "evidence_type": [], "evidence_types": [], "tobacco_searched": None, "listed_ref": None,
             "follows_member": None, "about_earlier_answer": None, "change": None, "own_words": None, "limits": [], "about_tobacco": False,

@@ -73,6 +73,8 @@ TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of t
 MAIA_ROLES = frozenset(r.lower() for r in re.split(r"[,;\s]+", os.environ.get("MAIA_ROLES", "")) if r)
 PARTS_WORDS_MIN = int(os.environ.get("PARTS_WORDS_MIN", "35"))
 PARTS_START_BY_S = float(os.environ.get("PARTS_START_BY_S", "60"))
+# a question with several asks goes through the tool loop (app/tools.py) instead of parts; off until it is measured (4 Dec 2026)
+TOOL_LOOP = os.environ.get("MAIA_TOOL_LOOP", "0") == "1"
 TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25); answers must stay < 60 s, so little room above this
 MAX_QUESTION_CHARS = 4000   # (was 1000: a long brief was refused outright; long questions are searched in parts, 3 Dec 2026)
 # no limit on a conversation's turns (was 12, before that 6): older turns come as compact memories within a size budget (app/memory.py)

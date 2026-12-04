@@ -9,8 +9,7 @@ whole, whom a follow-up is about) is the AI's reading, checked by code against t
   safety (deliberately deterministic: the model varies, a refusal must not)
       ILLEGAL (bribe / blackmail / threaten: refused), ADVICE, TASK, WRITE_TASK (limits said first), NEVER_HOLDS (data_never_holds)
   parsers of structured text (dates, votes, groupings, exclusions: values, not meaning)
-      OPEN_START, OPEN_END, TWO_BOUNDS, SINCE_ELECTION, BEFORE_WORD (periods); EXCLUDE_CUE
-      ("excluding Hungary": every other value); WHO_POST, PAST_WORDS (a post named when the reading named nobody); TOBACCO_WORDS
+      OPEN_START, OPEN_END, TWO_BOUNDS, SINCE_ELECTION, BEFORE_WORD (periods); WHO_POST, PAST_WORDS (a post named when the reading named nobody); TOBACCO_WORDS
       (the country file's tobacco stems); who.py / material.py inline: name matching, list lines, ordinals, keyword containment
   pointers to the list on screen or the conversation (they guard the reading's who_from: a list is used only when a word points back)
       POINT_BACK, POINT_TO_LIST, POSITION_WORDS, EXCEPT_WORDS, OWN_GROUP, CORRECTION, POINTS_AT_MEMBER, POINTS_AT_GROUP, CHOICE_CUE
@@ -190,9 +189,7 @@ PRONOUNS = {name_key(w) for w in ("he", "she", "him", "her", "his", "hers", "the
                                    "these", "those", "you", "we", "us", "me", "both", "either", "neither")}
 
 
-# "don't include the non-attached", "excluding Hungary", "other than the EPP": what follows is left OUT. The filters have no
-# "not", so the field becomes every value but those; read as a filter the model sometimes kept ONLY them (c-shape-01, 28 Nov)
-EXCLUDE_CUE = re.compile(r"\b(?:do(?:n't| not)\s+include|leave\s+out|leaving\s+out|exclud(?:e|ing)|except(?:\s+for)?|other\s+than|"
-                         r"not\s+counting|apart\s+from|without)\b", re.I)
+# (EXCLUDE_CUE, the word rule for "except" / "other than" …, went on 4 Dec 2026: the reading writes what a question leaves out in
+# member_state_except / ep_group_except / party_except, and who.lists makes it every other value)
 
 
