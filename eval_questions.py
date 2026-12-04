@@ -104,6 +104,49 @@ def part_population_checks(expect, response, store):
     return checks
 
 
+def traced_searches(response):
+    """Every search a question ran, whatever the path: the single search, each part, each retry (population_trace). -> [search]"""
+    pt = response.get("population_trace") or {}
+    out = [pt["search"]] if isinstance(pt.get("search"), dict) else []
+    out += [p["search"] for p in pt.get("parts") or [] if isinstance(p.get("search"), dict) and not p.get("skipped")]
+    out += [r["search"] for r in pt.get("retry_attempts") or [] if isinstance(r.get("search"), dict)]
+    return out
+
+
+def group_checks(expect, response, store):
+    """The groups a question's searches covered, checked against independent SQL, on any path (4 Dec 2026: c-time-02 searched every
+    MEP for "commenters of those who voted against" on every version, and its test only looked for words in the answer).
+      searches_members_sql  {label: {"sources": [...], "sql": ...}}: some search over one of these sources covered exactly these MEPs
+      searches_within_sql   every search covered only MEPs this SQL returns (and none covered everyone)
+      searches_exclude_sql  no search covered any MEP this SQL returns (and none covered everyone)"""
+    searches = traced_searches(response)
+    every = {str(m["member_id"]) for m in store.members}
+    members = lambda s: every if s.get("all_members") else {str(i) for i in s.get("member_ids") or []}   # noqa: E731
+    out = []
+    if not searches and any(k in expect for k in ("searches_members_sql", "searches_within_sql", "searches_exclude_sql")):
+        return [{"check": "searches traced", "ok": False, "detail": "no population trace in the response"}]
+    for label, want in (expect.get("searches_members_sql") or {}).items():
+        expected = {str(r["member_id"]) for r in store.q(want["sql"])}
+        cands = [s for s in searches if set(s.get("sources_used") or []) & set(want["sources"])]
+        ok = any(members(s) == expected for s in cands)
+        out.append({"check": f"a search of {'/'.join(want['sources'])} covered exactly {label} ({len(expected)})", "ok": ok,
+                    "detail": "" if ok else "; ".join(f"{len(members(s))}{' (all MEPs)' if s.get('all_members') else ''}"
+                                                       f" over {s.get('sources_used')}" for s in cands) or "no such search"})
+    if expect.get("searches_within_sql"):
+        allowed = {str(r["member_id"]) for r in store.q(expect["searches_within_sql"])}
+        bad = [s for s in searches if s.get("all_members") or not members(s) <= allowed]
+        out.append({"check": f"every search stays within the question's group ({len(allowed)})", "ok": not bad,
+                    "detail": "; ".join(f"{'all MEPs' if s.get('all_members') else f'{len(members(s) - allowed)} outside'} over "
+                                        f"{s.get('sources_used')}" for s in bad)})
+    if expect.get("searches_exclude_sql"):
+        gone = {str(r["member_id"]) for r in store.q(expect["searches_exclude_sql"])}
+        bad = [s for s in searches if s.get("all_members") or members(s) & gone]
+        out.append({"check": f"no search covers the excluded MEPs ({len(gone)})", "ok": not bad,
+                    "detail": "; ".join(f"{'all MEPs' if s.get('all_members') else f'{len(members(s) & gone)} excluded included'} over "
+                                        f"{s.get('sources_used')}" for s in bad)})
+    return out
+
+
 def checks(item, d, store, with_answer=True):
     e = item.get("expect", {})
     if not with_answer:   # --no-answer: only what the router and retrieval decide
@@ -115,7 +158,7 @@ def checks(item, d, store, with_answer=True):
     plain = lambda t: (t or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')   # noqa: E731
     answer = plain(d.get("answer"))
     comments = [s for s in srcs if s["kind"] == "comment"]
-    out = part_population_checks(e, d, store)
+    out = part_population_checks(e, d, store) + group_checks(e, d, store)
 
     def c(name, ok, detail=""):
         out.append({"check": name, "ok": bool(ok), "detail": "" if ok else str(detail)[:300]})
