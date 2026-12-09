@@ -28,7 +28,10 @@ OPENAI_TIMEOUT = float(os.environ.get("OPENAI_TIMEOUT", "50"))          # Fireba
 # OPENAI_TIMEOUT. The first reading ("route"): 594 readings in the saved runs, median 3.5 s, 99.9% under 10.2 s, one at 56.8 s
 # (c-brief-02, 4 Dec: a 50 s wait, then a normal 5 s retry, and every part skipped for lack of time). Cut at 15 s, retried once by
 # its caller (router.route): a stuck reading costs about 16 s, not 50. Calls without a limit here keep OPENAI_TIMEOUT.
-CALL_TIMEOUT_S = {"route": float(os.environ.get("MAIA_ROUTE_TIMEOUT_S", "15"))}
+CALL_TIMEOUT_S = {"route": float(os.environ.get("MAIA_ROUTE_TIMEOUT_S", "15")),
+                  # which asks a question's period, platforms and stance belong to (tools.ask_conditions): a small call; on a
+                  # cut, every ask takes the question's conditions
+                  "ask_conditions": float(os.environ.get("MAIA_ASK_CONDITIONS_TIMEOUT_S", "15"))}
 
 TOP_K_CARDS = 12
 TOP_K_COMMENTS = 14

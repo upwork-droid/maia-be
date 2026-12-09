@@ -10,7 +10,7 @@ from types import SimpleNamespace
 STATES = ["Exampleland", "Otherland", "Thirdland"]
 EMPTY = {"member_state": [], "member_state_except": [], "ep_group": [], "ep_group_except": [], "party": [], "party_except": [],
          "gender": [], "tobacco_category": [], "tobacco_category_except": [], "committee": [], "tobacco_searched": None,
-         "with_tobacco_evidence": None, "file": None, "part": None, "by": None, "material": None, "request": None}
+         "with_tobacco_evidence": None, "file": None, "part": None, "by": None, "material": None, "request": None, "ask": None}
 
 
 def step(sid, tool, within, **kw):
@@ -25,6 +25,8 @@ def _store():
     votes = [{"m": m["member_id"], "position": "against" if i % 3 == 0 else "for"} for i, m in enumerate(members)]
 
     def q(sql, params=None):
+        if "MIN(date)" in sql:
+            return [{"f": "Example file", "lo": "2026-06-17", "hi": "2026-06-17"}]
         if "AS f FROM votes" in sql:
             return [{"f": "Example file"}]
         if "FROM votes" in sql:
@@ -43,7 +45,7 @@ def _store():
                            committee_codes={"ENVI": "Environment"}, q=q)
 
 
-def _run(monkeypatch, plans, rt=None, reading=None, t0=None, tables=None, rows=None, progress=None):
+def _run(monkeypatch, plans, rt=None, reading=None, t0=None, tables=None, rows=None, progress=None, conditions=None):
     """Runs plan-check-run with the planner's plans scripted (the first, then the corrected one). -> (results, trace, searched routes,
     planner messages)."""
     from app import llm, populations, router, scope, tools
@@ -52,6 +54,8 @@ def _run(monkeypatch, plans, rt=None, reading=None, t0=None, tables=None, rows=N
     asked = []
 
     async def complete_json(messages, schema, name="route", model=None, effort=None):
+        if name == "ask_conditions":   # which asks the question's conditions belong to (scripted)
+            return conditions or {"asks": []}
         asked.append(list(messages))
         return {"steps": plans.pop(0) if plans else []}
 
@@ -278,8 +282,8 @@ def test_a_plan_with_no_step_for_an_ask_is_sent_back(monkeypatch):
     """Each ask of the first reading needs a step that can give its kind of material, before anything runs."""
     asks = [{"text": "Which of them met tobacco companies?", "capability": "material_search", "material": "evidence", "answerable": True},
             {"text": "How did they vote?", "capability": "votes_table", "material": "votes", "answerable": True}]
-    bad = [step("s1", "votes", "ALL", file="Example file", part="final")]
-    good = bad + [step("s2", "search", "ALL", material="tobacco_evidence", request="meetings")]
+    bad = [step("s1", "votes", "ALL", file="Example file", part="final", ask=2)]
+    good = bad + [step("s2", "search", "ALL", material="tobacco_evidence", request="meetings", ask=1)]
     _, trace, searched, asked = _run(monkeypatch, [bad, good], rt={"asks": asks})
     assert len(asked) == 2 and len(trace["problems"][0]) == 1 and "met tobacco companies" in trace["problems"][0][0]
     assert any(s["standalone_question"].startswith("Their tobacco evidence") for s in searched)
@@ -473,3 +477,137 @@ def test_a_later_grouping_maia_cannot_split_by_is_said_not_refused():
     assert a["answerable"] and a["group_by"] == "ep_group" and a["then_by"] == [] and a["cannot_by"] == ["platform"]
     old = asks.checked({"text": "x", "material": "votes", "capability": "votes_table", "group_by": "party", "answerable": True}, 0, "q")
     assert (old["group_by"], old["then_by"]) == ("party", []), "a reading recorded before (one value) still reads"
+
+
+def _cond_ask(text, cap, material, **kw):
+    return {"text": text, "capability": cap, "material": material, "group_by": None, "then_by": [], "categories": [],
+            "answerable": True, "date_from": None, "date_to": None, "platform": [], "sentiment": [], **kw}
+
+
+def test_each_step_names_the_ask_it_serves():
+    """Every votes, table or search step serves one ask (9 Dec 2026), as data: a step without one is sent back once; after the
+    correction it still runs (never dropped for a missing number). An ask is covered only by its own steps."""
+    from app import tools
+    asks = [_cond_ask("How did they vote?", "votes_table", "votes"), _cond_ask("What do commenters say?", "material_search", "comments")]
+    vote = {"id": "s1", "tool": "votes", "within": "ALL", "file": "F", "part": "final", "by": []}
+    search = {"id": "s2", "tool": "search", "within": "ALL", "material": "comments", "request": "x"}
+    probs = tools.check([vote, search], [], False, asks=asks)
+    assert sum("name the ask it serves" in p for p in probs) == 2
+    assert not tools.check([{**vote, "ask": 1}, {**search, "ask": 2}], [], False, asks=asks)
+    assert not tools.check([vote, search], [], False, allow_all=True, asks=asks), "after the correction: runs, never dropped"
+    wrong = tools.check([{**vote, "ask": 1}, {**search, "ask": 1}], [], False, asks=asks)
+    assert any(p.startswith("ask 2") for p in wrong), "the comment search labelled for the votes ask leaves ask 2 unserved"
+
+
+
+
+def test_vote_groups_keep_to_the_asks_period():
+    """The groups a votes step hands on follow its ask's period, as its table does (the same SQL condition)."""
+    from app import tools
+    st, seen = _store(), []
+    inner = st.q
+    st.q = lambda sql, params=None: (seen.append((sql, params)), inner(sql, params))[1]
+    tools.vote_groups(tools.Groups(st), st, "ALL", "Example file", "final", ("2026-01-01", "2026-12-31"))
+    sql, params = seen[-1]
+    assert "date >= ?" in sql and "date <= ?" in sql and params[-2:] == ["2026-01-01", "2026-12-31"]
+    tools.vote_groups(tools.Groups(st), st, "ALL", "Example file", "final")
+    assert "date >=" not in seen[-1][0], "no period: every vote, as before"
+
+
+def test_an_asks_period_stays_on_its_own_steps(monkeypatch):
+    """The live question (9 Dec 2026): "voted for tobacco this year … and the most commented-on MEPs". The question's period and
+    platform are found by the first reading; which asks they belong to is data (one small call, choosing from the question's own);
+    the planner wrote "in 2026" into every request, and the steps keep their ask's conditions, whatever their words were read as.
+    The answer is told each part's ask, never the planner's words."""
+    asks = [_cond_ask("Who voted for it this year?", "votes_table", "votes"),
+            _cond_ask("What do commenters on X say about them?", "material_search", "comments"),
+            _cond_ask("Who is most commented on?", "members_table", "facts")]
+    rt = {"asks": asks, "date_from": "2026-01-01", "date_to": "2026-12-31", "platform": ["X"]}
+    in_2026 = {"date_from": "2026-01-01", "date_to": "2026-12-31", "platform": ["X"]}
+    plan = [step("s1", "votes", "ALL", file="Example file", part="final", ask=1),
+            step("s2", "search", "s1.for", material="comments", request="on X in 2026", ask=2),
+            step("s3", "table", "ALL", request="most commented on in 2026", ask=3)]
+    said = {"asks": [{"ask": 1, "period": True, "platform": []}, {"ask": 2, "period": False, "platform": ["X"]},
+                     {"ask": 3, "period": False, "platform": []}]}
+    results, trace, searched, _ = _run(monkeypatch, [plan], rt=rt, conditions=said,
+                                       reading={"on X in 2026": in_2026, "most commented on in 2026": in_2026})
+    by_q = {b["standalone_question"].split(":")[-1].strip(): b for b in searched}
+    assert not trace["problems"]
+    assert (by_q["on X in 2026"]["date_from"], by_q["on X in 2026"]["platform"]) == (None, ["X"])
+    assert (by_q["most commented on in 2026"]["date_from"], by_q["most commented on in 2026"]["platform"]) == (None, [])
+    votes = next(b for q, b in by_q.items() if q.startswith("How they voted"))
+    assert (votes["date_from"], votes["date_to"]) == ("2026-01-01", "2026-12-31")
+    heads = [r["part"]["question"] for r in results]
+    assert any(h.startswith("Who is most commented on?") for h in heads) and not any("in 2026" in h for h in heads)
+
+
+def test_a_tables_kind_of_material_is_its_asks(monkeypatch):
+    """The live question (9 Dec 2026): the planner wrote "rank MEPs by comments on their own X posts"; read as own posts only, a
+    filter a comment-count table can't apply, the ranking was refused. A table's kind of material comes from its ask (the
+    question's own, assigned like a period), never from the step's words; a search keeps its step's reading, as before."""
+    asks = [_cond_ask("What do they post about?", "material_search", "own_posts"),
+            _cond_ask("Who is most commented on?", "members_table", "facts")]
+    own = {"point_type": ["own_posts"]}
+    plan = [step("s1", "search", "ALL", material="own_posts", request="their own posts", ask=1),
+            step("s2", "table", "ALL", request="ranked by comments on their own posts", ask=2)]
+    _, trace, searched, _ = _run(monkeypatch, [plan], rt={"asks": asks}, reading={"their own posts": own,
+                                                                                  "ranked by comments on their own posts": own})
+    by_q = {b["standalone_question"].split(":")[-1].strip(): b for b in searched}
+    assert not trace["problems"]
+    assert by_q["ranked by comments on their own posts"]["point_type"] == []
+    assert by_q["their own posts"]["point_type"] == ["own_posts"]
+    plan = [step("s0", "find_members", "ALL", member_state=["Exampleland"]), step("s1", "table", "ALL", request="speeches counted", ask=1),
+            step("s2", "table", "s0", request="comments counted", ask=2)]
+    said = {"asks": [{"ask": 1, "point_type": ["plenary"]}, {"ask": 2, "point_type": []}]}
+    tables = [_cond_ask("Who speaks most in plenary?", "members_table", "facts"), asks[1]]
+    _, _, searched, _ = _run(monkeypatch, [plan], rt={"asks": tables, "point_type": ["plenary"]}, conditions=said,
+                             reading={"comments counted": own})
+    by_q = {b["standalone_question"].split(":")[-1].strip(): b for b in searched}
+    assert by_q["speeches counted"]["point_type"] == ["plenary"] and by_q["comments counted"]["point_type"] == []
+
+
+def test_the_questions_conditions_are_assigned_never_invented():
+    """No condition in the question: no call, nothing put on the steps. One ask: it takes them all. A failed call: every ask takes
+    them all (the question's reading). The call can only choose among the question's own conditions."""
+    import asyncio as aio
+    from app import llm, tools
+    asks = [_cond_ask("a", "votes_table", "votes"), _cond_ask("b", "material_search", "comments")]
+    calls = []
+
+    async def fake(messages, schema, name="route", model=None, effort=None):
+        calls.append(schema)
+        if name == "fail":
+            raise RuntimeError
+        return {"asks": [{"ask": 2, "period": True, "platform": ["X", "Made-up"]}]}
+    llm_complete = llm.complete_json
+    try:
+        llm.complete_json = fake
+        assert aio.run(tools.ask_conditions("q", asks, {})) == {1: {}, 2: {}} and not calls
+        one = aio.run(tools.ask_conditions("q", asks[:1], {"date_from": "2026-01-01", "platform": ["X"]}))
+        assert one == {1: {"date_from": "2026-01-01", "date_to": None, "platform": ["X"]}} and not calls
+        got = aio.run(tools.ask_conditions("q", asks, {"date_from": "2026-01-01", "date_to": "2026-12-31", "platform": ["X"]}))
+        assert got[2] == {"date_from": "2026-01-01", "date_to": "2026-12-31", "platform": ["X"]}
+        assert got[1] == {"date_from": "2026-01-01", "date_to": "2026-12-31", "platform": ["X"]}, "an ask the call left out keeps all"
+        enum = calls[-1]["properties"]["asks"]["items"]["properties"]["platform"]["items"]["enum"]
+        assert enum == ["X"], "only the question's own platforms can be chosen"
+
+        async def failing(*a, **kw):
+            raise RuntimeError
+        llm.complete_json = failing
+        assert aio.run(tools.ask_conditions("q", asks, {"platform": ["X"]})) == {1: {"platform": ["X"]}, 2: {"platform": ["X"]}}
+    finally:
+        llm.complete_json = llm_complete
+
+
+def test_a_votes_step_outside_its_asks_period_is_sent_back():
+    """The live question (9 Dec 2026): "voted for tobacco this year" planned on the smoke-free vote of 28 Nov 2024. The file's vote
+    dates are data: a votes step whose file was voted outside its ask's period goes back once, naming the files voted in it."""
+    from app import tools
+    asks = [_cond_ask("Who voted for it this year?", "votes_table", "votes")]
+    conds = {1: {"date_from": "2026-01-01", "date_to": "2026-12-31"}}
+    dates = {"Smoke-free": ("2024-11-28", "2024-11-28"), "Excise": ("2026-06-17", "2026-06-17")}
+    vote = {"id": "s1", "tool": "votes", "within": "ALL", "part": "final", "by": [], "ask": 1}
+    probs = tools.check([{**vote, "file": "Smoke-free"}], [], False, asks=asks, vote_dates=dates, conds=conds)
+    assert any("was voted 2024-11-28, outside ask 1's period" in p and "the files voted in it are Excise" in p for p in probs)
+    assert not tools.check([{**vote, "file": "Excise"}], [], False, asks=asks, vote_dates=dates, conds=conds)
+    assert not tools.check([{**vote, "file": "Smoke-free"}], [], False, asks=asks, vote_dates=dates, conds={1: {}})
