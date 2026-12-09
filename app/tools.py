@@ -48,8 +48,27 @@ PROFILE = {"member_state": "member_state_name", "ep_group": "ep_group", "party":
 WHO_FIELDS = ("member_state", "member_state_except", "ep_group", "ep_group_except", "party", "party_except", "gender",
               "tobacco_category", "tobacco_category_except", "committee")
 POSITIONS = ("for", "against", "abstention", "did_not_vote")
+VOTE_TOP = re.compile(r"(for|against|abstention|did_not_vote)\.top:([1-9]\d?|100)")   # s1.against.top:5 (a votes step with `by`)
 TOOLS = ("find_members", "votes", "table", "search")
-BY_WORDS = {"ep_group": "EP group", "member_state": "member state", "party": "national party"}
+# how a votes or table step's counts are broken down: an ordered list (7 Dec 2026), in the plan as data, set on the step's table when
+# it is read (bind_by) and compared with the asks' groupings by check(); the table key where it differs (tobacco_category).
+# The breakdowns are the reading's own (router.GROUP_BY), never a second list: kept by hand, the planner's list twice lacked one the
+# reading used (tobacco_category, 7 Dec; member, 9 Dec 2026: "how each voted" was read as votes per member, the planner could only
+# count by position, and check() skipped the grouping its list didn't hold: the answer said the positions were "unavailable")
+TABLE_KEY = {"tobacco_category": "tobacco_seat"}
+PLAN_KEY = {v: k for k, v in TABLE_KEY.items()}
+_BY_LABEL = {"ep_group": "EP group", "member_state": "member state", "party": "national party", "tobacco_seat": "tobacco category",
+             "sentiment": "comment stance", "member": "MEP", "evidence_type": "kind of evidence", "file": "vote file"}
+BY_WORDS = {PLAN_KEY.get(g, g): _BY_LABEL.get(g, g.replace("_", " ")) for g in router.GROUP_BY}
+# a members table's rows are its MEPs: an ask counted "per member" is served by any table step (a list is one row per MEP)
+ROWS_ARE = {"members_table": "member"}
+COUNTING = ("members_table", "votes_table", "topic_counts")   # the asks a table or votes step serves
+
+
+def by_of(s):
+    """A step's groupings, in order (an old single value reads as one)."""
+    b = s.get("by")
+    return [x for x in dict.fromkeys(b if isinstance(b, list) else [b]) if x in BY_WORDS]
 MAKES = {"find_members": {""}, "votes": {"." + p for p in POSITIONS}, "table": {".listed", ".top"}, "search": set()}
 
 SYSTEM = (
@@ -61,14 +80,20 @@ SYSTEM = (
     "come from the conversation; a step can work on an EARLIER step's result: \"s1\" (the MEPs a find_members step found), "
     "\"s1.against\" / \"s1.for\" / \"s1.abstention\" / \"s1.did_not_vote\" (how they voted, from a votes step), \"s2.listed\" (the MEPs a "
     "table listed, e.g. a ranking's top ten), \"s2.top\" (the MEPs of a table's first row, e.g. the member state with the most), "
-    "\"s2.top:5\" (the MEPs of its first five rows, e.g. \"those five member states\").\n"
+    "\"s2.top:5\" (the MEPs of its first five rows, e.g. \"those five member states\"), \"s1.against.top:5\" (from a votes "
+    "step with `by`: those who voted against in the five groups of its first `by` with the most votes against, e.g. \"the five member "
+    "states that cast the most votes against\").\n"
     "Tools: find_members (any condition on WHO the MEPs are: member state, EP group, national party, gender, tobacco category, "
     "committee, has tobacco evidence, and what to leave out with the _except lists); votes (how a group voted on a file: file, part, and "
-    "`by` to break the counts down by EP group, member state or party, e.g. \"did the Socialists split?\"); "
-    "table (a count, ranking, average or list: `request` in plain words); search (`material` and what to look for in it as `request`). "
+    "`by` to break the counts down, e.g. \"did the Socialists split?\" = [ep_group], \"how did each of them vote?\" = [member], one "
+    "row per MEP with their position); "
+    "table (a count, ranking, average or list: `request` in plain words, and `by` for how it is broken down); search (`material` and what to look for in it as `request`). "
     "A request says WHAT to count, list or look for (topic, platform, stance, period, grouping), never who: who is the group. Use ALL "
     "only when the question is about all MEPs. A search or table covers every member of its group: one step per kind of material and "
-    "group, never member by member. Most questions need two to five steps. Fields a tool does not use: empty or null.")
+    "group, never member by member. `by` (votes and table) is a list in order, one entry per separate breakdown: \"per EP group, how many "
+    "with industry ties, how many tobacco-control\" = [ep_group, tobacco_category] in one table, or one group and table per category; "
+    "a separate number for each value is a breakdown, one number for several values together is a group. Most questions need two to "
+    "five steps. Fields a tool does not use: empty or null.")
 
 
 class ToolError(ValueError):
@@ -126,7 +151,7 @@ def plan_schema(store):
     props["with_tobacco_evidence"] = {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
     props["file"] = _one_of(_enum(files))
     props["part"] = _one_of(["final", "amendments"])
-    props["by"] = _one_of(list(BY_WORDS))
+    props["by"] = {"type": "array", "items": {"type": "string", "enum": list(BY_WORDS)}}
     props["material"] = _one_of(sorted(MATERIAL))
     props["request"] = {"anyOf": [{"type": "string"}, {"type": "null"}]}
     step = {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
@@ -145,10 +170,13 @@ def find_members(groups, store, base_handle, a, what_prefix=""):
                 ok = False
             if a.get(field + "_except") and m.get(col) in a[field + "_except"]:
                 ok = False
-        if a.get("tobacco_searched") is not None and bool(m.get("tobacco_searched")) != a["tobacco_searched"]:
-            ok = False
         if ok:
             out.append(m["member_id"])
+    if a.get("tobacco_searched") is not None:
+        # from the members table: the in-memory member records don't carry it, so "searched for tobacco ties" matched nobody
+        # (8 Dec 2026: c-long-01's "how many were searched" found 0 of the 373)
+        searched = {r["member_id"] for r in store.q("SELECT member_id::text AS member_id FROM members WHERE tobacco_searched")}
+        out = [i for i in out if (i in searched) == a["tobacco_searched"]]
     if a.get("with_tobacco_evidence") is not None:
         has = {r["member_id"] for r in store.q("SELECT member_id::text AS member_id FROM members WHERE tobacco_evidence_items > 0")}
         out = [i for i in out if (i in has) == a["with_tobacco_evidence"]]
@@ -184,7 +212,7 @@ def meaning(tool, step, rt):
     the same run once (4 Dec 2026: the model re-ran one search seven times and one table four times in other words)."""
     t = rt.get("table") or {}
     if tool == "table" and t:
-        what = json.dumps({**{k: t.get(k) for k in ("target", "metric", "group_by", "vote_files", "vote_part", "vote_position", "order_by")},
+        what = json.dumps({**{k: t.get(k) for k in ("target", "metric", "group_by", "then_by", "vote_files", "vote_part", "vote_position", "order_by")},
                            "by": step.get("by")}, sort_keys=True, default=str)
     else:
         what = json.dumps({"material": step.get("material"), "by": step.get("by"), "from": rt.get("date_from"), "to": rt.get("date_to"),
@@ -197,6 +225,16 @@ def _same_topic(a, b):
     if not a or not b:
         return not a and not b
     return len(a & b) / len(a | b) >= 0.3
+
+
+def bind_by(rt, by):
+    """The step's groupings (the checked plan's, as data) on the table its request was read into: the first is group_by, the
+    rest then_by. Read from the words before ("counted by EP group"), a second grouping had no way in (7 Dec 2026)."""
+    t = rt.get("table")
+    if by and isinstance(t, dict):
+        keys = [TABLE_KEY.get(b, b) for b in by]
+        rt["table"] = {**t, "group_by": keys[0], "then_by": keys[1:]}
+    return rt
 
 
 def bind(rt, ids):
@@ -225,15 +263,55 @@ def serves(ask, plan):
     return need is None or any(t == "search" and m in need for t, m in steps)
 
 
+def missing_by(ask, plan):
+    """The grouping a counting ask needs (the first reading's, in the plan's words) that no votes or table step of the plan has in
+    `by`; None when it's there, or the ask counts nothing by group."""
+    if ask.get("capability") not in COUNTING:
+        return None
+    counting = [s for s in plan if s.get("tool") in ("votes", "table")]
+    # every grouping the ask names (9 Dec 2026: "for each country, how each MEP voted" is two; with one value checked, a plan
+    # without the per-MEP breakdown passed)
+    for g in [ask.get("group_by")] + list(ask.get("then_by") or []):
+        if not g or (ROWS_ARE.get(ask["capability"]) == g and any(s.get("tool") == "table" for s in counting)):
+            continue
+        key = PLAN_KEY.get(g, g)
+        if not any(key in by_of(s) for s in counting):
+            return key
+    return None
+
+
+def add_groupings(plan, asks):
+    """After the one correction, a breakdown an ask needs and the plan still lacks goes onto the steps that count its kind, never
+    dropped (9 Dec 2026: the second check didn't look at the asks, so a breakdown missing after the correction was lost without a
+    word): a votes ask onto every votes step (a vote table broken down further stays exact, and each breakdown keeps its own
+    totals, retriever by_each), any other onto the one table step. Several table steps: which one the ask means is the planner's
+    to say, so the ask is returned as not covered and the answer says so. -> (plan, repairs in words, asks not covered)."""
+    said, left = [], []
+    for a in asks or []:
+        while key := missing_by(a, plan):   # each grouping the ask lacks, one at a time
+            votes = [s for s in plan if s.get("tool") == "votes"] if a["capability"] == "votes_table" else []
+            tables = [s for s in plan if s.get("tool") == "table"]
+            onto = votes or (tables if len(tables) == 1 else [])
+            if not onto:
+                left.append(f"{a['text'][:90]} (needs its counts by {BY_WORDS[key]})")
+                break
+            ids = {s.get("id") for s in onto}
+            plan = [{**s, "by": by_of(s) + [key]} if s.get("id") in ids else s for s in plan]
+            said.append(f"{', '.join(sorted(i for i in ids if i))}: {key} added to `by` (an ask needs its counts by {BY_WORDS[key]})")
+    return plan, said, left
+
+
 def check(plan, start, has_group, allow_all=False, left_out=None, categories=None, asks=None):
     """The plan's problems, in words for the planner (empty: it can run). References only to earlier steps, of a kind that step
     makes; what each tool needs; ALL when the question names a group (unless the planner kept it after being told)."""
-    problems, seen = [], {}
+    problems, seen, seen_by = [], {}, {}
     for k, s in enumerate(plan, 1):
         sid, tool, within = (s.get("id") or "").strip(), s.get("tool"), (s.get("within") or "").strip()
         where = f"step {k} ({sid or 'no id'})"
-        if not re.fullmatch(r"s\d+", sid) or sid in seen:
-            problems.append(f"{where}: its id must be new and like s1, s2 …")
+        # (any unique name without a dot: the dot marks a step's result, "s1.against". 4 Dec 2026: a correction named its steps
+        # s3a / s4a, the check wanted s1, s2 …, dropped them, and the vote and comment steps behind them never ran)
+        if not re.fullmatch(r"[A-Za-z][\w-]{0,31}", sid) or sid in seen:
+            problems.append(f"{where}: its id must be a new short name without a dot (s1, s2 …)")
         if tool not in TOOLS:
             problems.append(f"{where}: unknown tool {tool!r}")
             continue
@@ -243,7 +321,8 @@ def check(plan, start, has_group, allow_all=False, left_out=None, categories=Non
                 problems.append(f"{where}: works within {within!r}, which is neither ALL, {', '.join(start) or 'a conversation group'}, "
                                 "nor an earlier step's result")
             elif ("." + suffix if suffix else "") not in MAKES[seen[base]] and not (
-                    seen[base] == "table" and re.fullmatch(r"top:([1-9]\d?|100)", suffix)):
+                    seen[base] == "table" and re.fullmatch(r"top:([1-9]\d?|100)", suffix)) and not (
+                    seen[base] == "votes" and VOTE_TOP.fullmatch(suffix) and seen_by.get(base)):
                 made = ", ".join(base + m for m in sorted(MAKES[seen[base]])) or "no group"
                 problems.append(f"{where}: {base} is a {seen[base]} step, which makes {made}, not {within!r}")
         if within == "ALL" and has_group and tool in ("votes", "table", "search") and not allow_all:
@@ -256,7 +335,10 @@ def check(plan, start, has_group, allow_all=False, left_out=None, categories=Non
                 # 4 Dec 2026: "apart from the German delegation" planned as member_state Germany)
                 problems.append(f"{where}: keeps {', '.join(kept)} in, but the question leaves {'them' if len(kept) > 1 else 'it'} out: "
                                 f"put {', '.join(kept)} in {field}_except")
-        if tool == "find_members" and not any(s.get(f) not in (None, [], "") for f in WHO_FIELDS + ("tobacco_searched", "with_tobacco_evidence")):
+        # (only when the question is about a group or named members: for a question about everyone, "find everyone" is harmless,
+        # and refusing it dropped the vote steps behind it, c-p01, 4 Dec 2026)
+        if tool == "find_members" and (has_group or start) and not any(
+                s.get(f) not in (None, [], "") for f in WHO_FIELDS + ("tobacco_searched", "with_tobacco_evidence")):
             # (4 Dec 2026: "Isabella Tovaglieri is …" planned as find_members with no condition, every MEP, while NAMED held her)
             problems.append(f"{where}: a find_members step with no condition is just the group it works within"
                             + (f"; the question's named members are {', '.join(h for h in start if h == 'NAMED')}" if "NAMED" in start else "")
@@ -280,6 +362,7 @@ def check(plan, start, has_group, allow_all=False, left_out=None, categories=Non
             problems.append(f"{where}: a search step needs its material")
         if sid:
             seen[sid] = tool
+            seen_by[sid] = by_of(s)
     if not allow_all:
         # (4 Dec 2026: "do MEPs who meet tobacco companies vote against taxes?" was planned with votes and no step for the meetings
         # evidence; nothing caught it before the search). Sent back once; after that the answer states what it lacks
@@ -287,11 +370,103 @@ def check(plan, start, has_group, allow_all=False, left_out=None, categories=Non
             if not serves(a, plan):
                 problems.append(f"ask {i} ({a['text'][:90]}) needs {a.get('material') or 'material'}"
                                 + (f" ({a['capability']})" if a.get("capability") else "") + ", and no step gives it")
+            elif missing_by(a, plan):
+                # (the ask's grouping, as the first reading has it, against the steps' `by`: c-p01, 4 Dec 2026, "which EP groups
+                # and member states voted against most" ran one votes step counted by position, and both breakdowns were missing)
+                key = missing_by(a, plan)
+                problems.append(f"ask {i} ({a['text'][:90]}) needs its counts by {BY_WORDS[key]}, and no votes or table step "
+                                f"has {key} in `by`")
+        # asks that count different tobacco categories (each its own number) can't share one table that doesn't break them down:
+        # it gives one merged count (c-long-02, 4 Dec 2026: industry ties, tobacco-control and met-only per EP group, one number)
+        sets = {frozenset(a["categories"]) for a in asks or [] if a.get("capability") == "members_table" and a.get("categories")}
+        tables = [s for s in plan if s.get("tool") == "table"]
+        if len(sets) > 1 and not any("tobacco_category" in by_of(s) for s in tables) and len(tables) < len(sets):
+            listed = "; ".join(", ".join(sorted(x)) for x in sorted(sets, key=sorted))
+            problems.append(f"{len(sets)} asks count different tobacco categories ({listed}), each its own number, but the plan has "
+                            f"{len(tables)} table step{'s' if len(tables) != 1 else ''} without tobacco_category in `by`: one table would "
+                            "merge them. Add tobacco_category to the table's `by`, or give each its own group (find_members) and table")
     return problems
 
 
-async def run(question, rt, history, store, search_fn, t0, start_groups, body):
-    """Plan, check, run. -> (results in parts' shape [{part, rt, res, fixed, skipped, ms}], trace). start_groups: [(handle, ids, what)]."""
+def _no_condition(s):
+    return s.get("tool") == "find_members" and not any(s.get(f) not in (None, [], "") for f in WHO_FIELDS + ("tobacco_searched", "with_tobacco_evidence"))
+
+
+def repair(plan, alias_empty=True):
+    """Mechanical fixes, never a step dropped for them (8 Dec 2026):
+    - a who-condition on a table, search or votes step goes into a find_members step of its own, and the step works within it (the
+      check sent such a step back, the corrected plan did the same, and the step was dropped: c-paste-03's "which of those states
+      have MEPs with strong ties" got nothing);
+    - a find_members step with no condition is the group it works within: references to it point there (told "keep ALL only if
+      ...", a plan added "find everyone" in front of its votes step; that step was dropped as empty, and every step after it went
+      with it: c-paste-03 and c-brief-01 answered by the old path, 99 s). alias_empty=False keeps it, for the check to send back
+      once when the question names a group or the conversation gives one (work within it, not ALL); after that correction it is
+      an alias too.
+    -> (the plan, the repairs in words)."""
+    out, said = [], []
+    alias = {}
+    if alias_empty:
+        for s in plan:
+            if _no_condition(s) and s.get("id"):
+                target = s.get("within") or "ALL"
+                alias[s["id"]] = alias.get(target.partition(".")[0], target) if "." not in target else target
+                said.append(f"{s['id']}: a find_members step with no condition, so {s['id']} means {alias[s['id']]}")
+        if alias:
+            def point(w):
+                base, dot, suffix = (w or "").partition(".")
+                return (alias[base] + (dot + suffix if suffix else "")) if base in alias and not suffix else w
+            plan = [{**s, "within": point(s.get("within"))} for s in plan if s.get("id") not in alias]
+    taken = {s.get("id") for s in plan}
+    for s in plan:
+        stray = {f: s[f] for f in WHO_FIELDS + ("tobacco_searched", "with_tobacco_evidence") if s.get(f) not in (None, [], "")}
+        if s.get("tool") in ("table", "search", "votes") and stray and s.get("id"):
+            sid = f"{s['id']}_who"
+            while sid in taken:
+                sid += "_"
+            taken.add(sid)
+            out.append({**{k: None for k in s}, **{f: [] for f in WHO_FIELDS if isinstance(s.get(f), list)}, "id": sid,
+                        "tool": "find_members", "within": s.get("within"), **stray, "by": []})
+            out.append({**s, **{f: ([] if isinstance(v, list) else None) for f, v in stray.items()}, "within": sid})
+            said.append(f"{s['id']}: {', '.join(stray)} moved into {sid} (find_members)")
+        else:
+            out.append(s)
+    return out, said
+
+
+def step_text(s, label):
+    """A step in plain words for the user, from code (the step's tool, its group's label, the plan's own request words)."""
+    tool, req = s.get("tool"), (s.get("request") or "").strip().rstrip(".")
+    if tool == "find_members":
+        said = {k: s[k] for k in WHO_FIELDS + ("tobacco_searched", "with_tobacco_evidence") if s.get(k) not in (None, [], "")}
+        return "Finding the MEPs: " + "; ".join(f"{k.replace('_', ' ')}: {', '.join(v) if isinstance(v, list) else v}" for k, v in said.items()) \
+            + f" (within {label})"
+    if tool == "votes":
+        by = by_of(s)
+        return f"How {label} voted on {s.get('file')} ({s.get('part')} vote)" + (f", by {' and '.join(BY_WORDS[b] for b in by)}" if by else "")
+    if tool == "table":
+        by = by_of(s)
+        return f"{req}" + (f", by {' and '.join(BY_WORDS[b] for b in by)}" if by else "") + f" · {label}"
+    lead = MATERIAL.get(s.get("material"), ("Searching", []))[0]
+    return f"{lead}{': ' + req if req else ''} · {label}"
+
+
+def result_text(s, out, groups):
+    """What a step found, in words."""
+    if "note" in out:
+        return out["note"]
+    if s.get("tool") == "find_members":
+        return f"{out.get('size', 0):,} MEPs"
+    if s.get("tool") == "votes":
+        words = {".against": "against", ".for": "for", ".abstention": "abstained", ".did_not_vote": "did not vote"}
+        return " · ".join(f"{n:,} {words[k]}" for k, n in out.items() if k in words)
+    return "done"
+
+
+async def run(question, rt, history, store, search_fn, t0, start_groups, body, progress=None):
+    """Plan, check, run. -> (results in parts' shape [{part, rt, res, fixed, skipped, ms}], trace). start_groups: [(handle, ids, what)].
+    progress: called with each moment the user sees (the plan ready; a step started, done or skipped), as the stream's progress
+    events (4 Dec 2026: no length cap, so a long question is watched being searched, step by step)."""
+    say = progress or (lambda ev: None)
     groups = Groups(store)
     for handle, ids, what in start_groups:
         groups.add(ids, what, handle)
@@ -309,7 +484,10 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body):
                         for k, v in s.items()}
     trace = {"plans": [], "problems": [], "steps": [], "stopped": None}
 
+    tp = time.perf_counter()
     plan = [unwire(s) for s in (await llm.complete_json(msgs, schema, name="plan")).get("steps") or []]
+    trace["plan_ms"] = [round((time.perf_counter() - tp) * 1000)]   # the plan call's own time (a limit for it, once measured)
+    plan, trace["repaired"] = repair(plan, alias_empty=not (has_group or start))   # (the check's own rule: see check())
     trace["plans"].append(copy.deepcopy(plan))
     left_out = {f: set(rt.get(f + "_except") or []) for f in ("member_state", "ep_group", "party") if rt.get(f + "_except")}
     categories = set(rt.get("tobacco_seat") or [])
@@ -320,7 +498,13 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body):
         trace["problems"].append(problems)
         msgs += [{"role": "assistant", "content": json.dumps({"steps": plan}, ensure_ascii=False)},
                  {"role": "user", "content": "This plan can't run yet:\n- " + "\n- ".join(problems) + "\nWrite the whole plan again."}]
+        tp = time.perf_counter()
         plan = [unwire(s) for s in (await llm.complete_json(msgs, schema, name="plan")).get("steps") or []]
+        trace["plan_ms"].append(round((time.perf_counter() - tp) * 1000))
+        plan, fixed = repair(plan)   # (after the one correction, an empty find_members step is an alias, never a reason to drop)
+        trace["repaired"] += fixed
+        plan, fixed, trace["not_covered"] = add_groupings(plan, need)   # (a breakdown still missing: added, or said, never lost)
+        trace["repaired"] += fixed
         trace["plans"].append(copy.deepcopy(plan))
         problems = check(plan, start, has_group, allow_all=True, left_out=left_out, categories=categories)
         if problems:
@@ -329,11 +513,27 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body):
             plan = [s for k, s in enumerate(plan, 1) if f"step {k}" not in bad]   # the steps that can run; the rest the answer says it lacks
 
     made, results, meant = {}, [], {}   # step id -> {"" / ".against" / ".listed" …: group handle}
+    votes_by = {s.get("id"): by_of(s) for s in plan if s.get("tool") == "votes"}
+    labels = {"ALL": "every MEP", **{h: groups.g[h]["what"] for h in start}}
+    say({"kind": "plan", "steps": [{"id": s.get("id"), "text": step_text(s, labels.get(s.get("within"), f"the MEPs of {s.get('within')}"))}
+                                   for s in plan]})
 
     def group_of(within):
         if within == "ALL" or within in start:
             return within
         base, _, suffix = within.partition(".")
+        vt = VOTE_TOP.fullmatch(suffix)
+        if vt and "." + suffix not in (made.get(base) or {}) and (made.get(base) or {}).get("." + vt.group(1)) and votes_by.get(base):
+            # those who voted <position>, in the K groups of the step's first `by` with the most such votes (8 Dec 2026: c-brief-01's
+            # "the five member states that cast the most votes against" had no way to be handed on from the votes step)
+            col = PROFILE.get(votes_by[base][0], votes_by[base][0])
+            ids = groups.ids(made[base]["." + vt.group(1)]) or []
+            counts = {}
+            for i in ids:
+                counts.setdefault(store.by_id[i].get(col), []).append(i)
+            top = sorted(counts.items(), key=lambda kv: (-len(kv[1]), str(kv[0])))[:int(vt.group(2))]
+            made[base]["." + suffix] = groups.add([i for _, v in top for i in v], f"voted {vt.group(1)} in the {len(top)} "
+                                                  f"{BY_WORDS.get(votes_by[base][0], col)}s with the most: {', '.join(str(k) for k, _ in top)}")
         top = re.fullmatch(r"top:(\d+)", suffix)
         if top and "." + suffix not in (made.get(base) or {}) and (made.get(base) or {}).get(".rows"):
             n = int(top.group(1))
@@ -358,7 +558,7 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body):
             return {"note": "could not be searched as written"}
         if s["tool"] == "search" and read.get("query_type") == "count_rank":
             read = {**read, "query_type": "topic_search" if read.get("topic_keywords") else "overview", "table": None, "sql_mode": None}
-        bound = bind(read, ids)
+        bound = bind_by(bind(read, ids), by_of(s))
         if ids is not None and not bound.get("member_ids"):
             # (an empty member list means no member filter, every MEP: the request's own conditions and the group share nobody)
             return {"note": f"none of the members of {s['within']} match this request's own conditions: nothing searched"}
@@ -395,8 +595,11 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body):
 
     async def one(k, s):
         t = time.perf_counter()
+        text = None
         try:
             handle = group_of(s["within"])
+            text = step_text(s, groups.label(handle))
+            say({"kind": "step", "id": s.get("id"), "state": "running", "text": text})
             if s["tool"] == "find_members":
                 made[s["id"]] = {"": find_members(groups, store, handle, s)}
                 out = {"group": made[s["id"]][""], "size": groups.g[made[s["id"]][""]]["size"]}
@@ -407,8 +610,8 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body):
                     f"How they voted on {s['file']}, " + ("the final vote on the whole text" if s["part"] == "final" else "the amendment votes")
                     # (a vote table groups by one field, each position within it: "counted by position and by EP group" was read as
                     # by position only, and merged with the plain one, 4 Dec 2026)
-                    + (f", counted by {BY_WORDS[s['by']]} (each position per {BY_WORDS[s['by']]})" if s.get("by") in BY_WORDS
-                       else ", counted by position"))}, handle)
+                    + (f", counted by {' and '.join(BY_WORDS[b] for b in by_of(s))} (each position per "
+                       f"{' and '.join(BY_WORDS[b] for b in by_of(s))})" if by_of(s) else ", counted by position"))}, handle)
             else:
                 out = await table_or_search(k, s, handle)
         except ToolError as e:
@@ -418,7 +621,19 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body):
         except Exception as e:   # noqa: BLE001 - one failed step is said; the others run
             log.exception("plan step %s failed", s.get("id"))
             out = {"note": f"{type(e).__name__}: this step failed"}
-        trace["steps"].append({"id": s.get("id"), "tool": s.get("tool"), "within": s.get("within"), "request": s.get("request"),
+        if s["tool"] == "search" and "note" not in out:
+            r = results[out["part"] - 1]["res"] if out.get("part") else {}
+            # (a passage keeps its member in its metadata: x["md"]["member_id"])
+            found = {x.get("member_id") or (x.get("md") or {}).get("member_id") for key in ("passages", "comments", "members")
+                     for x in (r or {}).get(key) or [] if isinstance(x, dict)} - {None, ""}
+            out["shown"] = f"{sum(len((r or {}).get(key) or []) for key in ('passages', 'comments')):,} found, for {len(found):,} MEPs"
+        elif s["tool"] == "table" and "note" not in out:
+            tb = (results[out["part"] - 1]["res"] or {}).get("table") if out.get("part") else None
+            out["shown"] = f"a table of {len(tb.get('rows') or []):,} rows" if tb else "no table"
+        say({"kind": "step", "id": s.get("id"), "state": "skipped" if "note" in out else "done",
+             "text": text or step_text(s, s.get("within")), "result": out.get("shown") or result_text(s, out, groups)})
+        trace["steps"].append({"id": s.get("id"), "text": text or step_text(s, s.get("within")), "tool": s.get("tool"),
+                               "within": s.get("within"), "request": s.get("request"),
                                "material": s.get("material"), "file": s.get("file"), "out": out, "ms": round((time.perf_counter() - t) * 1000)})
 
     # in waves: every step whose groups are made runs at once (references only point back, so each wave makes progress)
@@ -427,10 +642,16 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body):
         if time.perf_counter() - t0 > config.PARTS_START_BY_S:
             trace["stopped"] = "time"
             trace["skipped"] = [s.get("id") for _, s in todo]
+            for _, s in todo:
+                say({"kind": "step", "id": s.get("id"), "state": "skipped", "text": step_text(s, s.get("within")),
+                     "result": "not searched: the time for this question ran out"})
             break
         ready = [(k, s) for k, s in todo if (s["within"].partition(".")[0] in made or s["within"] == "ALL" or s["within"] in start)]
         if not ready:   # (check() refused forward references; a step behind a failed one has no group)
             trace["skipped"] = [s.get("id") for _, s in todo]
+            for _, s in todo:
+                say({"kind": "step", "id": s.get("id"), "state": "skipped", "text": step_text(s, s.get("within")),
+                     "result": f"not searched: {s.get('within')} made no group"})
             break
         await asyncio.gather(*(one(k, s) for k, s in ready))
         todo = [(k, s) for k, s in todo if (k, s) not in ready]

@@ -6,6 +6,7 @@ import asyncio
 import copy
 import inspect
 import json
+import logging
 
 from . import config, llm, memory, populations
 from .country import fill
@@ -18,6 +19,8 @@ from .route.patterns import (ADVICE, ALL_SOURCES, DEFAULT_SOURCES, DIRECTIONS, I
                              POINT_TO_LIST, TOBACCO_ORDER)
 from .route.material import expand_families, specific_keywords  # noqa: F401
 from .route.reading import OWNERS, Reading
+
+log = logging.getLogger("chatbot")
 from .route.shape import open_period, table_from_route, vote_files_in  # noqa: F401
 from .route.who import listed_members, listed_names, member_label  # noqa: F401
 
@@ -77,7 +80,11 @@ def schema(enums, committees=None):
         "properties": {
             "target": {"type": "string", "enum": TABLE_TARGETS},
             "metric": {"type": "string", "enum": ["count", "list", "sum", "avg"]},
-            "group_by": _nullable({"type": "string", "enum": GROUP_BY}),
+            # an ordered list (7 Dec 2026; shape.table_from_route: the first, then the rest). The prompt only says "a list": a rule
+            # on when values are a grouping or a filter, there, made "How many Independent MEPs?" read as the non-attached group
+            # (4-6 of 9 runs against 1 of 9; the dashboard check, 8 Dec 2026). That rule lives in the planner (tools.SYSTEM) and the
+            # plan check, where the multi-ask questions that need two groupings are planned
+            "group_by": {"type": "array", "items": {"type": "string", "enum": GROUP_BY}},
             "rank_by": _nullable({"type": "string", "enum": ORDER_BY}),
             "direction": _nullable({"type": "string", "enum": DIRECTIONS}),
             "limit": {"type": "integer"},
@@ -138,11 +145,16 @@ def schema(enums, committees=None):
         # what the question asks, one ask per thing it wants (route/asks.py checks them against what MAIA can do; phase 4)
         "asks": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["text", "material", "capability", "group_by", "who_from", "uses_previous", "answerable", "why"],
+            "required": ["text", "material", "capability", "group_by", "categories", "who_from", "uses_previous", "answerable", "why"],
             "properties": {"text": {"type": "string"},
                            "material": {"type": "string", "enum": list(asks.MATERIALS)},
                            "capability": {"type": "string", "enum": list(asks.CAPABILITIES)},
-                           "group_by": _nullable({"type": "string", "enum": list(asks.GROUPINGS)}),
+                           # a list in order (9 Dec 2026): "for each country, how each MEP voted" needs two, and one value
+                           # let the plan check accept a plan without the per-MEP breakdown (c-p02)
+                           "group_by": {"type": "array", "items": {"type": "string", "enum": list(asks.GROUPINGS)}},
+                           # the tobacco categories this ask counts or is about (7 Dec 2026: the plan check sees asks that count
+                           # different categories, so one table can't merge them)
+                           "categories": _arr(enums.get("tobacco_seat")),
                            "who_from": {"type": "string", "enum": list(asks.WHO_FROM)},
                            "uses_previous": {"type": "boolean"},
                            "answerable": {"type": "boolean"},
@@ -312,7 +324,7 @@ Return JSON only. Fields:
   topic or law is not a collection-date filter ("the 2014 Tobacco Products Directive").
 - table (only when sql_mode = "table"): target members | evidence | themes | member_platforms | votes (roll-call votes on
   tobacco files, MEPs of the searched countries: for / against / abstention / did not vote); metric count | list | sum | avg;
-  group_by (party, ep_group, member_state, gender, tobacco_seat, sentiment, platform, member, evidence_type, position, file); rank_by (the
+  group_by (a list: party, ep_group, member_state, gender, tobacco_seat, sentiment, platform, member, evidence_type, position, file); rank_by (the
   column to sort by); direction; limit (<= 50). followers / posts / reactions are per platform: with a platform filter they
   count that platform, without one all platforms together.
   direction: highest_first ("most", "top", "highest", "oldest", "biggest") | lowest_first ("least", "fewest", "bottom",
@@ -404,7 +416,9 @@ Return JSON only. Fields:
   member_facts (facts about named MEPs) | write (something written only from what the question's other asks find, with no
   data of its own: "end with a line I can put in our briefing note", "close with a headline for all of this"; uses_previous
   true). Summarising what some material says is a search of that material (material_search), never write.
-  group_by = the grouping a table or count asks for (ep_group, member_state, party, platform, member, gender), else null.
+  group_by = the groupings a table or count asks for, in order (ep_group, member_state, party, platform, member, gender),
+  every one it asks for ("for each country, how each MEP voted" = [member_state, member]), else [].
+  categories = the tobacco categories this ask counts or is about, as the data names them, else [].
   who_from = whom it is about, against the conversation: question (who THIS question names or describes, nobody from before:
   a new question, never a correction of the previous turn; "and the ECR group as a whole?" after one of its MEPs = the whole group; "now the other side: which MEPs have
   tobacco-control evidence?" after a list of industry-tied MEPs = a new group; "and who has the most followers overall?" after a
@@ -425,7 +439,7 @@ Return JSON only. Fields:
   another fact ("of the MEPs who voted against X, how many have strong ties?") is ONE ask: one table with both filters.
   Examples (the meaning, not the words):
   "Which Italian MEPs voted against the recast, and what do their commenters criticise them for?" = two asks: {"Which Italian
-  MEPs voted against the tobacco excise recast?", votes, votes_table, group_by null, none, uses_previous false} and {"What do
+  MEPs voted against the tobacco excise recast?", votes, votes_table, group_by [], none, uses_previous false} and {"What do
   commenters criticise those Italian MEPs for?", comments, material_search, uses_previous true}.
   "Did the Greens back the smoke-free recommendation, and what do they say about it on their own social media?" = two asks:
   {votes, votes_table} and {"What do Greens/EFA MEPs post about the smoke-free recommendation?", own_posts, material_search,
@@ -433,9 +447,9 @@ Return JSON only. Fields:
   own videos?" = two asks: {comments, material_search} and {own_posts, material_search}.
   "Which of her posts drew the biggest reaction?" = one ask {own_posts, material_search} (the posts themselves, with their
   comment counts), not a members_table.
-  "Which EP group's commenters talk most about vaping?" = one ask {comments, topic_counts, group_by ep_group}, query_type
+  "Which EP group's commenters talk most about vaping?" = one ask {comments, topic_counts, group_by [ep_group]}, query_type
   count_rank, topic_keywords for vaping. "In which member state do MEPs post most about energy prices?" = {own_posts,
-  topic_counts, group_by member_state}; "on which platform do people comment most about migration" = group_by platform.
+  topic_counts, group_by [member_state]}; "on which platform do people comment most about migration" = group_by [platform].
   "and the other Italian MEPs, the ones without strong ties?" after a list of Italian MEPs with strong ties = one ask,
   who_from rest, member_state [Italy], listed_ref null: the Italian MEPs not on that list.
   "Which MEPs' commenters are most polite?" = one ask {comments, material_search, answerable false, why "the politeness of
@@ -613,6 +627,8 @@ async def route(question, history, store, known_names=None, pending_names=None, 
             fatal = any(f in str(e).lower() for f in llm.FATAL)
             if fatal or attempt == 2:
                 raise RouterUnavailable(f"{type(e).__name__}: {e}"[:300]) from e
+            # (said, so a run shows how often a reading is cut at its limit and tried again: config.CALL_TIMEOUT_S, 7 Dec 2026)
+            log.warning("the first reading failed (%s), trying once more: %r", type(e).__name__, question[:80])
             await asyncio.sleep(1.5)
     if trace is not None:
         request, choices = populations.context(history)

@@ -46,6 +46,12 @@ def table_from_route(t):
     if not isinstance(t, dict):
         return None
     t = dict(t)
+    # the reading's groupings, a list (7 Dec 2026): the first is the table's group_by, as every rule here reads it; the rest are
+    # grouped by too (retriever: one row per combination). An old single value still reads as one
+    gb = t.get("group_by")
+    if isinstance(gb, list):
+        gb = [g for g in dict.fromkeys(gb) if g]
+        t["group_by"], t["then_by"] = (gb[0] if gb else None), gb[1:]
     if "rank_by" in t:
         t["order_by"] = t.pop("rank_by")
     if "direction" in t:

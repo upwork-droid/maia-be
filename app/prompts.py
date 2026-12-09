@@ -105,10 +105,11 @@ context below. Rules:
   ("mostly supportive", "the main criticism", "a few"). Weight words must match the sources: one comment is "one commenter",
   two or three are "a few"; "most", "many", "mainly" or "the main criticism" only when a theme's description or several themes
   say so, never from a few example comments. Counting, ranking, payment, fact and change-over-time questions still get their numbers.
-  LENGTH: aim for about 400–600 words when the sources hold that much, never more than 700 (the EU data is rich: 719 MEPs, 27
-  member states, 9 groups). Cover every important point once, with a short quote
-  where it helps; when the sources hold little, a short answer that says so is right. Never pad: no
-  repetition, no generic statements, nothing the sources don't support.
+  LENGTH: as long as the question and the sources need: every ask answered with everything the sources hold on it (all the
+  numbers, every group, every section asked for), each important point once, with a short quote where it helps. There is no
+  word limit: a long brief gets a long answer. A length the question itself sets ("150 words", "one paragraph", "five bullets")
+  is followed exactly. When the sources hold little, a short answer that says so is right. Never pad: no repetition, no
+  generic statements, nothing the sources don't support.
   The summary and points may only say what the sources support: no new facts, no counts that are not in [T] or the member
   records, no general knowledge. Don't narrate the source labels ("in a supportive theme about …"): say what was said.
   Cover EVERY source in the context that bears on the question: each view, finding or piece of evidence in it belongs in a point
@@ -430,6 +431,10 @@ def build_context(res, people_index):
                "and a random draw) and comments_on_topic_estimated is an ESTIMATE for all of them, ± estimate_margin_95)" if t.get("sampled") else "Totals (exact, from SQL, same filters)")
         blocks.append(f"[T] Table ({t['description']}).\n{how}: {tot or '—'}.{part}\n"
                       f"{' | '.join(t['columns'])}\n{rows if rows else '(no rows)'}")
+        for k, sub in (t.get("by_each") or {}).items():   # a table grouped by several things: each grouping's own totals
+            cols = list(sub[0].keys()) if sub else [k, "n"]
+            blocks.append(f"Totals per {k} alone (exact, from SQL, the same filters as [T]):\n{' | '.join(cols)}\n"
+                          + "\n".join(" | ".join(str(r.get(c, "")) for c in cols) for r in sub))
         if t.get("notes"):   # the change table's themes that moved most (exact, the same periods)
             blocks.append("Themes that changed most between the two periods (exact):\n" + "\n".join(t["notes"]))
         sources.append({"n": "T", "kind": "table", "id": "table", "snippet": t["description"]})

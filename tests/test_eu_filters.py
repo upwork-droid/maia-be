@@ -139,3 +139,47 @@ def test_router_schema_is_eu(st):
     assert props["platform"]["items"]["enum"] == ["Facebook", "Instagram", "X", "YouTube", "LinkedIn", "TikTok"]
     assert set(props["member_state"]["items"]["enum"]) == set(st.enums["member_state"])
     assert "plenary" in props["point_type"]["items"]["enum"] and "diet" not in props["point_type"]["items"]["enum"]
+
+
+def test_a_table_grouped_by_two_things_counts_every_combination(st):
+    """group_by + then_by (the reading's list, 7 Dec 2026): one row per EP group AND category, every combination, each count the
+    data's; the categories are never merged into one number per group (c-long-02)."""
+    cats = sorted({r["tobacco_seat"] for r in st.q("SELECT DISTINCT tobacco_seat FROM members WHERE tobacco_seat IS NOT NULL")})[:5]
+    f = scope_of(st, tobacco_seat=cats).f
+    t = R.run_table(st, {"target": "members", "metric": "count", "group_by": "ep_group", "then_by": ["tobacco_seat"]}, f)
+    marks = ", ".join("?" * len(cats))
+    want = {(r["ep_group"], r["tobacco_seat"]): r["n"] for r in st.q(
+        f"SELECT ep_group, tobacco_seat, count(*) AS n FROM members WHERE tobacco_seat IN ({marks}) GROUP BY ep_group, tobacco_seat", cats)}
+    assert {(r["ep_group"], r["tobacco_seat"]): r["n"] for r in t["rows"]} == want and want
+    assert "grouped by ep_group, tobacco_seat" in t["description"]
+    one = R.run_table(st, {"target": "members", "metric": "count", "group_by": "ep_group"}, f)
+    assert "tobacco_seat" not in (one["rows"][0] if one["rows"] else {}), "one grouping: as before"
+
+
+def test_a_table_grouped_by_two_things_also_gives_each_ones_totals(st):
+    """By EP group AND member state, the per-group totals still come with it (8 Dec 2026: c-brief-01 couldn't say which EP group
+    voted against most from the cross table alone)."""
+    f = scope_of(st).f
+    t = R.run_table(st, {"target": "members", "metric": "count", "group_by": "ep_group", "then_by": ["member_state"]}, f)
+    want = {r["ep_group"]: r["n"] for r in st.q("SELECT ep_group, count(*) AS n FROM members GROUP BY ep_group")}
+    assert {r["ep_group"]: r["n"] for r in t["by_each"]["ep_group"]} == want
+    assert sum(r["n"] for r in t["by_each"]["member_state"]) == len(st.members)
+    assert R.run_table(st, {"target": "members", "metric": "count", "group_by": "ep_group"}, f)["by_each"] == {}, "one grouping: none"
+
+
+def test_votes_per_member_carry_each_members_position(st):
+    """"How did each of them vote?" (9 Dec 2026): a vote table grouped by member counted "1 vote" per MEP without the position, as
+    any who-grouping but party, EP group and member state did. Per who-grouping, every position is its own row, the data's count."""
+    file = st.q("SELECT split_part(file, ' — ', 1) AS f, COUNT(*) AS n FROM votes GROUP BY 1 ORDER BY 2 DESC LIMIT 1")[0]["f"]
+    f = scope_of(st).f
+    want = {(r["name_en"], r["position"]): r["n"] for r in st.q(
+        "SELECT m.name_en, v.position, COUNT(*) AS n FROM votes v JOIN members m USING(member_id) "
+        "WHERE split_part(v.file, ' — ', 1) = ? GROUP BY m.name_en, v.position", [file])}
+    for gb, col in (("member", "name_en"), ("gender", None), ("tobacco_seat", None)):
+        t = R.run_table(st, {"target": "votes", "metric": "count", "group_by": gb, "vote_files": [file]}, f)
+        assert t["rows"] and all("position" in r for r in t["rows"]), gb
+        if col:
+            assert {(r["member"], r["position"]): r["n"] for r in t["rows"]} == want and want
+    # position asked again as a further grouping comes once, not twice
+    t = R.run_table(st, {"target": "votes", "metric": "count", "group_by": "member", "then_by": ["position"], "vote_files": [file]}, f)
+    assert {(r["member"], r["position"]): r["n"] for r in t["rows"]} == want

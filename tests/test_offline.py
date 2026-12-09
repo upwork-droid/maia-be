@@ -1372,7 +1372,7 @@ def test_router_retry_and_outages(c):
     assert "event: error" in r.text and "didn't respond" in r.text and "event: delta" not in r.text   # two: "please retry", never a general search
     saved = main.prepare
 
-    async def boom(body, trace=None):
+    async def boom(body, trace=None, progress=None):   # (prepare's signature: the stream also passes the plan's progress callback)
         raise RuntimeError("Error code: 429 - insufficient_quota")
     main.prepare = boom
     try:

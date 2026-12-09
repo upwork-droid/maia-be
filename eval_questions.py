@@ -291,9 +291,11 @@ def checks(item, d, store, with_answer=True):
                 from app.quotes import unverified_quotes
                 unv = unverified_quotes(answer, d.get("context") or "")
             c("every quote appears in the material (word for word)", not unv, unv[:3])
-        if d.get("query_type") not in ("member_facts", "count_rank"):
-            n, lo = word_count(answer), int(os.environ.get("EVAL_MIN_WORDS", "0"))   # no minimum since 26 Oct (EVAL_MIN_WORDS=270 for the old rule)
-            c("answer 300–500 words (±10%)" if lo else "answer at most 700 words (+10%)", lo <= n <= (550 if lo else 770), f"{n} words")
+        # (no word ceiling since 4 Dec 2026: answers are as long as the asks need; a length a question sets is its own expectation)
+        lo = int(os.environ.get("EVAL_MIN_WORDS", "0"))   # no minimum since 26 Oct (EVAL_MIN_WORDS=270 for the old rule)
+        if lo and d.get("query_type") not in ("member_facts", "count_rank"):
+            n = word_count(answer)
+            c("answer 300–500 words (±10%)", lo <= n <= 550, f"{n} words")
     # every question, whatever it expects: the members a table counts or lists are on screen (the sources table), not only in the
     # number. Checked on every answer because no single question's expectations caught it (33 counted, none shown; 29 Oct)
     t = d.get("table") or {}

@@ -105,7 +105,8 @@ gcloud run deploy "$SERVICE" \
   --port 8080 \
   `# no index in memory (it is in Cloud SQL): 2 GB (MEMORY); at most 10 questions per instance, so a busy moment starts a second one` \
   --memory "${MEMORY:-2Gi}" --cpu 1 --concurrency 10 \
-  --timeout 120 \
+  `# 300 s: answers have no length cap (4 Dec 2026), so a long brief can stream past 120 s; billed only for the time used` \
+  --timeout 300 \
   --min-instances "$MIN_INSTANCES" --max-instances 3 \
   $REVISION_ARGS
 # --allow-unauthenticated with --ingress internal: no Google sign-in in front (nginx can't make one), but only requests from inside

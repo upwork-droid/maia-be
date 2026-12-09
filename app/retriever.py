@@ -879,6 +879,14 @@ def _run_table(store, spec, f):
     orders = {**{k: v for k, v in MEMBER_EXPR.items() if k not in WHO_COLUMNS}, **STAT_EXPR, **t["order"],
               **{k: platform_measure(k, platforms_of(f)) for k in PLATFORM_MEASURES}}   # over the chosen platforms
     g = groups.get(spec.get("group_by"))
+    # the groupings after the first (the reading's group_by is a list, 7 Dec 2026): "for each EP group, the number with industry
+    # ties, with tobacco-control, met only" is a count per group AND per category. With one grouping the categories became one
+    # filter and one merged number per group (c-long-02, 4 Dec). Every combination is a row; none is cut (the limit grows to them)
+    more = [(k, groups[k]) for k in dict.fromkeys(spec.get("then_by") or []) if k in groups and k != spec.get("group_by")
+            # (a vote table grouped by who already counts each position: position as a further grouping would come twice)
+            and not (target == "votes" and k == "position" and spec.get("group_by") in WHO_COLUMNS)] if g else []
+    more_cols = [f"{e} AS {k}" for k, e in more]
+    more_by = "".join(f", {e}" for _, e in more)
     o = orders.get(spec.get("order_by"))
     direction = "DESC" if spec.get("desc", True) else "ASC"
 
@@ -900,8 +908,11 @@ def _run_table(store, spec, f):
         if g:
             gb = spec["group_by"]
             order = f"avg_{measures[0]} {direction} NULLS LAST" if spec.get("ranked") else f"members {direction}"
-            sql = f"SELECT {g} AS {gb}, COUNT(*) AS members, {', '.join(avg_cols)} FROM {t['from']}{wsql} GROUP BY {g} ORDER BY {order} LIMIT {limit}"
-            total_rows = q(f"SELECT COUNT(DISTINCT {g}) AS k FROM {t['from']}{wsql}", params)[0]["k"]
+            total_rows = q(f"SELECT COUNT(*) AS k FROM (SELECT 1 FROM {t['from']}{wsql} GROUP BY {g}{more_by}) x", params)[0]["k"]
+            if more:
+                limit, order = max(limit, total_rows), f"{g}{more_by}, {order}"
+            sql = (f"SELECT {', '.join([f'{g} AS {gb}'] + more_cols)}, COUNT(*) AS members, {', '.join(avg_cols)} FROM {t['from']}{wsql} "
+                   f"GROUP BY {g}{more_by} ORDER BY {order} LIMIT {limit}")
         else:
             sql, total_rows = f"SELECT COUNT(*) AS members, {', '.join(avg_cols)} FROM {t['from']}{wsql}", 1
         rows = q(sql, params)
@@ -909,29 +920,35 @@ def _run_table(store, spec, f):
                      f"the others are left out of that average)")
     elif g:   # grouped: always one aggregated row per group (count + members + sum), for lists too
         gb = spec["group_by"]
-        cols = [f"{g} AS {gb}", "COUNT(*) AS n"] + (["COUNT(DISTINCT m.member_id) AS members"] if target != "members" and gb != "member" else []) + \
+        cols = [f"{g} AS {gb}"] + more_cols + ["COUNT(*) AS n"] + \
+               (["COUNT(DISTINCT m.member_id) AS members"] if target != "members" and gb != "member" else []) + \
                ([f"SUM({t['sum']}) AS {sum_name}"] if t["sum"] else [])
         if gb in ("party", "ep_group", "member_state"):   # the group's size, so "4 of 4 members" can be said: big groups win raw counts
             g2 = g.replace("m.", "m2.")
             cols.append(f"(SELECT COUNT(*) FROM members m2 WHERE {g2} = {g}) AS all_members")
         order = sum_name if t["sum"] and metric in ("sum", "list") else "n"
-        sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g} ORDER BY {order} {direction} LIMIT {limit}"
+        total_rows = q(f"SELECT COUNT(*) AS k FROM (SELECT 1 FROM {t['from']}{wsql} GROUP BY {g}{more_by}) x", params)[0]["k"]
+        if more:   # every combination shown, each group's rows together
+            limit = max(limit, total_rows)
+            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g}{more_by} ORDER BY {g}, {', '.join(e for _, e in more)}, n DESC LIMIT {limit}"
+        else:
+            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g} ORDER BY {order} {direction} LIMIT {limit}"
         many_files = target == "votes" and len([x for x in f.get("vote_files") or [] if x]) != 1
-        if target == "votes" and gb in ("party", "ep_group", "member_state"):
+        if target == "votes" and gb in WHO_COLUMNS:
             # votes per group are per position too: "which groups voted against?" got one number per group, for and against
-            # added together (s-long-01, s-long-05, 28 Nov)
-            cols.insert(1, "v.position AS position")
-            by, first = f"{g}, v.position", g
+            # added together (s-long-01, s-long-05, 28 Nov). Per any who-grouping (9 Dec 2026): per member it was "1 vote" each,
+            # without the position, so "how each voted" had no answer
+            cols.insert(1 + len(more), "v.position AS position")
+            by, first = f"{g}{more_by}, v.position", f"{g}{more_by}"
             if many_files:   # and per file when the question covers several: never two files' votes added together
                 cols.insert(1, "split_part(v.file, ' — ', 1) AS vote_file")
                 by, first = f"split_part(v.file, ' — ', 1), {by}", f"split_part(v.file, ' — ', 1), {g}"
-            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {by} ORDER BY {first}, n DESC LIMIT {max(limit, 300)}"
+            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {by} ORDER BY {first}, n DESC LIMIT {max(limit, 300, total_rows * 4)}"
         elif target == "votes" and gb == "position" and many_files:
             # "how did MEPs vote on the excise directive?" names two files: their final votes were added into one table (28 Nov)
             cols.insert(0, "split_part(v.file, ' — ', 1) AS vote_file")
-            sql = (f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY split_part(v.file, ' — ', 1), {g} "
-                   f"ORDER BY split_part(v.file, ' — ', 1), n DESC LIMIT {max(limit, 60)}")
-        total_rows = q(f"SELECT COUNT(DISTINCT {g}) AS k FROM {t['from']}{wsql}", params)[0]["k"]
+            sql = (f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY split_part(v.file, ' — ', 1), {g}{more_by} "
+                   f"ORDER BY split_part(v.file, ' — ', 1), n DESC LIMIT {max(limit, 60, total_rows * 4)}")
         rows = q(sql, params)
     elif metric == "list":
         cols = list(t["list"]) + ([f"{o} AS {spec['order_by']}"] if o and o not in t["list"] else []) + \
@@ -989,7 +1006,7 @@ def _run_table(store, spec, f):
             total_rows = len(rows)
     columns = list(rows[0].keys()) if rows else []
     used = filters_applied(f, done)
-    desc = (f"{'grouped by ' + spec['group_by'] if g else metric} over {target}" + (", averages" if averaged and g else "")
+    desc = (f"{'grouped by ' + ', '.join([spec['group_by']] + [k for k, _ in more]) if g else metric} over {target}" + (", averages" if averaged and g else "")
             + (f", ordered by {spec.get('order_by')}" if o and metric == "list" and not g else "")
             + ("; filters: " + "; ".join(f"{k}={v}" for k, v in used.items()) if used else "; all members"))
     desc += desc_note
@@ -1008,7 +1025,17 @@ def _run_table(store, spec, f):
     if period:
         desc += (f"; dated {period[0] or 'the start'} to {period[1] or 'the end'}" + (f" ({undated} records with no date left out)" if undated else "")
                  if "date" in done else "; covers all dates, not only the period asked about")
-    return {"target": target, "metric": metric, "columns": columns, "rows": rows, "description": desc, "totals": totals,
+    # a table grouped by several things also carries each grouping's own totals (8 Dec 2026): grouped by EP group AND member state,
+    # c-brief-01's vote table had no total per EP group, and the answer couldn't say which group voted against most. Exact, the same
+    # filters; per position too for votes (as the combined rows are)
+    by_each = {}
+    if g and more and not averaged:
+        per_pos = target == "votes" and "v.position AS position" in cols
+        for k, e in [(spec["group_by"], g)] + more:
+            pos_col, pos_by = (", v.position AS position", ", v.position") if per_pos else ("", "")
+            by_each[k] = q(f"SELECT {e} AS {k}{pos_col}, COUNT(*) AS n FROM {t['from']}{wsql} GROUP BY {e}{pos_by} "
+                           f"ORDER BY {e}{pos_by}, n DESC", params)
+    return {"target": target, "metric": metric, "columns": columns, "rows": rows, "description": desc, "totals": totals, "by_each": by_each,
             "shown": len(rows), "total_rows": total_rows, "partial": len(rows) < total_rows, "sql": with_stats + sql,
             "covers": {"platform": platforms_of(f) if "platform" in done and target == "member_platforms" else "all",
                        "period": period if "date" in done else "all"},

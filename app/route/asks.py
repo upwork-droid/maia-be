@@ -49,7 +49,11 @@ def checked(ask, n, question):
     text = a.get("text") if isinstance(a.get("text"), str) and a["text"].strip() else question
     material = a.get("material") if a.get("material") in MATERIALS else None
     cap = a.get("capability")
-    group = a.get("group_by") if a.get("group_by") else None
+    # a list in order (9 Dec 2026), the first where every reader of an ask has it (group_by), the rest in then_by; a reading
+    # recorded before has one value
+    given = a.get("group_by") if isinstance(a.get("group_by"), list) else [a.get("group_by")]
+    given = list(dict.fromkeys(g for g in given if isinstance(g, str) and g))
+    group, then_by = (given[0] if given else None), given[1:]
     if cap == "members_table" and material == "votes":
         cap = "votes_table"   # how members voted, counted, is the votes table (shape.votes builds it)
     if cap == "votes_table":
@@ -69,14 +73,21 @@ def checked(ask, n, question):
         answerable, why = False, (f"MAIA can't {WORDS[cap]} from {MATERIAL_WORDS.get(material, 'this material')}"
                                   + (": topics are counted in comments and the MEPs' own posts only" if cap == "topic_counts" else ""))
     elif SUPPORTED[cap]["group_by"] is None:
-        group = None   # a search has no grouping
+        group, then_by = None, []   # a search has no grouping
     elif group not in SUPPORTED[cap]["group_by"]:
         answerable, why = False, f"MAIA can't {WORDS[cap]} by {GROUP_WORDS.get(group, str(group))}"
+    # a later grouping it can't split by: the ask is answered by the others, and the answer says which it couldn't (main.py)
+    can = (SUPPORTED.get(cap) or {}).get("group_by") or set()
+    cannot_by = [g for g in then_by if g not in can]
+    then_by = [g for g in then_by if g not in cannot_by] if answerable else []
     if answerable:
         why = None
     who_from = a.get("who_from") if a.get("who_from") in WHO_FROM else OLD_REFERS.get(a.get("refers_to_list"))
+    # the tobacco categories it counts or is about (tools.check: asks that count different categories can't share one merged count)
+    cats = sorted({c for c in a.get("categories") or [] if isinstance(c, str) and c.strip()})
     return {"text": text.strip(), "material": material, "capability": cap if cap in CAPABILITIES else None, "group_by": group,
-            "who_from": who_from, "uses_previous": bool(a.get("uses_previous")) and n > 0, "answerable": answerable, "why": why}
+            "then_by": then_by, "cannot_by": cannot_by if answerable else [],
+            "categories": cats, "who_from": who_from, "uses_previous": bool(a.get("uses_previous")) and n > 0, "answerable": answerable, "why": why}
 
 
 def searched(ask):
@@ -96,7 +107,7 @@ def reading(r):
         if a["capability"] == "topic_counts" and a["answerable"] and not out.get("topic_keywords"):
             # no topic words to count (a tobacco question carries tobacco as a flag, not as words): the material is searched
             # instead, never refused (the same fallback as above)
-            a["capability"], a["group_by"] = "material_search", None
+            a["capability"], a["group_by"], a["then_by"] = "material_search", None, []
     out["asks"] = asks
     first = next((a for a in asks if searched(a)), None)
     r.ask, r.ask_materials = first, {a["material"] for a in asks if searched(a) and a["material"]}

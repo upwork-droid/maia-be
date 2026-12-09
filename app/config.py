@@ -24,6 +24,11 @@ ROUTER_MODEL = os.environ.get("ROUTER_MODEL") or os.environ.get("OPENAI_ROUTER_M
 REASONING_EFFORT = os.environ.get("OPENAI_REASONING_EFFORT", "")         # e.g. "low" for gpt-5.x models; empty = model default
 ROUTER_REASONING_EFFORT = os.environ.get("OPENAI_ROUTER_REASONING_EFFORT", REASONING_EFFORT)
 OPENAI_TIMEOUT = float(os.environ.get("OPENAI_TIMEOUT", "50"))          # Firebase Hosting cuts Cloud Run requests at 60 s
+# a time limit per kind of model call, where its usual time is known (7 Dec 2026): one stuck reply used to wait the whole
+# OPENAI_TIMEOUT. The first reading ("route"): 594 readings in the saved runs, median 3.5 s, 99.9% under 10.2 s, one at 56.8 s
+# (c-brief-02, 4 Dec: a 50 s wait, then a normal 5 s retry, and every part skipped for lack of time). Cut at 15 s, retried once by
+# its caller (router.route): a stuck reading costs about 16 s, not 50. Calls without a limit here keep OPENAI_TIMEOUT.
+CALL_TIMEOUT_S = {"route": float(os.environ.get("MAIA_ROUTE_TIMEOUT_S", "15"))}
 
 TOP_K_CARDS = 12
 TOP_K_COMMENTS = 14
@@ -73,12 +78,16 @@ TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of t
 MAIA_ROLES = frozenset(r.lower() for r in re.split(r"[,;\s]+", os.environ.get("MAIA_ROLES", "")) if r)
 PARTS_WORDS_MIN = int(os.environ.get("PARTS_WORDS_MIN", "35"))
 PARTS_START_BY_S = float(os.environ.get("PARTS_START_BY_S", "60"))
-# a question with several asks goes through the tool loop (app/tools.py) instead of parts; off until it is measured (4 Dec 2026)
-TOOL_LOOP = os.environ.get("MAIA_TOOL_LOOP", "0") == "1"
+# a question with several asks goes through plan-check-run (app/tools.py) instead of parts: ON (4 Dec 2026, after the complex set
+# went 25/30 -> 28/30 with every group right). MAIA_TOOL_LOOP=0 turns it off; parts stay only as the fallback when planning fails
+TOOL_LOOP = os.environ.get("MAIA_TOOL_LOOP", "1") == "1"
 TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25); answers must stay < 60 s, so little room above this
 MAX_QUESTION_CHARS = 4000   # (was 1000: a long brief was refused outright; long questions are searched in parts, 3 Dec 2026)
 # no limit on a conversation's turns (was 12, before that 6): older turns come as compact memories within a size budget (app/memory.py)
-ANSWER_MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", "4000"))   # 700-word answers (27 Nov; was 2500 for 450)   # includes reasoning tokens on reasoning models
+# the answer model's token allowance (thinking included): far above any real answer, since answers have no length cap (the user,
+# 4 Dec 2026: every ask with the whole info; the panel folds a long one behind "Show the rest"). Reached, the answer says it is cut
+# off (answer.cut_reason), never silently. Was 4000 for the 700-word rule (27 Nov)
+ANSWER_MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", "16000"))
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "20"))
 
 

@@ -31,6 +31,8 @@ def _store():
             return votes
         if "FROM committees" in sql:
             return [{"member_id": "m1"}, {"member_id": "m2"}]
+        if "WHERE tobacco_searched" in sql:
+            return [{"member_id": m["member_id"]} for m in members if m["tobacco_searched"]]
         if "tobacco_evidence_items" in sql:
             return [{"member_id": f"m{i}"} for i in range(9)]
         return []
@@ -41,7 +43,7 @@ def _store():
                            committee_codes={"ENVI": "Environment"}, q=q)
 
 
-def _run(monkeypatch, plans, rt=None, reading=None, t0=None, tables=None, rows=None):
+def _run(monkeypatch, plans, rt=None, reading=None, t0=None, tables=None, rows=None, progress=None):
     """Runs plan-check-run with the planner's plans scripted (the first, then the corrected one). -> (results, trace, searched routes,
     planner messages)."""
     from app import llm, populations, router, scope, tools
@@ -75,7 +77,7 @@ def _run(monkeypatch, plans, rt=None, reading=None, t0=None, tables=None, rows=N
                                                                           for i, ids in enumerate(row_ids, 1)])
     body = SimpleNamespace(known_names={}, filters=SimpleNamespace(member_id=[]))
     results, trace = asyncio.run(tools.run("An example question", rt or {"asks": []}, [], store, search,
-                                           time.perf_counter() if t0 is None else t0, [], body))
+                                           time.perf_counter() if t0 is None else t0, [], body, progress))
     return results, trace, searched, asked
 
 
@@ -185,14 +187,36 @@ def test_a_list_of_members_is_shown_whole_from_the_data():
     assert member_list({"target": "members", "metric": "list", "rows": rows + [{"name_en": "Nobody KNOWN"}]}, store) is None
 
 
-def test_who_conditions_belong_to_find_members(monkeypatch):
-    """A plan that writes a condition on who on a table or search step (where it does nothing) is sent back."""
-    bad = [step("s1", "find_members", "ALL", member_state=["Exampleland"]),
-           step("s2", "search", "s1", material="comments", request="x", member_state_except=["Exampleland"])]
-    good = [step("s1", "find_members", "ALL", member_state_except=["Exampleland"]), step("s2", "search", "s1", material="comments", request="x")]
-    _, trace, searched, asked = _run(monkeypatch, [bad, good])
-    assert len(asked) == 2 and "only a find_members step applies" in trace["problems"][0][0]
+def test_who_conditions_on_other_steps_are_moved_into_find_members(monkeypatch):
+    """A condition on who written on a table or search step (where it did nothing) becomes a find_members step of its own, and the
+    step works within it: no round trip, and the step is never dropped (8 Dec 2026: c-paste-03's strong-ties ask was lost when the
+    corrected plan made the same mistake and the step was dropped)."""
+    plan = [step("s2", "search", "ALL", material="comments", request="x", member_state_except=["Exampleland"])]
+    _, trace, searched, asked = _run(monkeypatch, [plan])
+    assert len(asked) == 1 and not trace["problems"], "repaired, not sent back"
+    assert trace["repaired"] == ["s2: member_state_except moved into s2_who (find_members)"]
     assert len(searched) == 1 and len(searched[0]["member_ids"]) == 12
+    from app import tools
+    fixed, _ = tools.repair([step("t1", "table", "s1.against", request="count", tobacco_category=["Industry ties · strong"])])
+    assert [(x["id"], x["tool"], x["within"]) for x in fixed] == [("t1_who", "find_members", "s1.against"), ("t1", "table", "t1_who")]
+    assert fixed[0]["tobacco_category"] == ["Industry ties · strong"] and fixed[1]["tobacco_category"] == []
+
+
+def test_a_votes_step_hands_on_the_groups_with_the_most_votes_of_a_position(monkeypatch):
+    """"the five member states that cast the most votes against" (c-brief-01): s1.against.top:K from a votes step with `by`."""
+    plan = [step("s1", "votes", "ALL", file="Example file", part="final", by=["member_state"]),
+            step("s2", "search", "s1.against.top:1", material="comments", request="x")]
+    _, trace, searched, asked = _run(monkeypatch, [plan])
+    assert len(asked) == 1 and not trace["problems"]
+    against = [f"m{i}" for i in range(0, 18, 3)]                         # m0 m3 m6 m9 m12 m15
+    by_state = {}
+    for i in against:
+        by_state.setdefault(STATES[int(i[1:]) % 3], []).append(i)
+    best = max(by_state.values(), key=len)
+    assert sorted(searched[-1]["member_ids"]) == sorted(best)
+    from app import tools
+    no_by = [step("s1", "votes", "ALL", file="Example file", part="final"), step("s2", "search", "s1.against.top:1", material="comments", request="x")]
+    assert any("not 's1.against.top:1'" in p for p in tools.check(no_by, [], False)), "only a votes step with `by` ranks groups"
 
 
 def test_a_plan_keeping_in_what_the_question_leaves_out_is_sent_back(monkeypatch):
@@ -209,8 +233,11 @@ def test_find_members_with_no_condition_is_refused(monkeypatch):
     """No condition is just the group it works within: every MEP on ALL (4 Dec 2026: a named MEP searched as all 719)."""
     bad = [step("s1", "find_members", "ALL"), step("s2", "search", "s1", material="comments", request="x")]
     good = [step("s1", "find_members", "ALL", member_state=["Exampleland"]), step("s2", "search", "s1", material="comments", request="x")]
-    _, trace, searched, asked = _run(monkeypatch, [bad, good])
+    _, trace, searched, asked = _run(monkeypatch, [bad, good], rt={"asks": [], "member_names": ["Example MEMBER0"], "member_ids": ["m0"]})
     assert len(asked) == 2 and "no condition" in trace["problems"][0][0] and len(searched[0]["member_ids"]) == 6
+    # a question about everyone: "find everyone" is harmless and runs
+    _, trace, searched, asked = _run(monkeypatch, [bad])
+    assert len(asked) == 1 and not trace["problems"] and len(searched) == 1
 
 
 def test_categories_the_question_does_not_name_are_sent_back_once(monkeypatch):
@@ -257,3 +284,192 @@ def test_a_plan_with_no_step_for_an_ask_is_sent_back(monkeypatch):
     assert len(asked) == 2 and len(trace["problems"][0]) == 1 and "met tobacco companies" in trace["problems"][0][0]
     assert any(s["standalone_question"].startswith("Their tobacco evidence") for s in searched)
 
+
+def test_the_user_sees_each_step_as_it_runs(monkeypatch):
+    """The plan first, then each step running and done, with what it found (the stream's progress events)."""
+    seen = []
+    plan = [step("s1", "votes", "ALL", file="Example file", part="final"),
+            step("s2", "search", "s1.against", material="comments", request="tobacco taxes")]
+    _run(monkeypatch, [plan], progress=seen.append)
+    assert seen[0]["kind"] == "plan" and [x["id"] for x in seen[0]["steps"]] == ["s1", "s2"]
+    states = [(e["id"], e["state"]) for e in seen[1:]]
+    assert states.index(("s1", "running")) < states.index(("s1", "done")) < states.index(("s2", "running")) < states.index(("s2", "done"))
+    s1 = next(e for e in seen if e.get("id") == "s1" and e["state"] == "done")
+    assert "6 against" in s1["result"] and "12 for" in s1["result"]
+    s2 = next(e for e in seen if e.get("id") == "s2" and e["state"] == "done")
+    assert "6 MEPs" in s2["text"] and s2["result"].endswith("for 6 MEPs")
+
+
+def test_any_unique_step_name_works(monkeypatch):
+    """A corrected plan may name its steps s3a, s4a …: any unique name without a dot is a step (a strict s1, s2 … rule dropped
+    such steps and every step behind them, 4 Dec 2026)."""
+    plan = [step("s3a", "votes", "ALL", file="Example file", part="final"),
+            step("s3", "search", "s3a.against", material="comments", request="x")]
+    _, trace, searched, _ = _run(monkeypatch, [plan])
+    assert not trace["problems"] and len(searched) == 2
+
+
+
+def test_the_first_reading_has_its_own_time_limit(monkeypatch):
+    """A stuck first reading is cut at config.CALL_TIMEOUT_S["route"], with no retries hidden in the client (the router retries it
+    once); other calls keep the client's settings (7 Dec 2026: one 50 s wait used up c-brief-02's whole time)."""
+    import asyncio
+    from app import config, llm
+    seen = []
+
+    class Fake:
+        def __init__(self, timeout=None, max_retries=None):
+            self.timeout, self.max_retries = timeout, max_retries
+        def with_options(self, timeout=None, max_retries=None):
+            return Fake(timeout, max_retries)
+        chat = property(lambda self: self)
+        completions = property(lambda self: self)
+        async def create(self, **kw):
+            seen.append((kw["response_format"]["json_schema"]["name"], self.timeout, self.max_retries))
+            msg = type("M", (), {"content": '{"ok": true}'})
+            return type("R", (), {"usage": None, "choices": [type("C", (), {"message": msg})]})
+    monkeypatch.setattr(llm, "client", lambda: Fake())
+    for name in ("route", "plan"):
+        asyncio.run(llm.complete_json([{"role": "user", "content": "x"}], {"type": "object"}, name=name))
+    assert seen == [("route", config.CALL_TIMEOUT_S["route"], 0), ("plan", None, None)]
+    assert 0 < config.CALL_TIMEOUT_S["route"] < config.OPENAI_TIMEOUT
+
+
+def _ask(text, cap, group_by=None, categories=()):
+    return {"text": text, "material": "votes" if cap == "votes_table" else "facts", "capability": cap, "group_by": group_by,
+            "categories": list(categories), "answerable": True}
+
+
+def test_the_check_wants_each_asks_grouping_in_a_step():
+    """c-p01 (4 Dec 2026): the asks "by EP group" and "by member state" ran as one votes step counted by position."""
+    from app import tools
+    asks = [_ask("Which EP groups cast the most votes against", "votes_table", "ep_group"),
+            _ask("Which member states cast the most votes against", "votes_table", "member_state")]
+    vote = {"id": "s1", "tool": "votes", "within": "ALL", "file": "F", "part": "final"}
+    probs = tools.check([{**vote, "by": []}], [], False, asks=asks)
+    assert any("by EP group" in p for p in probs) and any("by member state" in p for p in probs)
+    ok = [{**vote, "by": ["ep_group"]}, {**vote, "id": "s2", "by": ["member_state"]}]
+    assert not [p for p in tools.check(ok, [], False, asks=asks) if "needs its counts" in p]
+
+
+def test_the_check_refuses_one_merged_count_for_asks_of_different_categories():
+    from app import tools
+    """c-long-02 (4 Dec 2026): industry ties, tobacco-control and met-only per EP group, counted as one number per group."""
+    from app import tools
+    asks = [_ask("industry ties per group", "members_table", "ep_group", ["Industry ties · some", "Industry ties · strong"]),
+            _ask("tobacco-control per group", "members_table", "ep_group", ["Tobacco-control · some", "Tobacco-control · strong"]),
+            _ask("met only per group", "members_table", "ep_group", ["Met tobacco-industry representatives only"])]
+    table = {"id": "s1", "tool": "table", "within": "ALL", "request": "count per EP group", "by": ["ep_group"]}
+    assert any("merge them" in p for p in tools.check([table], [], False, asks=asks))
+    split = {**table, "by": ["ep_group", "tobacco_category"]}
+    assert not [p for p in tools.check([split], [], False, asks=asks) if "merge" in p]
+    three = [{**table, "id": f"s{k}"} for k in (1, 2, 3)]   # one table per category set is fine too
+    assert not [p for p in tools.check(three, [], False, asks=asks) if "merge" in p]
+
+
+def test_a_steps_grouping_reaches_its_table_as_data():
+    from app import tools
+    rt = {"table": {"target": "members", "metric": "count", "group_by": "ep_group"}}
+    t = tools.bind_by(rt, ["ep_group", "tobacco_category"])["table"]
+    assert (t["group_by"], t["then_by"]) == ("ep_group", ["tobacco_seat"])
+    assert tools.bind_by({"table": None}, ["ep_group"])["table"] is None
+    assert tools.by_of({"by": "ep_group"}) == ["ep_group"] and tools.by_of({"by": ["x", "party"]}) == ["party"]
+
+
+def test_the_readings_grouping_list_becomes_the_first_and_the_rest():
+    from app.route.shape import table_from_route
+    t = table_from_route({"target": "members", "metric": "count", "group_by": ["ep_group", "tobacco_seat"], "rank_by": None, "direction": None})
+    assert (t["group_by"], t["then_by"]) == ("ep_group", ["tobacco_seat"])
+    assert table_from_route({"group_by": []})["group_by"] is None
+    assert table_from_route({"group_by": "party"})["group_by"] == "party"   # an old single value
+
+
+def test_an_empty_find_step_is_an_alias_never_a_reason_to_drop_the_plan(monkeypatch):
+    """c-paste-03 (8 Dec 2026): a correction put "find everyone" (no condition) in front of the votes step; it was dropped as empty and
+    every step after it went too. Now it means the group it works within, and the plan runs."""
+    plan = [step("s1", "find_members", "ALL"), step("s2", "votes", "s1", file="Example file", part="final", by=["member_state"]),
+            step("s3", "search", "s2.against", material="comments", request="x")]
+    _, trace, searched, asked = _run(monkeypatch, [plan])
+    assert len(asked) == 1 and not trace["problems"] and trace["repaired"] == ["s1: a find_members step with no condition, so s1 means ALL"]
+    assert [s["id"] for s in trace["steps"]] and "s1" not in [s["id"] for s in trace["steps"]]
+    assert sorted(searched[-1]["member_ids"]) == sorted(f"m{i}" for i in range(0, 18, 3))
+    from app import tools
+    kept, _ = tools.repair(plan, alias_empty=False)
+    assert kept[0]["id"] == "s1", "with a group from the conversation the check still sends it back (work within that group)"
+
+
+def test_searched_for_tobacco_ties_comes_from_the_members_table(monkeypatch):
+    """The in-memory members don't carry tobacco_searched: read from the table (8 Dec 2026: c-long-01 found 0 of 373)."""
+    plan = [step("s1", "find_members", "ALL", tobacco_searched=True), step("s2", "search", "s1", material="comments", request="x")]
+    _, trace, searched, _ = _run(monkeypatch, [plan])
+    assert trace["steps"][0]["out"]["size"] == 12 and len(searched[-1]["member_ids"]) == 12
+
+
+
+def test_every_grouping_the_reading_can_ask_for_can_be_planned():
+    """One list (9 Dec 2026): the planner's breakdowns are the reading's. Kept by hand, the planner's list twice lacked one the reading
+    used (tobacco_category, then member: "how each voted" could only be counted by position), and the check skipped it."""
+    from app import router, tools
+    from app.route import asks
+    for g in list(router.GROUP_BY) + list(asks.GROUPINGS):
+        assert tools.PLAN_KEY.get(g, g) in tools.BY_WORDS, g
+    assert set(tools.plan_schema(_store())["properties"]["steps"]["items"]["properties"]["by"]["items"]["enum"]) == set(tools.BY_WORDS)
+    assert set(tools.TABLE_KEY.values()) <= set(router.GROUP_BY)
+
+
+def test_how_each_voted_is_sent_back_and_never_dropped(monkeypatch):
+    """c-p02 (9 Dec 2026): "how each voted" planned as one votes step counted by position. The check sends it back; if the
+    correction still lacks it, code adds the grouping to the votes step (never lost after the one correction)."""
+    asks = [_ask("How did each of them vote on the final text?", "votes_table", "member")]
+    plan = [step("s1", "find_members", "ALL", member_state=["Exampleland"]),
+            step("s2", "votes", "s1", file="Example file", part="final", by=[])]
+    _, trace, searched, asked = _run(monkeypatch, [plan, plan], rt={"asks": asks})
+    assert len(asked) == 2 and any("by MEP" in p for p in trace["problems"][0])
+    assert any("member added to `by`" in r for r in trace["repaired"]) and not trace["not_covered"]
+    assert searched[-1]["standalone_question"].endswith("counted by MEP (each position per MEP)")
+
+
+def test_a_list_already_counts_per_member():
+    """A members table's rows are its MEPs: "list the MEPs with strong ties" (an ask counted per member) needs no `by` [member]."""
+    from app import tools
+    asks = [_ask("List the MEPs with strong ties", "members_table", "member")]
+    assert not tools.missing_by(asks[0], [{"id": "s1", "tool": "table", "within": "ALL", "request": "list them", "by": []}])
+    assert tools.missing_by(_ask("how each voted", "votes_table", "member"), [{"id": "s1", "tool": "table", "by": []}]) == "member"
+
+
+def test_a_breakdown_code_cannot_place_is_said_not_lost():
+    """Several table steps: which one an ask means is the planner's call, so code doesn't guess; the ask is returned for the answer
+    to say it couldn't break it down."""
+    from app import tools
+    tables = [{"id": f"s{k}", "tool": "table", "within": "ALL", "request": f"t{k}", "by": []} for k in (1, 2)]
+    plan, said, left = tools.add_groupings(tables, [_ask("ties per member state", "members_table", "member_state")])
+    assert plan == tables and not said and left and "member state" in left[0]
+    one, said, left = tools.add_groupings(tables[:1], [_ask("ties per member state", "members_table", "member_state")])
+    assert one[0]["by"] == ["member_state"] and said and not left
+
+
+def test_an_ask_with_two_groupings_needs_both():
+    """c-p02 (9 Dec 2026): "for each country, how each MEP voted" is two groupings. Read as one (member state), a plan with
+    no per-MEP breakdown passed the check; with the list, both are checked, and code adds what the correction still lacks."""
+    from app import tools
+    from app.route import asks
+    a = asks.checked({"text": "For each country, how did each MEP vote?", "material": "votes", "capability": "votes_table",
+                      "group_by": ["member_state", "member"], "answerable": True}, 0, "q")
+    assert (a["group_by"], a["then_by"], a["cannot_by"]) == ("member_state", ["member"], [])
+    vote = {"id": "s1", "tool": "votes", "within": "ALL", "file": "F", "part": "final"}
+    assert tools.missing_by(a, [{**vote, "by": ["member_state"]}]) == "member"
+    assert tools.missing_by(a, [{**vote, "by": ["member_state", "member"]}]) is None
+    plan, said, left = tools.add_groupings([{**vote, "by": []}], [a])
+    assert plan[0]["by"] == ["member_state", "member"] and len(said) == 2 and not left
+    _, _, left = tools.add_groupings([{"id": "t1", "tool": "table", "by": []}, {"id": "t2", "tool": "table", "by": []}],
+                                     [{**a, "capability": "members_table", "material": "facts"}])
+    assert len(left) == 1, "a grouping code can't place is said once, and the loop ends"
+
+
+def test_a_later_grouping_maia_cannot_split_by_is_said_not_refused():
+    from app.route import asks
+    a = asks.checked({"text": "votes per group and platform", "material": "votes", "capability": "votes_table",
+                      "group_by": ["ep_group", "platform"], "answerable": True}, 0, "q")
+    assert a["answerable"] and a["group_by"] == "ep_group" and a["then_by"] == [] and a["cannot_by"] == ["platform"]
+    old = asks.checked({"text": "x", "material": "votes", "capability": "votes_table", "group_by": "party", "answerable": True}, 0, "q")
+    assert (old["group_by"], old["then_by"]) == ("party", []), "a reading recorded before (one value) still reads"

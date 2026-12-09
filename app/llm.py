@@ -61,7 +61,11 @@ async def complete_json(messages, schema, name="route", model=None, effort=None)
     model = model or config.ROUTER_MODEL
     effort = config.ROUTER_REASONING_EFFORT if effort is None else effort
     kw = {"reasoning_effort": effort} if effort else {}
-    r = await client().chat.completions.create(
+    # a kind of call with its own time limit (config.CALL_TIMEOUT_S): cut there, and no hidden retries inside the client (its 2
+    # would triple the wait); the caller owns the retry (router.route retries a reading once)
+    limit = config.CALL_TIMEOUT_S.get(name)
+    c = client().with_options(timeout=limit, max_retries=0) if limit else client()
+    r = await c.chat.completions.create(
         model=model, messages=messages,
         response_format={"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}, **kw)
     _count(model, getattr(r, "usage", None))
