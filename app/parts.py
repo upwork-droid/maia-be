@@ -10,7 +10,7 @@ question type, one search, and "What was found does not show …" for the other 
   3. each part goes through the normal router and search. A part that builds on an earlier one ("of those …") gets the earlier
      parts as conversation history, with their scope, tables and "[Listed under this answer …]" lists, so the router resolves it; a part that
      doesn't is searched at the same time as the others. The user's ticked filters apply to every part.
-  4. no part starts after START_BY_S seconds (the answer still has to be written: 90 s in all). A part that wasn't searched, or
+  4. no part starts after START_BY_S seconds (config.PARTS_START_BY_S: the part and the answer must still fit the request limit). A part that wasn't searched, or
      found nothing, or needs a name made clear, says so in its block, and the answer says so in its section.
   5. merge: one context with a PART block each (numbered k.n so the parts never collide), the sources and the sources table of
      all parts together (each part's material passed the gate under that part's own scope).

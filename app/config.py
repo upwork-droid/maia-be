@@ -23,7 +23,7 @@ CHAT_MODEL = os.environ.get("CHAT_MODEL") or os.environ.get("OPENAI_CHAT_MODEL",
 ROUTER_MODEL = os.environ.get("ROUTER_MODEL") or os.environ.get("OPENAI_ROUTER_MODEL") or CHAT_MODEL
 REASONING_EFFORT = os.environ.get("OPENAI_REASONING_EFFORT", "")         # e.g. "low" for gpt-5.x models; empty = model default
 ROUTER_REASONING_EFFORT = os.environ.get("OPENAI_ROUTER_REASONING_EFFORT", REASONING_EFFORT)
-OPENAI_TIMEOUT = float(os.environ.get("OPENAI_TIMEOUT", "50"))          # Firebase Hosting cuts Cloud Run requests at 60 s
+OPENAI_TIMEOUT = float(os.environ.get("OPENAI_TIMEOUT", "50"))          # one stuck call: cut, retried by the client
 # a time limit per kind of model call, where its usual time is known (7 Dec 2026): one stuck reply used to wait the whole
 # OPENAI_TIMEOUT. The first reading ("route"): 594 readings in the saved runs, median 3.5 s, 99.9% under 10.2 s, one at 56.8 s
 # (c-brief-02, 4 Dec: a 50 s wait, then a normal 5 s retry, and every part skipped for lack of time). Cut at 15 s, retried once by
@@ -71,7 +71,7 @@ TOPIC_MAX_CANDIDATES = int(os.environ.get("TOPIC_MAX_CANDIDATES", "3000"))   # w
 #                                                                              checked and the on-topic count is an estimate (topic_overview)
 TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of those, drawn at random (fair estimate)
 # a long or strategic question in parts (app/parts.py): from how many words it is split, and the time after which no part starts
-# (the answer is written after: 90 s in all, the user's limit, 28 Nov; nginx allows 90 s between reads, Cloud Run 120 s)
+# (no part or plan step starts after PARTS_START_BY_S: see REQUEST_LIMIT_S)
 # who may use MAIA (30 Nov 2026): dashboard roles, comma-separated. Empty = everyone with a dashboard login. While MAIA is
 # closed (before and around the 2 Dec demo) it is "eu-admin": the dashboard stays open to all, the MAIA tab and the chat only
 # to the admins. Since 2 Dec 2026 (deploy default "eu-admin eu-maia"): the admins and the accounts with MAIA's own role eu-maia
@@ -80,11 +80,19 @@ TOPIC_RANDOM_SAMPLE = int(os.environ.get("TOPIC_RANDOM_SAMPLE", "500"))   # of t
 # opening MAIA to everyone with a dashboard login: gcloud run services update maia-be --remove-env-vars MAIA_ROLES)
 MAIA_ROLES = frozenset(r.lower() for r in re.split(r"[,;\s]+", os.environ.get("MAIA_ROLES", "")) if r)
 PARTS_WORDS_MIN = int(os.environ.get("PARTS_WORDS_MIN", "35"))
-PARTS_START_BY_S = float(os.environ.get("PARTS_START_BY_S", "60"))
+# the request's time limit: Cloud Run cuts it there (deploy_cloudrun.sh sets both from one number). A step started late must still
+# finish, and the answer still be written, inside it: no part or plan step starts after REQUEST_LIMIT_S - ANSWER_WRITE_S - STEP_MAX_S
+# (9 Dec 2026: was a fixed 60 s, set for the old 90 s limit and never raised when the limit became 300 s on 4 Dec; the comment
+# searches of a long question were skipped "for lack of time" with 4 minutes left. Measured in the 9 Dec runs: writing the
+# answer at most 91 s (a 373-name list), one step at most 41 s; each allowance has room above that)
+REQUEST_LIMIT_S = float(os.environ.get("MAIA_REQUEST_LIMIT_S", "300"))
+ANSWER_WRITE_S = float(os.environ.get("MAIA_ANSWER_WRITE_S", "120"))
+STEP_MAX_S = float(os.environ.get("MAIA_STEP_MAX_S", "60"))
+PARTS_START_BY_S = float(os.environ.get("PARTS_START_BY_S") or REQUEST_LIMIT_S - ANSWER_WRITE_S - STEP_MAX_S)
 # a question with several asks goes through plan-check-run (app/tools.py) instead of parts: ON (4 Dec 2026, after the complex set
 # went 25/30 -> 28/30 with every group right). MAIA_TOOL_LOOP=0 turns it off; parts stay only as the fallback when planning fails
 TOOL_LOOP = os.environ.get("MAIA_TOOL_LOOP", "1") == "1"
-TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25); answers must stay < 60 s, so little room above this
+TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25): inside one step (STEP_MAX_S)
 MAX_QUESTION_CHARS = 4000   # (was 1000: a long brief was refused outright; long questions are searched in parts, 3 Dec 2026)
 # no limit on a conversation's turns (was 12, before that 6): older turns come as compact memories within a size budget (app/memory.py)
 # the answer model's token allowance (thinking included): far above any real answer, since answers have no length cap (the user,

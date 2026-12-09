@@ -560,6 +560,36 @@ def step_text(s, label):
     return f"{lead}{': ' + req if req else ''} · {label}"
 
 
+VOTED = {"for": "for", "against": "against", "abstention": "abstained", "did_not_vote": "did not vote"}
+
+
+def plan_label(within, plan, labels):
+    """A group the plan refers to, in words, before it is made (the plan as it starts, a step never run): from the step that makes
+    it, never its handle (9 Dec 2026: users read "the MEPs of s1.for" in the steps; once made, a group's own label is used)."""
+    if within in labels:
+        return labels[within]
+    base, _, suffix = within.partition(".")
+    k, s = next(((k, x) for k, x in enumerate(plan, 1) if x.get("id") == base), (None, None))
+    if s is None:
+        return "the MEPs of an earlier step"
+    req = (s.get("request") or "").strip().rstrip(".")[:100]
+    pos, _, top = suffix.partition(".")
+    if s.get("tool") == "votes" and pos in VOTED:
+        n = re.fullmatch(r"top:(\d+)", top)
+        many = f" in the {n.group(1)} {BY_WORDS.get((by_of(s) or ['group'])[0], 'group')}s with the most" if n else ""
+        return f"the MEPs who voted {VOTED[pos]} on {s.get('file')} ({s.get('part')} vote){many}"
+    if s.get("tool") == "find_members":
+        said = {f: s[f] for f in WHO_FIELDS + ("tobacco_searched", "with_tobacco_evidence") if s.get(f) not in (None, [], "")}
+        return "the MEPs found with " + ("; ".join(f"{f.replace('_', ' ')}: {', '.join(v) if isinstance(v, list) else v}"
+                                                   for f, v in said.items()) or "no condition")
+    n = re.fullmatch(r"top:(\d+)", suffix)
+    if n:
+        return f"the first {n.group(1)} rows of: {req}"
+    if suffix == "top":
+        return f"the first row of: {req}"
+    return f"the MEPs listed by: {req}" if req else f"the MEPs found in step {k}"
+
+
 def result_text(s, out, groups):
     """What a step found, in words."""
     if "note" in out:
@@ -632,8 +662,9 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body, p
 
     made, results, meant = {}, [], {}   # step id -> {"" / ".against" / ".listed" …: group handle}
     votes_by = {s.get("id"): by_of(s) for s in plan if s.get("tool") == "votes"}
+    by_id = {s.get("id"): s for s in plan}
     labels = {"ALL": "every MEP", **{h: groups.g[h]["what"] for h in start}}
-    say({"kind": "plan", "steps": [{"id": s.get("id"), "text": step_text(s, labels.get(s.get("within"), f"the MEPs of {s.get('within')}"))}
+    say({"kind": "plan", "steps": [{"id": s.get("id"), "text": step_text(s, plan_label(s.get("within"), plan, labels))}
                                    for s in plan]})
 
     def group_of(within):
@@ -656,7 +687,7 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body, p
         if top and "." + suffix not in (made.get(base) or {}) and (made.get(base) or {}).get(".rows"):
             n = int(top.group(1))
             ids = [i for row in made[base][".rows"][:n] for i in row]
-            made[base]["." + suffix] = groups.add(ids, f"the first {n} rows of {base}")
+            made[base]["." + suffix] = groups.add(ids, f"the first {n} rows of: {(by_id.get(base) or {}).get('request', '')[:100]}")
         handle = (made.get(base) or {}).get("." + suffix if suffix else "")
         if handle is None:
             raise ToolError(f"{within} made no group")
@@ -757,8 +788,8 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body, p
             tb = (results[out["part"] - 1]["res"] or {}).get("table") if out.get("part") else None
             out["shown"] = f"a table of {len(tb.get('rows') or []):,} rows" if tb else "no table"
         say({"kind": "step", "id": s.get("id"), "state": "skipped" if "note" in out else "done",
-             "text": text or step_text(s, s.get("within")), "result": out.get("shown") or result_text(s, out, groups)})
-        trace["steps"].append({"id": s.get("id"), "ask": s.get("ask"), "text": text or step_text(s, s.get("within")), "tool": s.get("tool"),
+             "text": text or step_text(s, plan_label(s.get("within"), plan, labels)), "result": out.get("shown") or result_text(s, out, groups)})
+        trace["steps"].append({"id": s.get("id"), "ask": s.get("ask"), "text": text or step_text(s, plan_label(s.get("within"), plan, labels)), "tool": s.get("tool"),
                                "within": s.get("within"), "request": s.get("request"),
                                "material": s.get("material"), "file": s.get("file"), "out": out, "ms": round((time.perf_counter() - t) * 1000)})
 
@@ -769,14 +800,14 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body, p
             trace["stopped"] = "time"
             trace["skipped"] = [s.get("id") for _, s in todo]
             for _, s in todo:
-                say({"kind": "step", "id": s.get("id"), "state": "skipped", "text": step_text(s, s.get("within")),
+                say({"kind": "step", "id": s.get("id"), "state": "skipped", "text": step_text(s, plan_label(s.get("within"), plan, labels)),
                      "result": "not searched: the time for this question ran out"})
             break
         ready = [(k, s) for k, s in todo if (s["within"].partition(".")[0] in made or s["within"] == "ALL" or s["within"] in start)]
         if not ready:   # (check() refused forward references; a step behind a failed one has no group)
             trace["skipped"] = [s.get("id") for _, s in todo]
             for _, s in todo:
-                say({"kind": "step", "id": s.get("id"), "state": "skipped", "text": step_text(s, s.get("within")),
+                say({"kind": "step", "id": s.get("id"), "state": "skipped", "text": step_text(s, plan_label(s.get("within"), plan, labels)),
                      "result": f"not searched: {s.get('within')} made no group"})
             break
         await asyncio.gather(*(one(k, s) for k, s in ready))

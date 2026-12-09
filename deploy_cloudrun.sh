@@ -89,7 +89,9 @@ fi
 [ "$MISSING" = 1 ] && { echo; echo "Nothing was deployed: run the commands above once, then this script again."; exit 1; }
 
 MODEL_ENV="OPENAI_CHAT_MODEL=$CHAT_MODEL,OPENAI_ROUTER_MODEL=$ROUTER_MODEL,OPENAI_REASONING_EFFORT=$REASONING_EFFORT,OPENAI_ROUTER_REASONING_EFFORT=$ROUTER_REASONING_EFFORT"
-ENV_VARS="$MODEL_ENV,MAIA_REQUIRE_LOGIN=1,MAIA_ROLES=${MAIA_ROLES-eu-admin eu-maia},USAGE_DIR=/opt/maia/usage,USAGE_REQUIRE_MOUNT=1,MAIA_COMMIT=$COMMIT,MAIA_VERSION=${VERSION:-untagged}"
+# one request limit: Cloud Run cuts the request there, and maia-be plans its steps inside it (config.REQUEST_LIMIT_S)
+REQUEST_LIMIT_S="${REQUEST_LIMIT_S:-300}"
+ENV_VARS="$MODEL_ENV,MAIA_REQUEST_LIMIT_S=$REQUEST_LIMIT_S,MAIA_REQUIRE_LOGIN=1,MAIA_ROLES=${MAIA_ROLES-eu-admin eu-maia},USAGE_DIR=/opt/maia/usage,USAGE_REQUIRE_MOUNT=1,MAIA_COMMIT=$COMMIT,MAIA_VERSION=${VERSION:-untagged}"
 SECRETS="OPENAI_API_KEY=maia-openai-api-key:latest,MAIA_DATABASE_URL=maia-read-url:latest,SESSION_SECRET=eu-session-secret:latest"
 
 echo "Building and deploying $HERE to Cloud Run service '$SERVICE' in $REGION (internal only; answers $CHAT_MODEL, router $ROUTER_MODEL) ..."
@@ -106,7 +108,7 @@ gcloud run deploy "$SERVICE" \
   `# no index in memory (it is in Cloud SQL): 2 GB (MEMORY); at most 10 questions per instance, so a busy moment starts a second one` \
   --memory "${MEMORY:-2Gi}" --cpu 1 --concurrency 10 \
   `# 300 s: answers have no length cap (4 Dec 2026), so a long brief can stream past 120 s; billed only for the time used` \
-  --timeout 300 \
+  --timeout "$REQUEST_LIMIT_S" \
   --min-instances "$MIN_INSTANCES" --max-instances 3 \
   $REVISION_ARGS
 # --allow-unauthenticated with --ingress internal: no Google sign-in in front (nginx can't make one), but only requests from inside

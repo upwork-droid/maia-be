@@ -339,8 +339,8 @@ def _verdict_key(topic, p):
 async def judge_topic(question, keywords, items, rx, anchor=None):
     """The router model reads every candidate and keeps only those really on the topic (prompts.RELEVANCE: drops cheers / emoji,
     idioms and metaphors, zodiac symbolism, other senses of the word). Parallel batches; a failed batch keeps its items.
-    Time budget (TOPIC_JUDGE_BUDGET_S): batches not finished by then are dropped, so a broad topic always answers within
-    Firebase's 60 s; batches run in the order of `items`, so put first what must be checked. Returns (kept ids, info);
+    Time budget (TOPIC_JUDGE_BUDGET_S): batches not finished by then are dropped, so a broad topic always fits inside
+    its step (config.STEP_MAX_S); batches run in the order of `items`, so put first what must be checked. Returns (kept ids, info);
     info["judged"] = the ids that were checked."""
     topic = "|".join(sorted({k.lower() for k in keywords})) + ("#anchor" if anchor is not None else "")
     known_keep, known = set(), set()

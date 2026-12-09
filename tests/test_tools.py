@@ -4,6 +4,7 @@ narrows its group and never widens it, the plan is checked before anything runs 
 refused once when the question names a group, steps that mean the same run once, independent steps run together, and no step
 starts after the time limit."""
 import asyncio
+import re
 import time
 from types import SimpleNamespace
 
@@ -176,6 +177,28 @@ def test_no_step_starts_after_the_time_limit(monkeypatch):
     results, trace, searched, _ = _run(monkeypatch, [[step("s1", "search", "ALL", material="comments", request="x")]],
                                        t0=time.perf_counter() - config.PARTS_START_BY_S - 1)
     assert trace["stopped"] == "time" and not searched and not results
+
+
+def test_the_step_limit_leaves_room_for_a_step_and_the_answer():
+    """9 Dec 2026: no step started after a fixed 60 s, set for the old 90 s limit and never raised when the request limit became 300 s;
+    a long question's comment searches were skipped with 4 minutes left. The start limit comes from the request limit."""
+    from app import config
+    assert config.PARTS_START_BY_S == config.REQUEST_LIMIT_S - config.ANSWER_WRITE_S - config.STEP_MAX_S > 60
+
+
+def test_the_steps_never_show_a_plans_own_names(monkeypatch):
+    """Users read "the MEPs of s1.for" in the steps (9 Dec 2026): a group not made yet (the plan as it starts, a step skipped) is
+    named from the step that makes it."""
+    from app import config
+    shown = []
+    plan = [step("s1", "votes", "ALL", file="Example file", part="final"),
+            step("s2", "search", "s1.for", material="comments", request="x"),
+            step("s3", "table", "ALL", request="most commented on"), step("s4", "search", "s3.listed", material="comments", request="y")]
+    _run(monkeypatch, [plan], progress=shown.append, t0=time.perf_counter() - config.PARTS_START_BY_S - 1)
+    texts = [x["text"] for e in shown for x in (e.get("steps") or [e]) if x.get("text")]
+    assert texts and not [t for t in texts if re.search(r"\bs\d+\b", t)], texts
+    assert any("the MEPs who voted for on Example file" in t for t in texts)
+    assert any("the MEPs listed by: most commented on" in t for t in texts)
 
 
 def test_a_list_of_members_is_shown_whole_from_the_data():
