@@ -1,0 +1,5 @@
+# Not data: settings and test inputs that the no-data-in-git hook (~/.config/git/no-data-in-git.py) would otherwise stop (9 Dec 2026)
+# MAIA's settings per country, the router's word-pattern budget, and the test question sets
+app/country/*.json
+router_budget.json
+eval_*.jsonl
