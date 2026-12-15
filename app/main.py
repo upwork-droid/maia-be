@@ -17,14 +17,15 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Literal, Optional, Union
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes, retriever, router, tools, usage_store, verify
-from .route.asks import GROUP_WORDS, MATERIAL_WORDS, searched
+from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes, retriever, router, skills, usage_store, verify
+from .route.asks import MATERIAL_WORDS, searched
 from .scope import kind_of
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
 from .store import Store
@@ -221,9 +222,12 @@ async def prepare(body: ChatIn, trace=None, progress=None):
     timings["route"] = round((time.perf_counter() - t0) * 1000)
     pieces, asked = ask_pieces(rt), True
     loop_ok = not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) and not blocks_split(rt, question)
-    if config.TOOL_LOOP and loop_ok and (pieces or parts.should_split(question)):
-        # several asks, or a long or strategic question: the tool loop, every group handed on as data (app/tools.py, 4 Dec 2026)
-        out = await prepare_loop(body, question, rt, history, store, ticked, user_filters, timings, t0, trace, progress)
+    # the skills (app/skills): a question one of them takes from the start goes there (complex mode: several asks, or a long one)
+    turn = skills.Turn(body=body, question=question, rt=rt, history=history, store=store, ticked=ticked, user_filters=user_filters,
+                       timings=timings, t0=t0, may_split=loop_ok, pieces=pieces, trace=trace, progress=progress, kit=_kit())
+    skill = skills.chosen(turn)
+    if skill is not None:
+        out = await skill.run(turn)
         if out is not None:
             return out
     if not pieces and parts.should_split(question) and not focus_choice and not body.pending_names and not router.ILLEGAL.search(question) \
@@ -251,10 +255,9 @@ async def prepare(body: ChatIn, trace=None, progress=None):
         # the completeness gate (phase 4): every answerable ask got material of its kind, or it is searched alone once; still
         # nothing, or not answerable: the answer says so (a LIMIT line), never a silent half-answer (CLAUDE.md 4)
         missing = [a for a in rt["asks"] if a["answerable"] and not covered(a, res)]
-        if config.TOOL_LOOP and loop_ok and [a for a in missing if searched(a)]:
-            # an ask the one search left without material: the question through the tool loop, not the ask's sentence read again
-            # alone (that re-reading lost the question's group, the same way parts did; decision 3, 4 Dec 2026)
-            out = await prepare_loop(body, question, rt, history, store, ticked, user_filters, timings, t0, trace, progress)
+        skill = skills.rescuer(turn, missing=missing)   # an ask the one search left without material (skills/complex.py)
+        if skill is not None:
+            out = await skill.run(turn)
             if out is not None:
                 return out
         retried = []
@@ -289,8 +292,9 @@ async def prepare(body: ChatIn, trace=None, progress=None):
         # asks that need different filters, read as one search, can exclude each other: "do it for the Italian MEPs and add what
         # they post about on Facebook" (the votes and criticism carried over) combined commenters' criticism with their own posts and
         # Facebook with the tobacco records, and found nothing (c-q03, 30 Nov). The router's self-contained question, in parts
-        if config.TOOL_LOOP and loop_ok:
-            out = await prepare_loop(body, question, rt, history, store, ticked, user_filters, timings, t0, trace, progress)
+        skill = skills.rescuer(turn, nothing_found=True)
+        if skill is not None:
+            out = await skill.run(turn)
             if out is not None:
                 return out
         t1 = time.perf_counter()
@@ -578,58 +582,10 @@ async def prepare_parts(body, question, pieces, history, store, ticked, who_tick
     return parts_answer(body, question, pieces, results, history, store, timings, t0, trace, asks)
 
 
-async def prepare_loop(body, question, rt, history, store, ticked, user_filters, timings, t0, trace=None, progress=None):
-    """prepare() for a question with several asks: the tool loop (app/tools.py), then the same answer step as parts. The groups the
-    loop starts with are the ones only the conversation can give (the list on screen, the member discussed, the rest of a group:
-    carried_who) or the members the question names; every other group it builds itself. Each ask of the whole reading that no
-    result covers gets a LIMIT line (CLAUDE.md 4). None: the loop gave nothing (the caller goes on as before)."""
-    start = []
-    carried = carried_who(rt)
-    if carried:
-        start.append(("CHAT", carried, "the MEPs this conversation is about"))
-    elif rt.get("member_names") and rt.get("member_ids"):
-        start.append(("NAMED", list(rt["member_ids"]), "the members the question names: " + ", ".join(rt["member_names"])[:150]))
-
-    async def search(bound):
-        res = await search_with_fallback(store, bound, user_filters, ticked, body)
-        if res.get("scope_drops"):
-            log.warning("scope gate dropped %d items (tool loop): %s", len(res["scope_drops"]), res["scope_drops"][:5])
-        return res
-    t1 = time.perf_counter()
-    try:
-        results, loop_trace = await tools.run(question, rt, history, store, search, t0, start, body, progress)
-    except router.RouterUnavailable:
-        raise
-    except Exception:   # noqa: BLE001 - the question still gets today's path
-        log.exception("the tool loop failed; parts instead")
-        return None
-    timings["loop"] = round((time.perf_counter() - t1) * 1000)
-    if trace is not None:
-        trace.setdefault("population", {})["tool_loop"] = loop_trace
-    if not results:
-        log.warning("the tool loop made no table or search: %r", question[:120])
-        return None
-    asks = [a for a in rt.get("asks") or [] if a["answerable"] and searched(a)]
-    missing = [a for a in asks if not any(r["res"] is not None and not r["fixed"] and covered(a, r["res"]) for r in results)]
-    timings["search"] = round((time.perf_counter() - t0) * 1000)
-    # (an ask whose breakdown the plan lacked and code couldn't place, tools.add_groupings: said, never answered without it)
-    gaps = [f"MAIA couldn't break this part down as asked: \"{t}\". Say so in its place; don't present another breakdown as this one."
-            for t in loop_trace.get("not_covered") or []] + \
-        [f"MAIA can't break this part down by {', '.join(GROUP_WORDS.get(g, g) for g in a['cannot_by'])}: \"{a['text']}\". Say so "
-         "in its place; give the other breakdowns asked for." for a in asks if a.get("cannot_by")]
-    out = parts_answer(body, question, [r["part"] for r in results], results, history, store, timings, t0, trace, rt.get("asks"),
-                       extra_limits=[limit_line(a) for a in missing] + gaps)
-    # the steps as the user watched them (the stream's progress events), kept with the answer: the panel shows them under it
-    # as "How MAIA searched", also when the chat is opened again
-    out[0]["search_steps"] = [{"id": st["id"], "text": st.get("text"), "state": "skipped" if "note" in st["out"] else "done",
-                               "result": st["out"].get("shown") or tools.result_text(st, st["out"], None)}
-                              for st in loop_trace.get("steps") or []]
-    # how the plan was made: each plan call's time and what the check sent back (8 Dec 2026: the loop took 57% longer after the
-    # grouping checks; the test runs couldn't show whether corrections were the cause). Read by the tests, not shown by the panel
-    out[0]["plan_checks"] = {"plan_ms": loop_trace.get("plan_ms") or [], "sent_back": loop_trace.get("problems") or [],
-                             "repaired": loop_trace.get("repaired") or [], "not_covered": loop_trace.get("not_covered") or [],
-                             "steps_planned": [len(p) for p in loop_trace.get("plans") or []]}
-    return out
+def _kit():
+    """What a skill gets from here (app/skills/base.py Turn.kit): the search, the shared answer step and the checks an answer uses."""
+    return SimpleNamespace(search=search_with_fallback, write=parts_answer, carried_who=carried_who, covered=covered,
+                           limit_line=limit_line)
 
 
 def _search_population(res):
