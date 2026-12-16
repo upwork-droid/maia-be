@@ -14,9 +14,10 @@ _APP = os.path.dirname(os.path.abspath(__file__))
 def _load_dotenv():
     """maia-be/.env (KEY=value lines) -> os.environ. For the API keys the .env wins over the shell (e.g. an older
     OPENAI_API_KEY exported in ~/.zshrc); other settings can still be overridden on the command line (CHAT_MODEL=... ).
-    There is no .env in the container: Cloud Run's env vars apply there."""
+    There is no .env in the container: Cloud Run's env vars apply there. NO_DOTENV=1 (set by tests/conftest.py) skips it: its key
+    replaced the tests' fake one, so the tests' unstubbed calls were paid (15 Dec 2026)."""
     p = os.path.join(os.path.dirname(_APP), ".env")
-    if os.path.exists(p):
+    if os.path.exists(p) and os.environ.get("NO_DOTENV") != "1":
         for line in open(p, encoding="utf-8"):
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:

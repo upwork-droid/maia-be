@@ -10,7 +10,6 @@ import pytest
 
 # the tests' own database (maia-db: bash local_db.sh test-db), never the real data: set here, whatever MAIA_DATABASE_URL says
 URL = os.environ["MAIA_DATABASE_URL"] = os.environ.get("MAIA_TEST_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia_test")
-os.environ.setdefault("OPENAI_API_KEY", "not-used")
 try:
     psycopg.connect(URL, connect_timeout=2).close()
 except psycopg.OperationalError:

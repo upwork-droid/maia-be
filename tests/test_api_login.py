@@ -28,6 +28,23 @@ def client(monkeypatch, tmp_path):
     return TestClient(main.app)   # not as a context manager: the start-up (database, warm-up) does not run
 
 
+class _StandInStore:
+    """What /api/health reads from the store, with no database behind it: the check query, the counts, the build ids."""
+    has_comments = False
+
+    class _Cols(dict):
+        def __missing__(self, key):
+            return type("Col", (), {"metadata": {}})()
+
+    cols = _Cols()
+
+    def q(self, *a, **k):
+        return []
+
+    def counts(self):
+        return {}
+
+
 def admin_feedback(client, cookie_value=None, **headers):
     if cookie_value:
         client.cookies.set(auth.COOKIE, cookie_value)
@@ -76,6 +93,8 @@ def test_maia_closed_to_all_but_its_roles(client, monkeypatch):
     assert main.may_use_maia({"roles": ["eu-user"]}) is False and main.may_use_maia({"roles": ["eu-admin"]}) is True
     client.cookies.clear()
     client.cookies.set(auth.COOKIE, cookie(["eu-admin"]))
+    # health answers only with a database (1 Dec 2026: no store, 503); the start-up doesn't run here, so a stand-in that answers
+    monkeypatch.setitem(main.STATE, "store", _StandInStore())
     assert client.get("/api/health").json().get("enabled") is True   # (the gate only: no question, so no model call)
     monkeypatch.setattr(config, "MAIA_ROLES", frozenset())
     assert main.may_use_maia({"roles": ["eu-user"]}) is True

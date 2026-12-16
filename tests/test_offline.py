@@ -36,8 +36,6 @@ SOURCE = os.path.expanduser(os.environ.get("MAIA_SOURCE", "~/Desktop/November 20
 TMP = tempfile.mkdtemp(prefix="maia-offline-")
 os.environ.update({"CHAT_MODEL": "stub-model", "OPENAI_CHAT_MODEL": "stub-model", "RATE_LIMIT_PER_MIN": "1000",
                    "USAGE_DIR": os.path.join(TMP, "usage"), "MAIA_DATA": TMP})
-os.environ.setdefault("OPENAI_API_KEY", "stub")
-os.environ["CACHE"] = "0"   # the kept answers (app/answer_cache.py) would replay the same question: on only in its own test
 os.environ.pop("SERVE_SITE", None)
 try:
     psycopg.connect(URL, connect_timeout=2).close()
@@ -645,16 +643,22 @@ def test_completeness_gate_says_what_it_could_not_cover(ask, name, st, monkeypat
     """Every answerable ask gets material of its kind, or it is searched alone once; still nothing: a LIMIT line names it. An ask
     the data can't answer: a LIMIT line with why (phase 4; CLAUDE.md 4: no silent half-answers)."""
     monkeypatch.setenv("CHAT_RETURN_CONTEXT", "1")
-    q = "How old is {A}, what do they post on TikTok, and are their commenters polite?"
-    posts = "What does {A} post on TikTok?".format(**FMT)
-    ROUTES[q.format(**FMT)] = {**ROUTES[q_("How old is {A}?")], "platform": ["TikTok"],   # (their posts elsewhere would count as own posts)
+    # a platform the data holds own posts on, none of them this member's, and one with theirs (from the data: the sample grows
+    # platforms, as Instagram and TikTok did in December 2026)
+    con = psycopg.connect(URL)
+    mine = {r[0] for r in con.execute("SELECT DISTINCT platform FROM api.platform_posts_search WHERE member_id = %s", [int(AALTOLA)])}
+    others = sorted({r[0] for r in con.execute("SELECT DISTINCT platform FROM api.platform_posts_search")} - mine)
+    if not others:
+        pytest.skip("the member has own posts on every platform in the sample")
+    none, has = others[0], sorted(mine)[0]
+    q = "How old is {A}, what do they post on " + none + ", and are their commenters polite?"
+    posts = ("What does {A} post on " + none + "?").format(**FMT)
+    ROUTES[q.format(**FMT)] = {**ROUTES[q_("How old is {A}?")], "platform": [none],   # (their posts elsewhere would count as own posts)
                                 "asks": [an_ask(q_("How old is {A}?"), "facts", "member_facts"),
                                          an_ask(posts, "own_posts", "material_search"),
                                          an_ask("Are their commenters polite?", "comments", "material_search", answerable=False,
                                                 why="the politeness of comments is not measured")]}
-    # the TikTok posts: the data holds none (the sample has no TikTok posts; checked here, from the data)
-    assert not psycopg.connect(URL).execute("SELECT 1 FROM api.platform_posts_search WHERE platform = 'TikTok' LIMIT 1").fetchone()
-    ROUTES[posts] = {"query_type": "overview", "member_names": [name[AALTOLA]], "platform": ["TikTok"], "own_words": True, "point_type": ["own_posts"]}
+    ROUTES[posts] = {"query_type": "overview", "member_names": [name[AALTOLA]], "platform": [none], "own_words": True, "point_type": ["own_posts"]}
     seen = []
     real = router.route
 
@@ -666,7 +670,7 @@ def test_completeness_gate_says_what_it_could_not_cover(ask, name, st, monkeypat
         d = ask(q)
     finally:
         router.route = real
-    # (the first two asks have different material: searched as parts; the TikTok part finds no post of theirs)
+    # (the first two asks have different material: searched as parts; the second finds no post of theirs)
     ctx = LAST["msgs"][-1]["content"]
     assert posts in seen
     assert f'nothing was found for this part of the question: "{posts}"' in ctx
@@ -686,14 +690,14 @@ def test_completeness_gate_says_what_it_could_not_cover(ask, name, st, monkeypat
     ctx = LAST["msgs"][-1]["content"]
     assert f'LIMIT: nothing was found for this part of the question: "{posts}"' in ctx and "LIMIT: MAIA can't answer" in ctx
     # searched alone, the ask finds its material: the answer is in parts, the first search and the ask's own
-    linkedin = "What does {A} post on LinkedIn?".format(**FMT)
-    ROUTES[linkedin] = {**ROUTES[posts], "platform": ["LinkedIn"]}
-    ROUTES[q.format(**FMT)]["asks"][1] = an_ask(linkedin, "own_posts", "material_search")
+    theirs = ("What does {A} post on " + has + "?").format(**FMT)
+    ROUTES[theirs] = {**ROUTES[posts], "platform": [has]}
+    ROUTES[q.format(**FMT)]["asks"][1] = an_ask(theirs, "own_posts", "material_search")
     d = ask(q, pending_names={"x": [AALTOLA]})
-    assert d["query_type"] == "parts" and [p["question"] for p in d["parts"]][1] == linkedin
+    assert d["query_type"] == "parts" and [p["question"] for p in d["parts"]][1] == theirs
     assert len(d["population_trace"]["parts"]) == len(d["parts"])
     assert all(p["router"] and p["retrieval"] for p in d["population_trace"]["parts"])
-    assert [(a["text"], a["covered"]) for a in d["asks"] if a["answerable"]] == [(q_("How old is {A}?"), True), (linkedin, True)]
+    assert [(a["text"], a["covered"]) for a in d["asks"] if a["answerable"]] == [(q_("How old is {A}?"), True), (theirs, True)]
 
 
 def q_(text):

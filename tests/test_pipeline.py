@@ -14,8 +14,6 @@ import pytest
 
 # the tests' own database (maia-db: bash local_db.sh test-db), never the real data: set here, whatever MAIA_DATABASE_URL says
 URL = os.environ["MAIA_DATABASE_URL"] = os.environ.get("MAIA_TEST_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia_test")
-os.environ.setdefault("OPENAI_API_KEY", "not-used")
-os.environ["TOPIC_JUDGE"] = "0"   # the relevance check is an AI call
 try:
     psycopg.connect(URL, connect_timeout=2).close()
 except psycopg.OperationalError:
@@ -27,6 +25,16 @@ from app import config   # noqa: E402
 config.TOPIC_JUDGE = False   # (also when another test file loaded the settings first)
 
 JAPAN = re.compile(r"[぀-ヿ一-鿿]|\bJapan(?! Tobacco)|\bDiet\b|\bLDP\b|prefecture|Yahoo|¥|\byen\b|caucus", re.I)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def no_relevance_check():
+    """The relevance check is an AI call: off for these tests, on app.config (an environment setting would only hold if this file
+    loaded the app first; tests/conftest.py)."""
+    saved = config.TOPIC_JUDGE
+    config.TOPIC_JUDGE = False
+    yield
+    config.TOPIC_JUDGE = saved
 
 
 @pytest.fixture(scope="module")
@@ -107,6 +115,16 @@ def linkedin_mep(st):
     return str(mid)
 
 
+def platform_without_posts(st, mid):
+    """A platform the data holds own posts on, none of them this member's (from the data: the sample grows platforms, as
+    Instagram and TikTok did in December 2026)."""
+    rows = st.q("SELECT DISTINCT platform FROM platform_posts_search WHERE platform NOT IN "
+                "(SELECT platform FROM platform_posts_search WHERE member_id = ?) ORDER BY platform", [int(mid)])
+    if not rows:
+        pytest.skip(f"member {mid} has own posts on every platform in the sample")
+    return rows[0]["platform"]
+
+
 def own(items):
     return [p for p in items if p["md"].get("source") == "own_posts"]
 
@@ -134,7 +152,8 @@ def test_named_mep_gets_their_posts(st):
 def test_own_posts_rules(st):
     mid = linkedin_mep(st)
     assert not own(run(st, route(st, "overview", member_ids=[mid], sentiment=["critical"]))[0]["passages"])   # a stance is the commenters'
-    assert not own(run(st, route(st, "overview", member_ids=[mid], platform=["Instagram"]))[0]["passages"])   # a platform without own posts
+    none = platform_without_posts(st, mid)
+    assert not own(run(st, route(st, "overview", member_ids=[mid], platform=[none]))[0]["passages"])   # a platform without own posts
     xonly = own(run(st, route(st, "overview", member_ids=[mid], platform=["X"]))[0]["passages"])
     assert all(p["md"]["platform"] == "X" for p in xonly)                                                       # one platform: only its posts
     res, _ = run(st, route(st, "overview", member_ids=[mid], date_from="2026-03-01", date_to="2026-06-30"))
