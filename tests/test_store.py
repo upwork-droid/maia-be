@@ -11,7 +11,6 @@ import pytest
 
 # the tests' own database (maia-db: bash local_db.sh test-db), never the real data: set here, whatever MAIA_DATABASE_URL says
 URL = os.environ["MAIA_DATABASE_URL"] = os.environ.get("MAIA_TEST_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia_test")
-os.environ.setdefault("OPENAI_API_KEY", "not-used")   # the embedder is built but never called here
 
 try:
     psycopg.connect(URL, connect_timeout=2).close()
@@ -158,3 +157,27 @@ def test_kai_vocabulary(st):
 def test_read_only(st):
     with pytest.raises(psycopg.Error):
         st.q("DELETE FROM public.members")
+
+
+def test_the_legend_values_are_choices_even_when_nobody_holds_them(st):
+    """store.enums = the values members hold + the dashboard's legend (country file): on WREN's 6-MP test data "Mixed record" was
+    not a choice, so "how many have a mixed record?" was read as a category the data had, 1 instead of 0 (15 Dec 2026)."""
+    from app.country import C
+    from app import router, tools
+    for key, legend in C["legend"].items():
+        held = st.distinct(key)
+        assert set(held) <= set(legend), f"a {key} the data holds is not in the country file's legend: {set(held) - set(legend)}"
+        assert set(legend) <= set(st.enums[key]) and set(held) == set(st.held[key])
+    # what the planner can choose (tools.plan_schema, names as router.wire sends them)
+    step = tools.plan_schema(st)["properties"]["steps"]["items"]["properties"]
+    assert {router.wire(v) for v in C["legend"]["tobacco_seat"]} <= set(step["tobacco_category"]["items"]["enum"])
+
+
+def test_with_record_is_the_categories_of_meps_with_evidence(st):
+    """scope.WITH_RECORD (country file tobacco.with_record) against the data: a member has evidence exactly when their category is
+    one of these."""
+    from app.scope import WITH_RECORD
+    rows = st.q("SELECT tobacco_seat, tobacco_evidence_items FROM members WHERE tobacco_seat IS NOT NULL")
+    assert rows
+    for r in rows:
+        assert (r["tobacco_seat"] in WITH_RECORD) == bool(r["tobacco_evidence_items"]), r

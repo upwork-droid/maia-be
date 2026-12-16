@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes, retriever, router, skills, usage_store, verify
 from .route.asks import MATERIAL_WORDS, searched
-from .scope import kind_of
+from .scope import WITH_RECORD, kind_of
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
 from .store import Store
 
@@ -534,7 +534,7 @@ async def search_with_fallback(store, rt, user_filters, ticked, body, trace=None
             # "MEPs WITH tobacco evidence who get supportive comments": evidence is who they are, not the material. As material
             # it excluded the comments the stance is about, and the second search found nothing (deadends, 28 Nov)
             rt2["point_type"] = []
-            rt2["tobacco_seat"] = rt.get("tobacco_seat") or [x for x in store.enums["tobacco_seat"] if not x.startswith(("Not searched", "Searched:"))]
+            rt2["tobacco_seat"] = rt.get("tobacco_seat") or list(WITH_RECORD)
         res2 = await asyncio.to_thread(asyncio.run, retriever.retrieve(store, rt2, user_filters, ticked, body.ignore, body.member_from))
         if trace is not None:
             trace["fallback"] = {"route": copy.deepcopy(rt2), "result": _search_population(res2)}

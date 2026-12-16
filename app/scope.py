@@ -19,6 +19,10 @@ import re
 from .country import C
 from .shared import SENTIMENT_TO_STANCE, to_sentiment
 
+# the categories that are a tobacco record (country file tobacco.with_record): "MEPs with evidence" is these together. Was a prefix
+# test on the names ("Not searched", "Searched:"); the country file names them, as WREN's does (15 Dec 2026)
+WITH_RECORD = tuple(C["tobacco"]["with_record"])
+
 # who: national party, EP group, member state, gender, tobacco group (+ tobacco_searched, a yes / no). EU, 24 Nov 2026: KAI's
 # prefecture, LDP caucus, Yahoo web search and political-fund payments have no EU counterpart and are gone
 FILTER_KEYS = ("party", "ep_group", "member_state", "gender", "tobacco_seat", "tobacco_side", "strength", "point_type", "platform", "sentiment")

@@ -508,6 +508,11 @@ class Store:
             "gender": self.distinct("gender"),
             "tobacco_seat": self.distinct("tobacco_seat"),
         }
+        # the values members hold now; enums adds the dashboard's full legend (country file), so a category nobody holds is still
+        # a choice and counts 0 instead of being read as its nearest neighbour (15 Dec 2026, found on WREN's 6-MP test data)
+        self.held = {k: list(v) for k, v in self.enums.items()}
+        for key, values in (C.get("legend") or {}).items():
+            self.enums[key] = sorted(set(self.enums.get(key) or []) | set(values))
         # the committees as the data names them, with their codes: the router picks from these (router.schema), so a question's
         # "taxation" committee is read as the data's "Tax Matters" instead of a name that matches nothing (c-brief-02, 3 Dec 2026)
         self.committee_names = [f"{r['committee']} ({r['code']})" if r["code"] else r["committee"] for r in self.q(

@@ -74,7 +74,16 @@
     "name_prefix_regex": "(?!)",
     "generic_body_words": ["group", "party"]
   },
+  "_legend": "The dashboard's full value lists, with the data's names (EU_TPD_dashboard 2_dashboard/export_for_chroma.py SEAT; template/tail.html TB_CAT shows two of them renamed). The router and the tools pick from these plus any value the data holds (store.enums), so a category no loaded MEP holds is still chosen and counts 0, never swapped for its nearest neighbour (15 Dec 2026, found on WREN's 6-MP test data: 'Mixed record' was read as a category the data had, 1 instead of 0).",
+  "legend": {
+    "tobacco_seat": ["Tobacco-control · strong", "Tobacco-control · some", "Searched: leans tobacco-control (unverified)", "Mixed evidence",
+                     "Searched: unclear / no position", "Not searched, nothing on file", "Searched: leans industry (unverified)",
+                     "Met tobacco-industry representatives only", "Industry ties · some", "Industry ties · strong"]
+  },
   "tobacco": {
+    "_with_record": "The categories whose MEPs have tobacco evidence (tobacco_evidence_items > 0 for every MEP in them on the dashboard's data, 15 Dec 2026). 'MEPs with evidence' is these together; not searched, searched with nothing clear and the unverified leans are not. tests/test_store.py checks it against the data.",
+    "with_record": ["Tobacco-control · strong", "Tobacco-control · some", "Mixed evidence", "Met tobacco-industry representatives only",
+                    "Industry ties · some", "Industry ties · strong"],
     "evidence_labels": [
       ["Meeting: tobacco company", "Meeting: tobacco company"],
       ["Meeting: tobacco/nicotine trade association", "Meeting: trade association"],

@@ -7,6 +7,7 @@ from ..names import CONTEXT_WORDS, WORDS, clean_name, name_key
 from .patterns import (CHOICE_CUE, CORRECTION, EXCEPT_WORDS, LISTED, ORDINALS, OWN_GROUP, PAST_WORDS, POINT_BACK,
                        POINT_TO_LIST, POINTS_AT_GROUP, POINTS_AT_MEMBER, POSITION_WORDS, PRONOUNS, STATE_ADJ, WHO_POST)
 from .reading import OWNER, Fields
+from ..scope import WITH_RECORD
 
 # the fields that say who a question is about (the reading's description of a group, read again when none came out)
 WHO_KEYS = ("member_names", "party", "ep_group", "member_state", "gender", "tobacco_seat", "evidence_type", "posts", "committees")
@@ -494,7 +495,9 @@ def table_seats(r):
         # "every MEP with tobacco evidence" read as a list of every category with records covered 163 of the 165 (28 Nov): those
         # categories together are no filter, so they go; a narrower set the reading chose stays (checked against the data's
         # categories, not the question's words: group 5, 1 Dec 2026)
-        with_records = {s for s in r.store.enums.get("tobacco_seat") or [] if not s.startswith(("Not searched", "Searched:"))}
+        # the record categories some member holds: listing those is every holder (enums also has the legend's empty ones)
+        held = getattr(r.store, "held", r.store.enums).get("tobacco_seat") or []
+        with_records = set(WITH_RECORD) & set(held)
         if with_records and with_records <= set(out.get("tobacco_seat") or []):
             out["tobacco_seat"] = []
     return out
