@@ -606,20 +606,54 @@ def test_the_questions_conditions_are_assigned_never_invented():
     try:
         llm.complete_json = fake
         assert aio.run(tools.ask_conditions("q", asks, {})) == {1: {}, 2: {}} and not calls
+        # (ask 1 is a vote: a vote is on no platform, so it never takes one, asks.conditions_for)
         one = aio.run(tools.ask_conditions("q", asks[:1], {"date_from": "2026-01-01", "platform": ["X"]}))
-        assert one == {1: {"date_from": "2026-01-01", "date_to": None, "platform": ["X"]}} and not calls
+        assert one == {1: {"date_from": "2026-01-01", "date_to": None}} and not calls
         got = aio.run(tools.ask_conditions("q", asks, {"date_from": "2026-01-01", "date_to": "2026-12-31", "platform": ["X"]}))
         assert got[2] == {"date_from": "2026-01-01", "date_to": "2026-12-31", "platform": ["X"]}
-        assert got[1] == {"date_from": "2026-01-01", "date_to": "2026-12-31", "platform": ["X"]}, "an ask the call left out keeps all"
+        assert got[1] == {"date_from": "2026-01-01", "date_to": "2026-12-31"}, "an ask the call left out keeps all it can take"
         enum = calls[-1]["properties"]["asks"]["items"]["properties"]["platform"]["items"]["enum"]
         assert enum == ["X"], "only the question's own platforms can be chosen"
 
         async def failing(*a, **kw):
             raise RuntimeError
         llm.complete_json = failing
-        assert aio.run(tools.ask_conditions("q", asks, {"platform": ["X"]})) == {1: {"platform": ["X"]}, 2: {"platform": ["X"]}}
+        assert aio.run(tools.ask_conditions("q", asks, {"platform": ["X"]})) == {1: {}, 2: {"platform": ["X"]}}
     finally:
         llm.complete_json = llm_complete
+
+
+def test_an_ask_takes_only_the_conditions_its_material_can():
+    """The Italy brief (15 Dec 2026, live): read as "only tobacco evidence", the call gave the votes ask "plenary speeches" and the
+    own-posts ask "tobacco evidence"; the vote table kept the 4 MEPs who spoke, no post was left, and the answer said the votes
+    "cover only four" MEPs. Whatever the call hands out, an ask keeps only what its material is made of (asks.KINDS), a vote and
+    the public record are on no platform, and a comment stance narrows comments (and counts) only. A kind left with none is removed,
+    so the ask's steps keep their own reading of their material."""
+    import asyncio as aio
+    from app import llm, tools
+    asks = [_cond_ask("What is going on?", "material_search", "evidence"), _cond_ask("How did they vote?", "votes_table", "votes"),
+            _cond_ask("What do they post?", "material_search", "own_posts"), _cond_ask("What do commenters say?", "material_search", "comments"),
+            _cond_ask("Who is most criticised?", "members_table", "facts")]
+    everything = {"point_type": ["evidence", "plenary", "own_posts", "criticised"], "platform": ["X"], "sentiment": ["critical"]}
+
+    async def fake(messages, schema, name="route", model=None, effort=None):
+        return {"asks": [{"ask": k, **everything} for k in range(1, 6)]}   # (every condition to every ask: the worst case)
+    async def failing(*a, **kw):
+        raise RuntimeError
+    llm_complete = llm.complete_json
+    try:
+        llm.complete_json = fake
+        got = aio.run(tools.ask_conditions("q", asks, everything))
+        llm.complete_json = failing   # (a failed call: every ask takes all the question's conditions it can)
+        only_evidence = aio.run(tools.ask_conditions("q", asks[1:3], {"point_type": ["evidence"]}))
+    finally:
+        llm.complete_json = llm_complete
+    assert got[1] == {"point_type": ["evidence", "plenary"]}, "the public record: its kinds, no platform, no stance"
+    assert got[2] == {}, "a vote takes no kind, platform or stance: its table covers the whole group"
+    assert got[3] == {"point_type": ["own_posts"], "platform": ["X"]}, "own posts: on a platform, no commenters' stance"
+    assert got[4] == {"point_type": ["criticised"], "platform": ["X"], "sentiment": ["critical"]}
+    assert got[5] == everything, "a count can be of any kind"
+    assert only_evidence == {1: {}, 2: {}}, "a kind an ask's material doesn't have is removed, not emptied"
 
 
 def test_a_votes_step_outside_its_asks_period_is_sent_back():
@@ -634,3 +668,22 @@ def test_a_votes_step_outside_its_asks_period_is_sent_back():
     assert any("was voted 2024-11-28, outside ask 1's period" in p and "the files voted in it are Excise" in p for p in probs)
     assert not tools.check([{**vote, "file": "Excise"}], [], False, asks=asks, vote_dates=dates, conds=conds)
     assert not tools.check([{**vote, "file": "Smoke-free"}], [], False, asks=asks, vote_dates=dates, conds={1: {}})
+
+
+def test_a_step_takes_only_the_conditions_its_own_material_can(monkeypatch):
+    """The Italy brief after the ask rule (16 Dec 2026, ik-02 / ik-08): "what they say" (what the MEPs themselves said: posts and
+    the public record) takes "tobacco evidence", and its own-posts search ran as evidence only: it found the evidence again, no
+    post. Each step is checked by its own material too: the own-posts search keeps its own reading; a vote table takes no kind."""
+    asks = [_cond_ask("What do they say?", "material_search", "own_words"), _cond_ask("How did they vote?", "votes_table", "votes")]
+    plan = [step("s1", "search", "ALL", material="own_posts", request="their posts", ask=1),
+            step("s2", "search", "ALL", material="tobacco_evidence", request="their record", ask=1),
+            step("s3", "votes", "ALL", file="Example file", part="final", ask=2)]
+    said = {"asks": [{"ask": 1, "point_type": ["evidence"]}, {"ask": 2, "point_type": ["evidence"]}]}
+    _, trace, searched, _ = _run(monkeypatch, [plan], rt={"asks": asks, "point_type": ["evidence"]}, conditions=said,
+                                 reading={"their posts": {"point_type": ["own_posts"]}})
+    assert not trace["problems"]
+    by_q = {b["standalone_question"].split(":")[-1].strip(): b for b in searched}
+    assert by_q["their posts"]["point_type"] == ["own_posts"], "an own-posts search never runs as evidence only"
+    assert by_q["their record"]["point_type"] == ["evidence"], "the evidence search keeps the question's kind"
+    vote = next(b for b in searched if b["standalone_question"].startswith("How they voted"))
+    assert vote["point_type"] == [], "a vote table covers its whole group, whatever kind the ask was handed"

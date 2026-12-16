@@ -42,6 +42,41 @@ GROUP_WORDS = {"ep_group": "EP group", "member_state": "member state", "party": 
 MATERIAL_WORDS = {"votes": "votes", "comments": "comments", "own_posts": "own posts", "own_words": "what the MEPs themselves said",
                   "evidence": "tobacco evidence", "facts": "member facts"}
 
+# Which of a question's conditions an ask's material can take (16 Dec 2026). The conditions of a whole question are handed to its
+# asks by an AI call (tools.ask_conditions), which can hand any ask any of them; nothing checked them against the ask's own
+# material, which the reading already has. The Italy brief: read as "only tobacco evidence" (2 runs in 8), the votes ask got
+# "plenary speeches only" (its vote table kept the 4 MEPs who spoke) and the own-posts ask "tobacco evidence only" (no post was
+# left), and the answer said the votes "cover only four Italian MEPs" and showed no posts. The second condition put on the wrong
+# ask (9 Dec: "this year" on the following ranking), so the rule is here, as data, for every condition that is a kind:
+#   KINDS: the kinds of material (router.POINT_TYPES) each material is made of; a material not listed takes any (facts: a count
+#          can be of any kind, "who speaks most in plenary"); a vote has none.
+#   NO_PLATFORM: materials that are on no platform (a vote, the public record). STANCE: materials a comment stance can narrow.
+# A period applies to every material (votes, posts, comments and evidence are all dated): it stays the call's.
+KINDS = {"votes": set(), "evidence": {"evidence", "plenary"}, "own_posts": {"own_posts", "posts_about"},
+         "comments": {"praised", "criticised", "theme"}, "own_words": {"own_posts", "posts_about", "evidence", "plenary"}}
+NO_PLATFORM = {"votes", "evidence"}
+STANCE = {"comments", "facts"}
+
+
+def conditions_for(ask, cond):
+    """An ask's conditions without those its material can't take. A kind left with none is removed, not emptied: the ask's steps
+    then keep their own reading of their material (an own-posts search still finds posts), as when the question names no kind."""
+    material = (ask or {}).get("material")
+    if material not in MATERIALS:
+        return dict(cond)
+    out = dict(cond)
+    if "point_type" in out and material in KINDS:
+        kept = [k for k in out["point_type"] if k in KINDS[material]]
+        if kept:
+            out["point_type"] = kept
+        else:
+            del out["point_type"]
+    if material in NO_PLATFORM:
+        out.pop("platform", None)
+    if material not in STANCE:
+        out.pop("sentiment", None)
+    return out
+
 
 def checked(ask, n, question):
     """One ask from the reading -> the normalised ask, its answerable and why decided by SUPPORTED. n: its place (0 = first)."""

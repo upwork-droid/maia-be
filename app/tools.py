@@ -33,6 +33,7 @@ import time
 
 from . import config, llm, populations, router
 from .answer import fixed_reply
+from .route.asks import conditions_for
 
 log = logging.getLogger("chatbot")
 
@@ -43,6 +44,8 @@ MATERIAL = {"comments": ("What commenters say in the comments under their posts"
             "own_posts": ("What they write in their own social-media posts", ["posts"]),
             "tobacco_evidence": ("Their tobacco evidence on record (meetings, parliamentary questions, plenary speeches, press)", ["tobacco"]),
             "facts": ("Their profile facts", ["facts"])}
+# each search material as the asks' material (route/asks.py MATERIALS), for the conditions it can take (asks.conditions_for)
+AS_ASK_MATERIAL = {"comments": "comments", "own_posts": "own_posts", "tobacco_evidence": "evidence", "facts": "facts"}
 
 PROFILE = {"member_state": "member_state_name", "ep_group": "ep_group", "party": "party", "gender": "gender", "tobacco_category": "tobacco_seat"}
 WHO_FIELDS = ("member_state", "member_state_except", "ep_group", "ep_group_except", "party", "party_except", "gender",
@@ -266,8 +269,10 @@ async def ask_conditions(question, asks, rt):
     whole = {**({"date_from": period[0], "date_to": period[1]} if period else {}), **({"platform": plats} if plats else {}),
              **({"sentiment": stances} if stances else {}), **({"point_type": kinds} if kinds else {})}
     out = {k: dict(whole) for k in range(1, len(asks or []) + 1)}
+    # (every way out: what an ask's material can't take is removed, asks.conditions_for; 16 Dec 2026)
+    fitted = lambda: {k: conditions_for(asks[k - 1], c) for k, c in out.items()}   # noqa: E731
     if len(asks or []) < 2 or not whole:
-        return out
+        return fitted()
     item = {"ask": {"type": "integer"},
             **({"period": {"type": "boolean"}} if period else {}),
             **({"platform": {"type": "array", "items": {"type": "string", "enum": plats}}} if plats else {}),
@@ -287,7 +292,7 @@ async def ask_conditions(question, asks, rt):
         raise
     except Exception:   # noqa: BLE001 - every ask takes the question's conditions, as before
         log.warning("assigning the conditions to the asks failed: each ask takes them all", exc_info=True)
-        return out
+        return fitted()
     for x in got.get("asks") or []:
         k = x.get("ask")
         if k not in out:
@@ -300,7 +305,7 @@ async def ask_conditions(question, asks, rt):
             out[k]["sentiment"] = [v for v in x.get("sentiment") or [] if v in stances]
         if kinds:
             out[k]["point_type"] = [v for v in x.get("point_type") or [] if v in kinds]
-    return out
+    return fitted()
 
 
 def apply_ask(rt, cond, tool=None):
@@ -707,7 +712,14 @@ async def run(question, rt, history, store, search_fn, t0, start_groups, body, p
             return {"note": "could not be searched as written"}
         if s["tool"] == "search" and read.get("query_type") == "count_rank":
             read = {**read, "query_type": "topic_search" if read.get("topic_keywords") else "overview", "table": None, "sql_mode": None}
-        bound = bind_by(bind(apply_ask(read, conds.get(s.get("ask")), s["tool"]), ids), by_of(s))
+        # the ask's conditions, without those this step's own material can't take (16 Dec 2026: "what they say" takes tobacco
+        # evidence, so its own-posts search was run as "evidence only" and found the evidence again, no post): a vote table, a
+        # search by its material, as data (asks.conditions_for)
+        cond = conds.get(s.get("ask"))
+        mine = "votes" if s.get("code_request") else AS_ASK_MATERIAL.get(s.get("material")) if s["tool"] == "search" else None
+        if cond and mine:
+            cond = conditions_for({"material": mine}, cond)
+        bound = bind_by(bind(apply_ask(read, cond, s["tool"]), ids), by_of(s))
         if ids is not None and not bound.get("member_ids"):
             # (an empty member list means no member filter, every MEP: the request's own conditions and the group share nobody)
             return {"note": f"none of the members of {s['within']} match this request's own conditions: nothing searched"}
