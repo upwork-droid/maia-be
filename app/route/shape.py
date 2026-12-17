@@ -132,7 +132,7 @@ def table(r):
         # per group, with each group's whole as the share's base. Built from the ask, whatever table the reading wrote (phase 4)
         a = r.count_ask
         r.t = {"target": "topic_mentions", "metric": "count", "group_by": a["group_by"], "material": a["material"],
-               "keywords": list(out.get("topic_keywords") or []), "order_by": None, "desc": True, "ranked": True, "limit": 50}
+               "keywords": list(out.get("topic_keywords") or []), "order_by": None, "desc": True, "ranked": True, "limit": None}
         return out
     t = table_from_route(out.get("table"))
     if out["query_type"] == "count_rank" and t and t["ranked"] and not t.get("order_by") and out["about_tobacco"] \

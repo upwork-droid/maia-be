@@ -784,8 +784,10 @@ def topic_mentions_table(store, spec, f):
     # immigration": by share, an MEP with one post that names it came first, at 100%; 1 Dec 2026), the share shown with it
     every.sort(key=(lambda x: (-x["mentions"], -(x["share_pct"] or 0), str(x[name]))) if gb == "member"
                else (lambda x: (-(x["share_pct"] or 0), -x["mentions"], str(x[name]))))
-    limit = max(1, min(int(spec.get("limit") or 50), 100))
-    rows = every[:limit]
+    # every group, unless a number was asked for (16 Dec 2026: "which ECR MEPs post about farmers on Facebook" found 73 and showed
+    # 50, the rest said to be left out; a count over members or groups is at most a few hundred short rows, and the answer leads
+    # with the first)
+    rows = every[:max(1, int(spec["limit"]))] if spec.get("limit") else every
     used = filters_applied(f, done)
     desc = ((f"grouped by {gb} over " if gb else "count over ") + f"{noun} containing any of: {', '.join(words) or '(no topic words)'} "
             f"(each word with its plural, as the word search finds them; the relevance check that topic searches use is not applied); "
