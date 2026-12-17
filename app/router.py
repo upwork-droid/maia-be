@@ -317,7 +317,9 @@ Return JSON only. Fields:
   "female MEPs", "men"; comparing women and men = group_by gender instead), tobacco_seat, tobacco_side, strength, point_type,
   platform, sentiment (praised / criticised / mixed / neutral), date_from / date_to (YYYY-MM-DD). sentiment uses the comment
   cards' stance words: supportive ("loved for", praise), critical ("criticised for"), mixed, neutral (includes off-topic
-  remarks). A group named by its leaning ("the far right", "the greens") is the EP group(s) it names, never a guess at parties.
+  remarks). sentiment keeps ONE kind of comment and drops the rest: use it only when the question wants that kind's material
+  (what they are praised for, the criticism). A question about the balance itself, whether the reception is positive or
+  negative, how liked or disliked someone is, needs every kind to weigh them: sentiment []. A group named by its leaning ("the far right", "the greens") is the EP group(s) it names, never a guess at parties.
 - A period in the question MUST populate date_from/date_to. Repeating the year only in standalone_question does not filter
   anything. "in 2025" / "during 2025" means BOTH 2025-01-01 and 2025-12-31, not all dates up to 2025. Leave a bound null only
   when the question is explicitly open-ended ("before 2026", "since 2025"), or there is no requested period. A year naming a
