@@ -80,6 +80,17 @@ class NameIndex:
                 self.parts[name_key(part)].append(mid)
                 if part.lower() not in NOT_BARE:
                     self.surnames[name_key(part)].append(mid)
+            # a name written shorter than the data has it, with the first name: a surname of several words by one or some of them
+            # ("Erika Muster" or "Erika Frau" for Erika MUSTER FRAU, "Erika van der Muster"), a first name of two words by its first
+            # ("Erika Muster" for Erika Maria MUSTER). 16 Dec 2026: "Jaume Asens" was asked about as "which member?" with one
+            # candidate; 74 MEPs have a surname of several words, 44 of them Spanish, usually called by the first. A full spelling
+            # like any other: when it fits two members, both are listed and the user is asked, as for every full name
+            words = m.get('surname_words') or []
+            surnames = {' '.join(words)} | ({' '.join(words[:k]) for k in range(1, len(words))} | set(m.get('surname_parts') or ())
+                                            if len(words) > 1 else set())
+            for given in {m['given_en'], *(m.get('given_words') or [])[:1]} - {''}:
+                for sur in surnames - {''}:
+                    self.full[name_key(given + ' ' + sur)].append(mid)
             self.given.add(name_key(m['given_en']))
             if m['name_ja']:
                 self.japanese[m['name_ja']] = mid

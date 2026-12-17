@@ -380,6 +380,28 @@ def test_shared_surname_asks():
             conn.execute("DELETE FROM members WHERE mep_id = 999001")
 
 
+def test_a_name_written_shorter_than_the_data():
+    """A surname of several words written with the first name and one or some of its words, and a two-word first name by its
+    first: that member, not "which member?" with one candidate (16 Dec 2026: "Jaume Asens" for a member with a two-word surname).
+    When the short form fits two members, it still asks."""
+    made_up = [(999011, "Erika MUSTERA FRAULEIN", "ES"), (999012, "Pedro DE LA BEISPIELO VERA", "ES"),
+               (999013, "Juana Maria EJEMPLARIA", "ES"), (999014, "Tomas BEISPIELO", "ES"), (999015, "Tomas BEISPIELO RUIZA", "ES")]
+    with psycopg.connect(ADMIN, autocommit=True) as conn:
+        for mep, name, ms in made_up:
+            conn.execute("INSERT INTO members (mep_id, name, member_state) VALUES (%s, %s, %s)", (mep, name, ms))
+    try:
+        s = ST.Store()
+        for written, mep in (("Erika Mustera", "999011"), ("Erika Fraulein", "999011"), ("Pedro de la Beispielo", "999012"),
+                             ("Pedro Beispielo", "999012"), ("Juana Ejemplaria", "999013"), ("Tomas Beispielo Ruiza", "999015")):
+            found, unclear = s.resolve_map([written])
+            assert found.get(written) == mep and not unclear, (written, found, unclear)
+        found, unclear = s.resolve_map(["Tomas Beispielo"])   # the full name of one, the short form of the other
+        assert not found and set(unclear["Tomas Beispielo"]) == {"999014", "999015"}
+    finally:
+        with psycopg.connect(ADMIN, autocommit=True) as conn:
+            conn.execute("DELETE FROM members WHERE mep_id BETWEEN 999011 AND 999015")
+
+
 def test_committee_lookup(ask, st):
     d = ask("Who is vice-chair of the women's rights committee?")
     want = {r["member_id"] for r in st.q("SELECT member_id FROM committees WHERE committee ILIKE '%women%' AND role = 'vice-chair'")}
@@ -714,6 +736,20 @@ def topic_counts_sql(material, group, words, where="TRUE", params=()):
            f"JOIN api.members m ON m.member_id = {alias}.member_id::text WHERE {where} GROUP BY 1")
     with psycopg.connect(URL) as conn:
         return {g: (hits, n) for g, hits, n in conn.execute(sql, [terms, *params]).fetchall()}
+
+
+def test_a_topic_count_lists_every_group_unless_a_number_is_asked(st):
+    """Every member (or group) a topic count finds is in its table; a number asked for ("the top 2") keeps that many (16 Dec 2026:
+    73 found, 50 shown). The expected rows come from SQL."""
+    words = ["tax", "vote"]
+    want = {g for g, (hits, _) in topic_counts_sql("comments", "member", words).items() if hits}
+    assert len(want) >= 3
+    t = R.topic_mentions_table(st, {"target": "topic_mentions", "material": "comments", "group_by": "member", "keywords": words,
+                                    "limit": None}, {})
+    assert {r["member"] for r in t["rows"] if r["mentions"]} == want and not t["partial"] and t["shown"] == t["total_rows"]
+    top = R.topic_mentions_table(st, {"target": "topic_mentions", "material": "comments", "group_by": "member", "keywords": words,
+                                      "limit": 2}, {})
+    assert len(top["rows"]) == 2 and top["partial"] and top["rows"] == t["rows"][:2]
 
 
 def test_topic_counts_equal_a_direct_count(ask, st):

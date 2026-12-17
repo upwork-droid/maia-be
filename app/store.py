@@ -489,6 +489,7 @@ class Store:
             m["name_en_norm"], m["name_ja_norm"] = normalise_name(m["name_en"]), ""
             m["surname_en"], m["given_en"] = normalise_name(surname), normalise_name(given)
             m["surname_parts"] = surname_parts(surname)   # "MUSTER FRAU" -> Muster, Frau (names.py)
+            m["surname_words"] = (surname or "").split()   # every word as written, particles too (names.NameIndex: "Erika van der Muster")
             m["given_words"] = given.split() if len(given.split()) > 1 else []   # "Erika Maria" is also "Erika"
             m["surname_ja"] = m["given_ja"] = ""
             # KAI's words, until the EU layer: the member state stands where KAI had the prefecture
