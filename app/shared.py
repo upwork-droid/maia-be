@@ -157,3 +157,45 @@ def earlier_source_ids(history):
 def without_sources_line(text):
     i = (text or "").rfind(SOURCES_LINE)
     return text if i < 0 else text[:i].rstrip()
+
+
+# The posts each answer linked (18 Dec 2026): the panel sends them with the answer, as its "posts" (main.PostTrace: the [post n] mark
+# the answer wrote, the post's platform and id, whose it is, its date and first words). A follow-up that picks one of them ("the cut
+# fuel one", "the second one", "the Facebook one from March") is read by the router against this list (router.EARLIER_POSTS, the
+# reading's earlier_post) and the post skill takes the post's id from here, never from the AI. Before, nothing of the posts an answer
+# linked reached the next question, and "the cut fuel one" was searched among all of the MEP's 4,180 posts and missed (local test).
+POST_MARK = re.compile(r"\[post\s*(\d+(?:\.\d+)?)\]", re.I)   # a source number: 4, or 2.3 in an answer in parts (parts.py)
+
+
+def earlier_posts(history):
+    """Every post the conversation's answers linked, the newest answer first, each once: [{label "P1", platform, post_id, member, date,
+    words, "marks": [(history index of an answer, its [post n] mark there or None), …]}]."""
+    out, at = [], {}
+    for k in range(len(history or []) - 1, -1, -1):
+        h = history[k]
+        if h.get("role") != "assistant":
+            continue
+        for p in h.get("posts") or []:
+            key = (p.get("platform"), str(p.get("post_id") or ""))
+            if not key[1]:
+                continue
+            if key not in at:
+                at[key] = {**{x: p.get(x) for x in ("platform", "post_id", "member", "date", "words")}, "label": f"P{len(out) + 1}", "marks": []}
+                out.append(at[key])
+            at[key]["marks"].append((k, p.get("n")))
+    return out
+
+
+def post_labels(posts):
+    """{history index: {mark n as text: label}}: each answer's [post n] marks as the conversation's labels (router.router_turns)."""
+    out = {}
+    for p in posts:
+        for k, n in p["marks"]:
+            if n is not None:
+                out.setdefault(k, {})[str(n)] = p["label"]
+    return out
+
+
+def find_earlier_post(history, label):
+    """The post a label names (the router's earlier_post), from the conversation's own list; None when there is no such label."""
+    return next((p for p in earlier_posts(history) if p["label"] == label), None)

@@ -26,6 +26,10 @@ Each question in eval_questions.jsonl: id, group, q, optional sources / filters 
   comment_date_max     no retrieved comment after this date      point_types           a card of one of these types retrieved
   party_only           every source member is in this party      standalone_contains   the rewritten question contains this
   table_target         the answer's table is over this           evidence_members_min  at least this many MEPs with their own evidence
+  post_shape           the answer's result_shape (post / post_choice): the post deep dive took the question, or asked which post
+  post_is              {platform, post_id}: the answer is about this post         post_steps  these step ids ran (find, summary, s1 …)
+  post_links           the answer marks the posts it names ([post n]) and each mark's source has the post's link; no web address
+  post_from_answer     the answer is about one of the posts the chat's previous answer linked (its post trace, as panel.js sends it)
   comments_on_tobacco  at least 90% of the retrieved comments have tobacco in sight in their text or theme (the topic search's anchor;
                        one kept because of its post shows none here)
   sources_table_evidence_only   every MEP in the sources table has tobacco evidence (a tobacco ranking lists no zeros)
@@ -70,7 +74,7 @@ FIXED_PREFIXES = ("I can only answer", "Which member do you mean", "I couldn't f
                   "I can't give this number", "I can't tell which members", "I couldn't read the period", "Choose ")
 
 
-ANSWER_CHECKS = ("answer_contains", "answer_contains_any", "answer_contains_sql", "covers")   # answer_starts stays: fixed replies need no LLM
+ANSWER_CHECKS = ("answer_contains", "answer_contains_any", "answer_contains_sql", "covers", "post_links", "rows_sql")   # answer_starts stays: fixed replies need no LLM
 
 
 RETRACTION = re.compile(r"cannot be substantiated|overstat|my (?:earlier|previous) answer (?:was wrong|overstated|was not supported)|"
@@ -157,6 +161,7 @@ def checks(item, d, store, with_answer=True):
     if not with_answer:   # --no-answer: only what the router and retrieval decide
         e = {k: v for k, v in e.items() if k not in ANSWER_CHECKS}
     srcs = d.get("sources") or []
+    by_n = {str(x["n"]): x for x in srcs}
     selected = set((d.get("filters_used") or {}).get("member_ids") or [])
     in_sources = {s["member_id"] for s in srcs if s.get("member_id")}
     # typographic quotes and apostrophes compared as plain ones: "I can’t recommend…" failed a check for "can't" (27 Nov)
@@ -202,6 +207,38 @@ def checks(item, d, store, with_answer=True):
         c(f"answer contains one of {e['answer_contains_any']}", any(plain(s).lower() in answer.lower() for s in e["answer_contains_any"]), answer[:200])
     if "answer_starts" in e:
         c(f"answer starts '{e['answer_starts']}'", answer.startswith(e["answer_starts"]), answer[:150])
+    if "post_shape" in e:   # the post deep dive (17 Dec 2026)
+        c(f"result_shape {e['post_shape']}", d.get("result_shape") == e["post_shape"], d.get("result_shape"))
+    if "post_is" in e:
+        c(f"about post {e['post_is']}", ((d.get("post") or {}).get("ref")) == e["post_is"], (d.get("post") or {}).get("ref"))
+    if e.get("post_links"):   # links only from the data (answer.check_links, 18 Dec 2026)
+        marks = re.findall(r"\[post\s*(\d+(?:\.\d+)?)\]", answer, re.I)
+        bad = [m for m in marks if not (by_n.get(m) or {}).get("post_url")]
+        c("post links from the data", bool(marks) and not bad and not re.search(r"https?://|www\.", answer),
+          f"{len(marks)} marks, {len(bad)} without a link" + ("; a web address in the text" if re.search(r"https?://|www\.", answer) else ""))
+    if e.get("post_from_answer"):
+        prior = [{"platform": p["platform"], "post_id": p["post_id"]} for p in item.get("prior_posts") or []]
+        got = (d.get("post") or {}).get("ref")
+        c("a post the previous answer linked", bool(prior) and got in prior, f"{got} of {len(prior)} linked")
+    if e.get("rows_sql"):   # the sql tool over all the data ran, and the answer says how many it found (skills/sql_rows.py, 18 Dec 2026)
+        # (or, on one post, the post deep dive's comments step, which also counts over every comment under it: the user, 23 Dec
+        # 2026, post-16)
+        one_post = (d.get("result_shape") == "post")
+        ran = [x for x in d.get("search_steps") or [] if (x.get("text") or "").startswith("A query on MAIA's data")
+               or (one_post and (x.get("text") or "").startswith("Comments under the post:"))]
+        done = [x for x in ran if x.get("state") == "done"]
+        found = [re.match(r"(more than )?([\d,]+) (?:rows? found|match)", x.get("result") or "") for x in done]
+        nums = [m.group(2) for m in found if m and not m.group(1)]
+        said = [n for n in nums if n in answer or n.replace(",", " ") in answer or n.replace(",", "") in answer]
+        c("a query over all the data (on one post: all its comments) ran, its count said", bool(done) and (not nums or said),
+          f"{len(ran)} queries, {len(done)} ran; found {nums}; said {said}" + ("; " + "; ".join(x.get("result") or "" for x in ran if x not in done) if len(done) < len(ran) else ""))
+    if e.get("rows_meaning"):   # the sql tool searched by meaning (near_m, the chatbot's vector search; 21 Dec 2026)
+        by = [x for x in d.get("search_steps") or [] if (x.get("text") or "").startswith("A query on MAIA's data")
+              and "(by meaning: near_m" in (x.get("text") or "") and x.get("state") == "done"]
+        c("a search by meaning in the query", bool(by), f"{len(by)} queries by meaning ran")
+    if "post_steps" in e:
+        ran = [x.get("id") for x in d.get("search_steps") or [] if x.get("state") == "done"]
+        c(f"steps {e['post_steps']} ran", all(x in ran for x in e["post_steps"]), ran)
     if e.get("no_sources"):
         c("nothing retrieved", not srcs, f"{len(srcs)} sources")
     if e.get("no_vectors"):
@@ -278,7 +315,7 @@ def checks(item, d, store, with_answer=True):
     if e.get("asks_first"):
         c("asks back first (which member / what is meant)", d.get("confirm") or answer.startswith(("Which member do you mean", "Choose"))
           or bool(d.get("pending_names")), answer[:150])
-    fixed = answer.startswith(FIXED_PREFIXES)
+    fixed = answer.startswith(FIXED_PREFIXES) or d.get("result_shape") == "post_choice"   # ("which post?": a question back)
     if with_answer and not fixed and answer and not d.get("missing_sources"):   # a "can't answer from the ticked sources" reply makes no claims
         c("answer has its sources (the source table, a data table or member records)",
           d.get("stakeholders") or d.get("table") or any(x["kind"] == "member" for x in d.get("sources") or []) or d.get("citations_used"),
@@ -389,7 +426,7 @@ def panel_history(history):
                 latest = False
                 # a list kept as its line goes once: the memory then without its own copy (panel.js)
                 mem = {k: v for k, v in h["memory"].items() if not (keep and k in ("listed", "listed_ids"))}
-                out.append({"role": "assistant", "content": memory.text(mem) + keep})
+                out.append({"role": "assistant", "content": memory.text(mem) + keep, "posts": h.get("posts") or []})
                 continue
             s = c.rfind("[Sources of this answer")
             if s >= 0 and not latest:
@@ -400,16 +437,45 @@ def panel_history(history):
                 if lists >= 2:
                     c = c[:j].rstrip()
                 lists += 1
-            out.append({"role": "assistant", "content": c})
+            out.append({"role": "assistant", "content": c, "posts": h.get("posts") or []})
         else:
             out.append({"role": h["role"], "content": h["content"]})
     return out[::-1]
+
+def post_trace(answer, d):
+    """The posts an answer linked ([post n] marks, in the order written) and the post it was about, as panel.js postTrace sends them."""
+    by = {str(x["n"]): x for x in d.get("sources") or []}
+    out, seen = [], {}
+
+    def add(n, ref, member, date, words):
+        if not ref or not ref.get("platform") or not ref.get("post_id"):
+            return
+        k = (ref["platform"], str(ref["post_id"]))
+        if k in seen:
+            if seen[k]["n"] is None and n is not None:
+                seen[k]["n"] = n
+            return
+        seen[k] = {"n": n, "platform": ref["platform"], "post_id": str(ref["post_id"]), "member": member, "date": date,
+                   "words": " ".join(str(words or "").split())[:160] or None}
+        out.append(seen[k])
+    for m in re.finditer(r"\[post\s*(\d+(?:\.\d+)?)\]", answer or "", re.I):
+        x = by.get(m[1])
+        if x and x.get("post_ref"):
+            own = x.get("kind") == "card"
+            add(m[1], x["post_ref"], x.get("name_en"), x.get("date") if own or x.get("date_is_post") else None, x.get("snippet") if own else None)
+    if d.get("result_shape") == "post" and d.get("post"):
+        p = d["post"]
+        add(None, p.get("ref"), p.get("member"), p.get("date"), p.get("first_lines"))
+    return out
+
 
 def carry(chat, q, d):
     """After a turn, what the panel keeps for the next one (panel.js): the names, the focus, and the answer in the history with
     the list under it, the ids of its sources (quoted ones first, at most 40) and the points the source check flagged."""
     chat["known"] = d.get("known_names") or chat["known"]
     chat["pending"] = d.get("pending_names") or {}
+    if d.get("result_shape") == "post" and d.get("post"):   # the chat goes onto the post an answer was about (panel.js, 17 Dec 2026)
+        chat["post"] = d["post"]["ref"]
     answer = d.get("answer") or ""
     if not answer or d.get("cut_off"):
         return   # an answer cut off stays out of the conversation
@@ -426,7 +492,8 @@ def carry(chat, q, d):
                         {"role": "assistant", "content": answer[:8000]   # as panel.js keeps it (3 Dec 2026)
                          + (f"\n\n[Points the source check could not verify: {flagged}]" if flagged else "")
                          + (f"\n\n[Listed under this answer, in order: {listed}]" if listed else "")
-                         + (f"\n\n[Sources of this answer: {earlier}]" if earlier else ""), "memory": d.get("memory")}]
+                         + (f"\n\n[Sources of this answer: {earlier}]" if earlier else ""), "memory": d.get("memory"),
+                         "posts": post_trace(answer, d)}]
 
 
 def main_():
@@ -489,13 +556,17 @@ def main_():
         for i, item in enumerate(items, 1):
             body = {"question": item["q"], "sources": item.get("sources", "auto"), "filters": item.get("filters", {}), "focus_members": item.get("focus_members", []),
                     "history": item.get("history", [])}
-            for k in ("ignore", "cleared_filters", "member_from", "focus_choice"):
+            for k in ("ignore", "cleared_filters", "member_from", "focus_choice", "post"):   # post: a "Dig into this post" button
                 if k in item:
                     body[k] = item[k]
             chat = chats.setdefault(item["chat"], {"history": [], "known": {}, "pending": {}, "focus": []}) if item.get("chat") else None
             if chat is not None:
                 body.update(history=panel_history(chat["history"]), known_names=chat["known"], pending_names=chat["pending"],
                             focus_members=chat["focus"])
+                if chat.get("post") and "post" not in item:
+                    body["post"] = chat["post"]
+                last = next((h for h in reversed(chat["history"]) if h["role"] == "assistant"), None)
+                item = {**item, "prior_posts": (last or {}).get("posts") or []}
             t0 = time.perf_counter()
             before = llm.usage_snapshot()
             if a.no_answer:

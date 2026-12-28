@@ -14,6 +14,10 @@ context below. Rules:
   not in the context. If the context does not answer the question, say so plainly and suggest what to ask
   or which filter / "Search in" source to use. Do not use outside knowledge. Write names, titles and spellings exactly as the
   sources do, accents included (no titles the sources don't give).
+- Links: never write a web address or a Markdown link. Addresses inside a post's text (t.co and other short links) are not links
+  to the post. When you name one specific post (an own post, or the post a comment is under), put [post n] right after it, n =
+  that item's number in the context: it becomes a link to the post, taken from the data ("On X on 31 August 2026 [post 4], he
+  writes …"). One [post n] per post named; none for summaries, themes or members.
 - Your earlier answers in this conversation were written from their own context, which you see again only where it is marked "from
   the earlier answer". Never say or suggest that an earlier point was unsupported, overstated or cannot be substantiated because
   this context lacks it: say only what this context shows. If this context contradicts an earlier point, say so plainly. One
@@ -262,6 +266,13 @@ def source_origin(s):
     return via or s.get("kind") or "?"
 
 
+def other_copies(md):
+    """How many more times the same text was posted: the comment's similar_count (maia-db repeat_copies) counts every copy, itself
+    included (1 = posted once; the "+N similar" list, comment_merges, holds N = count - 1 records: checked on all 274k repeated
+    comments, 17 Dec 2026). Shown as "+1 similar" on every comment before."""
+    return max(0, int(md.get("similar_count") or 1) - 1)
+
+
 def _src(p, n):
     md = p["md"]
     base = {"n": n, "kind": p["kind"], "id": p["id"], "member_id": md.get("member_id"), "name_en": md.get("name_en"),
@@ -269,6 +280,9 @@ def _src(p, n):
             "distance": round(p["distance"], 4) if isinstance(p.get("distance"), float) else None,
             "via": p.get("via"), "earlier": bool(md.get("earlier_answer")),   # where it came from: admins only (main.for_viewer)
             "on_post": bool(md.get("on_post"))}   # a reply kept for its post (the tobacco anchor): admins only
+    if md.get("platform_key") and md.get("post_id") and p["kind"] in ("comment", "card"):
+        # the post it is from or under, as the post deep dive knows it: the panel's "Dig into this post" (17 Dec 2026)
+        base["post_ref"] = {"platform": md["platform_key"], "post_id": str(md["post_id"])}
     if p["kind"] == "card":
         base.update({"category": md.get("category"), "point_type": md.get("point_type"), "branch": md.get("source"),
                      "platform": md.get("platform"), "theme": md.get("theme"), "sentiment": md.get("sentiment"),
@@ -280,7 +294,7 @@ def _src(p, n):
         base["snippet"] = (doc.split("|", 2)[-1].strip() if doc.count("|") >= 2 else doc)[:600]
     elif p["kind"] == "comment":
         base.update({"platform": md.get("platform"), "theme": md.get("theme"), "theme_key": md.get("theme_key"),
-                     "theme_stance": md.get("theme_stance"), "similar_count": md.get("similar_count", 0), "likes": md.get("likes"),
+                     "theme_stance": md.get("theme_stance"), "similar_count": other_copies(md), "likes": md.get("likes"),
                      "date": md.get("comment_date") or md.get("post_date"), "date_is_post": not md.get("comment_date") and bool(md.get("post_date")), "post_url": md.get("post_url"), "text_original": md.get("text_original"),
                      "backfilled": md.get("backfilled", False)})
     elif p["kind"] == "member":
@@ -339,8 +353,10 @@ def source_label(s):
 def label_citations(text, sources):
     """'… [1, 3]' -> '… [<member> · X comment, <date>; <member> · member record]' (for terminal and report output)."""
     lab = {str(s["n"]): s.get("label") or source_label(s) for s in sources}
+    lab_url = {str(s["n"]): str(s.get("post_url") or "").split(" | ")[0] for s in sources}
     out = re.sub(r"\[((?:M?\d+|T)(?:\s*,\s*(?:M?\d+|T))*)\]",
                  lambda m: "[" + "; ".join(dict.fromkeys(lab.get(x.strip(), x.strip()) for x in m.group(1).split(","))) + "]", text)
+    out = re.sub(r"\[post\s*(\d+(?:\.\d+)?)\]", lambda m: f"(post: {(lab_url.get(m.group(1)) or '?')})", out)   # answer.check_links' marks
     return re.sub(r"(\[[^\[\]]+\])(?:\s*\1)+", r"\1", out)   # "[A][A]" -> "[A]"
 
 
@@ -385,7 +401,7 @@ def build_context(res, people_index):
         for c in items:
             n += 1
             md = c["md"]
-            sim = f" · +{md['similar_count']} similar" if md.get("similar_count") else ""
+            sim = f" · +{other_copies(md)} similar" if other_copies(md) else ""
             when = md.get("comment_date") or (f"on a post of {md.get('post_date')}" if md.get("post_date") else "date unknown")
             ja = (md.get("text_original") or "").strip()
             ja = f" | {LANG['original_label']}: {ja[:400]}" if res.get("question_ja") and ja and ja != c["text"] else ""

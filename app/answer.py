@@ -3,7 +3,7 @@ import re
 import unicodedata
 
 from . import memory, config, llm, prompts
-from .shared import OWN_POST_WORDS, without_sources_line
+from .shared import OWN_POST_WORDS, POST_MARK as POST_LINK, without_sources_line
 from .scope import describe_filters  # noqa: F401
 from .country import INST
 from .store import name_parts
@@ -124,7 +124,7 @@ def messages(question, history, route, res, context):
         # follow-up, 3 Dec 2026; cut at 1,500 the model lost the second half, 18 Nov), older ones shorter; a recent question whole
         # (up to 4,000 characters), an older one's start (its memory repeats it); the ids line under an answer is for the code
         # (shared.py). An older turn the panel sent as its compact memory (app/memory.py) goes in without its list
-        c = without_sources_line(h["content"])
+        c = POST_LINK.sub("", without_sources_line(h["content"]))   # an earlier answer's [post n] marks point at its own sources
         if memory.is_memory(c):
             return memory.without_list(c)
         if h["role"] == "user":
@@ -174,6 +174,40 @@ def named_first(text, rows):
     if all(r["named"] for r in out) or not any(r["named"] for r in out):
         return rows
     return [r for r in out if r["named"]] + [r for r in out if not r["named"]]
+
+
+_MD_LINK = re.compile(r"\[([^\[\]\n]*)\]\(\s*((?:https?://|www\.)[^)\s]*)\s*\)")
+_URL = re.compile(r"<?(?:https?://|www\.)[^\s<>()\[\]]*[^\s<>()\[\].,;:!?\"'’”]>?")
+
+
+def post_url(s):
+    """The link to a source's post, from the data (a source may hold 'a | b': the first)."""
+    u = str(s.get("post_url") or "").split(" | ")[0].strip()
+    return u if u.startswith(("https://", "http://")) else ""
+
+
+def check_links(text, sources):
+    """Links in an answer come from the data, never from the model (18 Dec 2026: it copied the t.co short links inside post texts
+    as "[Open post](https://t.co/…)": they lead elsewhere, and the panel showed them as text). The model marks a post it names with
+    [post n]; the mark stays only when source n has a post link (the panel shows it as "Open post ↗" to that link). A Markdown link
+    to a source's own post link becomes that source's mark; any other web address is removed, with a Markdown link's words."""
+    linked = {str(s["n"]): post_url(s) for s in sources if post_url(s)}
+    by_url = {}
+    for n, u in linked.items():
+        by_url.setdefault(u.rstrip("/"), n)
+
+    def md(m):
+        n = by_url.get(m.group(2).rstrip("/"))
+        return f"[post {n}]" if n else ""
+
+    out = _MD_LINK.sub(md, text or "")
+    out = _URL.sub("", out)
+    out = POST_LINK.sub(lambda m: f"[post {m.group(1)}]" if m.group(1) in linked else "", out)
+    out = re.sub(r"(\[post [\d.]+\])(\s*\1)+", r"\1", out)   # the same post twice in a row: once
+    if out != (text or ""):
+        out = re.sub(r"[ \t]+([.,;:!?)])", r"\1", re.sub(r"(?<=\S)[ \t]{2,}", " ", out))
+        out = re.sub(r"[ \t]+\n", "\n", out)
+    return out
 
 
 def check_citations(text, sources):

@@ -3,3 +3,4 @@
 app/country/*.json
 router_budget.json
 eval_*.jsonl
+tests/golden/complex_planner_*.json

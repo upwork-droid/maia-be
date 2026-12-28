@@ -2,9 +2,11 @@
 Moved from app/router.py (1 Dec 2026, router refactor phase 2)."""
 import re
 
-from ..shared import earlier_source_ids
+from ..shared import earlier_posts, earlier_source_ids
 from .patterns import COMMENTER_POINTS, DEFAULT_SOURCES, TOBACCO_WORDS, TOPIC_FAMILIES
 from .reading import OWNER, Fields
+
+POST_ASKS = ("overview", "specific", "both")   # what a question asks of one post (router.about_one_post)
 
 
 def expand_families(kws):
@@ -59,6 +61,16 @@ def reading(r):
         out["point_type"] = ["evidence", "plenary"]
     if out.get("explain_listed_members") not in (True, False):
         out["explain_listed_members"] = None
+    # one post (the post deep dive): what the question asks of it, from the reading; its link only as the question writes it (a
+    # link the reading made up or took from elsewhere is no link: the post skill reads the question's own links, skills/post/find.py)
+    if out.get("about_one_post") not in POST_ASKS:
+        out["about_one_post"] = None
+    link = out.get("post_link")
+    out["post_link"] = link.strip() if isinstance(link, str) and link.strip() and link.strip() in question else None
+    # a post an earlier answer linked, by its label in the conversation's list (shared.earlier_posts): only a label that list has,
+    # and only for a question about one post
+    labels = {p["label"] for p in earlier_posts(r.history)}
+    out["earlier_post"] = out.get("earlier_post") if out["about_one_post"] and out.get("earlier_post") in labels else None
     return out
 
 

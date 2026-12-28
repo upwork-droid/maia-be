@@ -21,6 +21,9 @@ OWNERS = {
 }
 OWNERS["who"].update({"population_ref", "population_ids", "population_error", "population_protocol"})
 OWNERS["material"].add("material_request")
+# a question about ONE social-media post and the comments under it (the post deep dive, skills/post; 17 Dec 2026): what it asks
+# of the post, and its link as written
+OWNERS["material"].update({"about_one_post", "post_link", "earlier_post"})   # earlier_post: one the chat linked (18 Dec)
 OWNER = {field: stage for stage, fields in OWNERS.items() for field in fields}
 
 

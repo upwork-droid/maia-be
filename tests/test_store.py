@@ -163,12 +163,13 @@ def test_the_legend_values_are_choices_even_when_nobody_holds_them(st):
     """store.enums = the values members hold + the dashboard's legend (country file): on WREN's 6-MP test data "Mixed record" was
     not a choice, so "how many have a mixed record?" was read as a category the data had, 1 instead of 0 (15 Dec 2026)."""
     from app.country import C
-    from app import router, tools
+    from app import router
+    from app.skills.complex import skill as tools
     for key, legend in C["legend"].items():
         held = st.distinct(key)
         assert set(held) <= set(legend), f"a {key} the data holds is not in the country file's legend: {set(held) - set(legend)}"
         assert set(legend) <= set(st.enums[key]) and set(held) == set(st.held[key])
-    # what the planner can choose (tools.plan_schema, names as router.wire sends them)
+    # what the planner can choose (complex mode's plan_schema, names as router.wire sends them)
     step = tools.plan_schema(st)["properties"]["steps"]["items"]["properties"]
     assert {router.wire(v) for v in C["legend"]["tobacco_seat"]} <= set(step["tobacco_category"]["items"]["enum"])
 

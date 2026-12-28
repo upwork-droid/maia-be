@@ -10,7 +10,7 @@ import logging
 
 from . import config, llm, memory, populations
 from .country import fill
-from .shared import SOURCES, without_sources_line
+from .shared import POST_MARK, SOURCES, earlier_posts, post_labels, without_sources_line
 # the stages (app/route/): their word patterns and vocabulary, and their steps. Other modules import some of these from here
 # (app.router.ILLEGAL, ADVICE, LIMIT_ADVICE, DEFAULT_SOURCES, POINT_BACK, table_from_route …): they keep working
 from .route import asks, limits, material, shape, who
@@ -37,6 +37,7 @@ POST_RANKS = ["president", "vice_president", "quaestor", "group_chair", "group_v
               "other", "any"]
 # topic_mentions: how many comments or own posts name a topic, per group (an ask with capability topic_counts; phase 4)
 TABLE_TARGETS = ["members", "evidence", "themes", "member_platforms", "votes", "topic_mentions"]
+POST_ASKS = list(material.POST_ASKS)   # what a question asks of one post (about_one_post): the material stage's list
 GROUP_BY = ["party", "ep_group", "member_state", "gender", "tobacco_seat", "sentiment", "platform", "member", "evidence_type", "position", "file"]
 # followers / posts / reactions: summed over the platform filter (all platforms when none), from the per-platform rows
 ORDER_BY = ["comments_total", "terms", "age", "share", "comments", "pct_critical", "pct_supportive", *PLATFORM_MEASURES,
@@ -82,7 +83,7 @@ def schema(enums, committees=None):
             "metric": {"type": "string", "enum": ["count", "list", "sum", "avg"]},
             # an ordered list (7 Dec 2026; shape.table_from_route: the first, then the rest). The prompt only says "a list": a rule
             # on when values are a grouping or a filter, there, made "How many Independent MEPs?" read as the non-attached group
-            # (4-6 of 9 runs against 1 of 9; the dashboard check, 8 Dec 2026). That rule lives in the planner (tools.SYSTEM) and the
+            # (4-6 of 9 runs against 1 of 9; the dashboard check, 8 Dec 2026). That rule lives in the planner (skills/complex/skill.SYSTEM) and the
             # plan check, where the multi-ask questions that need two groupings are planned
             "group_by": {"type": "array", "items": {"type": "string", "enum": GROUP_BY}},
             "rank_by": _nullable({"type": "string", "enum": ORDER_BY}),
@@ -105,6 +106,9 @@ def schema(enums, committees=None):
         "member_names": _arr(),
         "follows_member": _nullable({"type": "boolean"}),
         "about_earlier_answer": _nullable({"type": "string", "enum": ["explain", "expand"]}),
+        # the post deep dive (skills/post, 17 Dec 2026): what the question asks of ONE post, and its link as written (code reads it)
+        "about_one_post": _nullable({"type": "string", "enum": POST_ASKS}),
+        "post_link": _nullable({"type": "string"}),
         "change": _nullable({"type": "object", "additionalProperties": False, "required": ["measures", "a_from", "a_to", "b_from", "b_to", "direction", "stance"],
                              "properties": {"measures": _arr(["sentiment", "comments", "activity"]),
                                             **{k: _nullable({"type": "string"}) for k in ("a_from", "a_to", "b_from", "b_to")},
@@ -145,7 +149,8 @@ def schema(enums, committees=None):
         # what the question asks, one ask per thing it wants (route/asks.py checks them against what MAIA can do; phase 4)
         "asks": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["text", "material", "capability", "group_by", "categories", "who_from", "uses_previous", "answerable", "why"],
+            "required": ["text", "material", "capability", "group_by", "categories", "who_from", "uses_previous", "about_post",
+                         "answerable", "why"],
             "properties": {"text": {"type": "string"},
                            "material": {"type": "string", "enum": list(asks.MATERIALS)},
                            "capability": {"type": "string", "enum": list(asks.CAPABILITIES)},
@@ -157,6 +162,9 @@ def schema(enums, committees=None):
                            "categories": _arr(enums.get("tobacco_seat")),
                            "who_from": {"type": "string", "enum": list(asks.WHO_FROM)},
                            "uses_previous": {"type": "boolean"},
+                           # (the post deep dive, 17 Dec 2026: an ask in a post question that isn't about the post is said, not
+                           # answered from the post: skills/post/skill.not_about_post)
+                           "about_post": {"type": "boolean"},
                            "answerable": {"type": "boolean"},
                            "why": _nullable({"type": "string"})}}},
     }
@@ -225,6 +233,12 @@ Return JSON only. Fields:
   MEPs and asks which one). Only when the question asks about a DESCRIBED GROUP of MEPs (a country's, a group's, a party's MEPs)
   and what they say or post about some person ("what do Hungarian MEPs post about Orbán?", "what do French MEPs say about
   Macron?") is that person the TOPIC: topic_keywords, not member_names.
+- about_one_post: the question is about ONE social-media post and the comments under it: a link to a post, "this post", "her
+  Facebook post on the excise vote in March", "the video he posted yesterday". "overview" = how it was received, what people say
+  under it in general, its main themes or sentiment; "specific" = something particular in its comments (did anyone mention X,
+  what the critics said, which comments got the most likes, repeated comments); "both" = one of each. null = not about one post
+  (an MEP's posts in general, a topic across posts, anything else).
+- post_link: the link to the post exactly as the question writes it, or null.
 - follows_member: when earlier turns were about particular MEP(s) and this question names nobody new. true = it continues about them
   ("and on X?", "what about tobacco?", "what are the main criticisms?"). false = it is plainly about everyone or another group ("who has
   the most followers?", "which MEPs post about farming?", "across all MEPs"). null = you can't tell, or no MEP was being discussed.
@@ -414,7 +428,11 @@ Return JSON only. Fields:
   they write on their own channels") is TWO asks, one per material, even when both are about the same MEPs and the same topic.
   capability = how MAIA answers it: members_table (count, rank, list or average MEPs by the facts table's columns) |
   votes_table (how MEPs voted, counted or listed) | topic_counts (how many comments or own posts MENTION a topic, per group,
-  platform or member: "who talks most about X") | material_search (find and summarise comments, posts or evidence) |
+  platform or member: "who talks most about X") | rows (the posts or comments THEMSELVES, every one that meets the ask's
+  conditions: the user wants them pulled up, listed, shown or counted one by one, or ranked post by post or comment by comment
+  by anything counted on each one: its own likes, dates or words, or how many comments it got and how they received it;
+  material own_posts or comments) | material_search (find and summarise
+  comments, posts or evidence: what they say, their themes, a few examples) |
   member_facts (facts about named MEPs) | write (something written only from what the question's other asks find, with no
   data of its own: "end with a line I can put in our briefing note", "close with a headline for all of this"; uses_previous
   true). Summarising what some material says is a search of that material (material_search), never write.
@@ -433,6 +451,8 @@ Return JSON only. Fields:
   ties?", "do the same for the other Lega MEPs"). A word pointing back ("them", "those", "these", "their") means the list or
   the conversation, never question.
   uses_previous = true when it works on the result of an earlier ask of this question ("their commenters", "of those").
+  about_post = true when about_one_post is set and this ask is about that post or its comments, including how its reception
+  compares with the MEP's usual reception (the post's answer gives that); false for any other ask.
   answerable = false when the data can't answer it, with why saying what is missing (tone, politeness or sarcasm of comments
   are not measured; who the commenters are, followers' identities, payments are not held); else true and why null.
   A question asking WHY MEPs did something the data records ("why did the Greens vote against X?") has what they did as its
@@ -504,6 +524,7 @@ def empty_route(question):
             "follows_member": None, "about_earlier_answer": None, "change": None, "own_words": None, "limits": [], "about_tobacco": False,
             "population_ref": None, "population_ids": None, "population_error": None, "population_protocol": False,
             "material_request": None,
+            "about_one_post": None, "post_link": None, "earlier_post": None,
             "explain_listed_members": None, "topic_keywords": [], "asks": [], "vote_position": None, "vote_part": None, "by": "fallback"}
 
 
@@ -515,8 +536,11 @@ def router_turns(history):
     the question's start and the answer's memory (app/memory.py), or the start of an answer
     saved before memories existed. -> (older, recent), each [{role, content}]"""
     n, read = len(history), []
+    labels = post_labels(earlier_posts(history))
     for k, h in enumerate(history):
         c = without_sources_line(h.get("content") or "")   # the ids under an answer are for the code (shared.py)
+        if h.get("role") == "assistant":   # an answer's [post n] marks as the conversation's post labels (EARLIER_POSTS)
+            c = POST_MARK.sub(lambda m, k=k: f"[{labels[k][m[1]]}]" if m[1] in labels.get(k, {}) else "", c)
         recent = k >= n - 6
         if recent and h.get("role") != "user" and not memory.is_memory(c):
             i = c.rfind(LISTED)   # the members listed under an earlier answer (sent by the panel)
@@ -539,7 +563,7 @@ def earlier_turns(older):
             "about, its numbers, its summary, the MEPs listed under it):\n" + "\n".join(lines)) if lines else ""
 
 
-async def llm_route(question, history, store, note=None):
+async def llm_route(question, history, store, note=None, post_note=None):
     hints = [f"{store.by_id[m]['name_en']} ({store.by_id[m]['member_state_name']})" for m in store.find_in_text(question)][:8]
     msgs = [{"role": "system", "content": SYSTEM}]
     request, choices = populations.context(history)
@@ -572,6 +596,13 @@ async def llm_route(question, history, store, note=None):
         msgs += recent   # the last three turns
     if note:
         msgs.append({"role": "system", "content": note})
+    if post_note:   # the chat is on one post (skills/post/find.router_note): whether this question still is, the reading says
+        msgs.append({"role": "system", "content": post_note})
+    linked = earlier_posts(history) if not request else []
+    if linked:   # the posts the conversation's answers linked: a question may pick one of them (shared.earlier_posts)
+        route_schema["properties"]["earlier_post"] = _nullable({"type": "string", "enum": [p["label"] for p in linked]})
+        route_schema["required"] = [*route_schema["required"], "earlier_post"]
+        msgs.append({"role": "system", "content": EARLIER_POSTS + "\n" + "\n".join(earlier_post_line(p) for p in linked)})
     msgs.append({"role": "user", "content": f"Question: {question}\nMember-name hints found in the question: {hints or 'none'}"})
     out = await llm.complete_json(msgs, route_schema)
     requested_material = out.get("material_request") if request else None
@@ -602,6 +633,18 @@ async def llm_route(question, history, store, note=None):
     return out
 
 
+EARLIER_POSTS = ("Posts the answers in this conversation linked, the newest answer first (in the answers they appear as [P1], [P2] …). "
+                 "earlier_post: when about_one_post is set and the question means one of these posts (\"the one about farmers\", \"the second "
+                 "one\", \"that LinkedIn post\", \"the one from March\", \"this post\" right after an answer that linked one), its label; the code "
+                 "takes the post from this list. null when the question gives a link, means a post not listed here, or is not about one "
+                 "post. If several could be meant and nothing tells them apart, null (the user is asked to pick).")
+
+
+def earlier_post_line(p):
+    return f"{p['label']} = " + " · ".join(str(x) for x in (p.get("member"), PLATFORM_NAMES.get(p.get("platform"), p.get("platform")),
+                                                              p.get("date")) if x) + (f": {p['words']}" if p.get("words") else "")
+
+
 class RouterUnavailable(RuntimeError):
     """The router (the AI reading the question) failed twice, or the key / budget was refused."""
 
@@ -618,12 +661,14 @@ def _population_snapshot(r):
                           "selected_ids": r.ids, "who_from": r.who_from, "rest_of": r.rest_of})
 
 
-async def route(question, history, store, known_names=None, pending_names=None, focus_members=None, focus_choice=None, has_filter=False, ticked_members=None, cleared=None, trace=None):
+async def route(question, history, store, known_names=None, pending_names=None, focus_members=None, focus_choice=None, has_filter=False, ticked_members=None, cleared=None, trace=None, post_note=None):
     # No silent fallback: a "who is X" question answered by a general search looks complete but isn't. One retry for a
     # temporary error (connection, 5xx, timeout); a key or budget refusal is not retried. Then the user sees "please retry".
     for attempt in (1, 2):
         try:
-            out = await (llm_route(question, history, store, CLEARED_NOTE.format(", ".join(cleared))) if cleared else llm_route(question, history, store))
+            # (the post note only when the chat is on a post: every other reading is called exactly as before)
+            out = await llm_route(question, history, store, CLEARED_NOTE.format(", ".join(cleared)) if cleared else None,
+                                  **({"post_note": post_note} if post_note else {}))
             break
         except Exception as e:   # noqa: BLE001
             fatal = any(f in str(e).lower() for f in llm.FATAL)

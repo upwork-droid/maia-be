@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MAIA Skills and Tools</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column, same tokens as maia_overview.html. The architecture is drawn as stacked layers; the skills sit
+   side by side in one layer with their tools under them. Blue = exists today, green = new in v1.0.9, amber = moves. */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --ink: #172030; --muted: #586477; --line: #d9dfe8;
+  --accent: #23468f; --accent-bg: #e7ecf8; --warn: #8a5300; --warn-bg: #fbefd9; --ok: #1f6d43; --ok-bg: #e2f2e8; --code-bg: #eef1f5;
+  --ui: "Source Sans 3", "Segoe UI", system-ui, sans-serif; --head: "Source Serif 4", Georgia, serif; --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f141c; --surface: #161d28; --ink: #e5eaf2; --muted: #9aa6b8; --line: #283244;
+  --accent: #9cb4ff; --accent-bg: #1e2945; --warn: #e8b55a; --warn-bg: #2e2412; --ok: #6fd3a0; --ok-bg: #13291e; --code-bg: #121924; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f141c; --surface: #161d28; --ink: #e5eaf2; --muted: #9aa6b8; --line: #283244;
+  --accent: #9cb4ff; --accent-bg: #1e2945; --warn: #e8b55a; --warn-bg: #2e2412; --ok: #6fd3a0; --ok-bg: #13291e; --code-bg: #121924; color-scheme: dark }
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--ink); font: 16px/1.6 var(--ui); margin: 0;
+  padding-block: 28px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+main { max-width: 1040px; margin: 0 auto; display: grid; gap: 40px; }
+section { display: grid; gap: 16px; }
+h1 { font: 700 2rem/1.15 var(--head); margin: 0; text-wrap: balance }
+h2 { font: 700 1.4rem/1.25 var(--head); margin: 0; text-wrap: balance }
+h3 { font: 700 1.05rem/1.3 var(--ui); margin: 0 }
+.eyebrow { font: 700 .74rem var(--ui); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 }
+p, li { max-width: 74ch } p { margin: 0 } ul, ol { margin: 0; padding-left: 1.2em; display: grid; gap: 4px }
+.lede { color: var(--muted); font-size: 1.05rem }
+code, .mono { font-family: var(--mono); font-size: .84em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere }
+.status { background: var(--accent-bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font-size: .95rem }
+nav { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .95rem } nav a { color: var(--accent) }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.pill { display: inline-block; font: 600 .72rem var(--ui); padding: 1px 8px; border-radius: 999px; letter-spacing: .02em; white-space: nowrap; vertical-align: 2px }
+.new { background: var(--ok-bg); color: var(--ok) } .today { background: var(--accent-bg); color: var(--accent) } .moves { background: var(--warn-bg); color: var(--warn) }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: .88rem; color: var(--muted) }
+
+/* architecture */
+.arch { display: grid; gap: 0; }
+.layer { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; display: grid; gap: 6px }
+.layer .what { color: var(--muted); font-size: .92rem }
+.down { text-align: center; color: var(--muted); font: 600 1.1rem/1.6 var(--mono); height: 28px }
+.skills { display: grid; grid-template-columns: 1.15fr 1.15fr .8fr; gap: 12px; }
+.skill { border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 8px; align-content: start; background: var(--bg) }
+.skill.is-new { border-color: var(--ok); }
+.skill .when { font-size: .88rem; color: var(--muted) }
+.tools { display: flex; flex-wrap: wrap; gap: 6px }
+.tool-chip { font: 600 .8rem var(--mono); padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); text-decoration: none }
+.tool-chip:hover { border-color: var(--accent) }
+.planner { grid-column: 1 / 3; border: 1px dashed var(--muted); border-radius: 8px; padding: 8px 12px; font-size: .88rem; color: var(--muted); background: var(--surface) }
+.planner b { color: var(--ink) }
+.order { font-size: .88rem; color: var(--muted) }
+
+/* before / after */
+.ba { display: grid; grid-template-columns: 1fr 1fr; gap: 16px }
+.box { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 10px; align-content: start }
+.tree { font: .8rem/1.55 var(--mono); white-space: pre; overflow-x: auto; background: var(--code-bg); border-radius: 6px; padding: 10px 12px; margin: 0 }
+
+/* tool cards */
+.cards { display: grid; gap: 16px }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: grid; gap: 12px; scroll-margin-top: 16px }
+.card header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px }
+.card header h3 { font: 600 1.15rem var(--mono) }
+.card header .file { font: .82rem var(--mono); color: var(--muted) }
+.reads { border-left: 3px solid var(--accent); background: var(--accent-bg); padding: 10px 14px; border-radius: 0 6px 6px 0; font-size: .95rem; display: grid; gap: 4px }
+.reads .eyebrow { color: var(--accent) }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px }
+.wrap { overflow-x: auto }
+table { border-collapse: collapse; width: 100%; font-size: .88rem }
+th, td { text-align: left; vertical-align: top; padding: 5px 8px; border-bottom: 1px solid var(--line) }
+th { color: var(--muted); font-weight: 600; font-size: .76rem; text-transform: uppercase; letter-spacing: .05em }
+td:first-child { font-family: var(--mono); font-size: .82rem; white-space: nowrap }
+.small { font-size: .88rem } .muted { color: var(--muted) }
+
+.code { border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; display: grid; gap: 6px; background: var(--bg) }
+.code ol { font-size: .92rem }
+
+/* flows */
+.flow { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: grid; gap: 12px }
+.q { font-style: italic; border-left: 3px solid var(--line); padding-left: 12px; color: var(--ink) }
+.steps { list-style: none; padding: 0; margin: 0; display: grid; gap: 0 }
+.steps li { display: grid; grid-template-columns: 150px 1fr; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); max-width: none }
+.steps li:first-child { border-top: 0 }
+.who { font: 600 .8rem var(--mono); color: var(--accent); padding-top: 2px }
+.who.ai::after { content: " · AI"; color: var(--warn) }
+.plan { font: .8rem/1.55 var(--mono); white-space: pre; overflow-x: auto; background: var(--code-bg); border-radius: 6px; padding: 8px 10px; margin: 4px 0 }
+
+@media (max-width: 760px) {
+  .skills, .ba, .grid2 { grid-template-columns: 1fr } .planner { grid-column: auto }
+  .steps li { grid-template-columns: 1fr; gap: 2px }
+}
+</style>
+</head>
+<body>
+<main>
+
+<header style="display:grid;gap:12px">
+  <p class="eyebrow">MAIA v1.0.9 · built 17 Dec</p>
+  <h1>Skills and tools: the architecture</h1>
+  <p class="lede">How a question travels through MAIA once the post deep dive is in, what each skill and each tool is, the exact
+  text the AI reads for every tool, and four questions followed from start to finish.</p>
+  <p class="status">Built on 17 Dec (offline tests pass; the paid check and the release are next). The post tools filter and count by
+  <b>reception</b> (the stance of the comment's theme, the dashboard's measure), never by a comment's own stance or kind tags, which
+  MAIA's rules keep for ordering only; the cards below show the texts as sent. Section 0 of the written plan lists every change.
+  The written plan with every detail: <code>docs/plan_skills_v1.0.9.md</code>.</p>
+  <nav><a href="#arch">1 · Architecture</a><a href="#where">2 · Where the tools are, today and after</a><a href="#tools">3 · The seven tools</a><a href="#flows">4 · Example flows</a></nav>
+  <div class="legend"><span><span class="pill today">today</span> exists in v1.0.8</span><span><span class="pill new">new</span> added in v1.0.9</span><span><span class="pill moves">moves</span> same behaviour, new place</span></div>
+</header>
+
+<!-- 1 ARCHITECTURE -->
+<section id="arch">
+  <p class="eyebrow">1</p>
+  <h2>The path of every question</h2>
+  <p>Five layers, top to bottom. Only layer 3 gains something big: a second skill. Layers 1, 2, 4 and 5 gain small additions.</p>
+
+  <div class="arch">
+    <div class="layer">
+      <h3>1 · Panel <span class="pill today">today</span></h3>
+      <p class="what">The user types a question. <span class="pill new">new</span> If the chat is on a post, the panel sends which post.</p>
+    </div>
+    <div class="down">↓</div>
+    <div class="layer">
+      <h3>2 · Router: reads the question <span class="pill today">today</span></h3>
+      <p class="what">AI. Who, what, which platform, which dates, how many asks. <span class="pill new">new</span> Two more answers:
+      "is this about one post?" and the link, if one was pasted. No new word rules.</p>
+    </div>
+    <div class="down">↓</div>
+    <div class="layer">
+      <h3>3 · Which skill takes it?</h3>
+      <p class="order">Each skill is asked in turn, "is this question yours?". The first yes answers it.</p>
+      <div class="skills">
+        <div class="skill is-new">
+          <h3>① Post deep dive <span class="pill new">new</span></h3>
+          <p class="when">Takes it when the question is about one post, the chat is already on a post, or "Dig into this post" was clicked.</p>
+          <p class="small">Finds the post, then a fixed summary (no AI planning), a plan, or both.</p>
+          <div class="tools"><a class="tool-chip" href="#t-comments">comments</a><a class="tool-chip" href="#t-count">count</a><a class="tool-chip" href="#t-sql">sql</a></div>
+          <p class="small mono">app/skills/post/</p>
+        </div>
+        <div class="skill">
+          <h3>② Complex mode <span class="pill today">today</span></h3>
+          <p class="when">Takes it when there are 2+ asks, or the question is long or strategic. Also rescues a question the ordinary search left unfinished.</p>
+          <p class="small">The AI writes a plan, code checks it, the steps run.</p>
+          <div class="tools"><a class="tool-chip" href="#t-find_members">find_members</a><a class="tool-chip" href="#t-votes">votes</a><a class="tool-chip" href="#t-table">table</a><a class="tool-chip" href="#t-search">search</a></div>
+          <p class="small mono">app/skills/complex/ <span class="pill moves">moves</span></p>
+        </div>
+        <div class="skill">
+          <h3>③ Ordinary search <span class="pill today">today</span></h3>
+          <p class="when">Neither skill took it: most single questions.</p>
+          <p class="small">The existing search over cards, comments, evidence, votes and posts. No tools, no plan.</p>
+          <p class="small mono">app/retriever.py (unchanged)</p>
+        </div>
+        <div class="planner"><b>Shared by ① and ②: <span class="mono">app/skills/planner.py</span></b> <span class="pill new">new</span> ·
+          builds the AI's tool list from the tool files · asks the AI for the plan · checks each step only uses an earlier step ·
+          sends the plan back once with the reasons · runs steps that don't depend on each other at the same time · records every
+          step for "How MAIA searched".</div>
+      </div>
+    </div>
+    <div class="down">↓</div>
+    <div class="layer">
+      <h3>4 · Answer + source check <span class="pill today">today, unchanged</span></h3>
+      <p class="what">AI. The same for all three: writes the answer with citations and stated limits, then checks every claim against the material.</p>
+    </div>
+    <div class="down">↓</div>
+    <div class="layer">
+      <h3>5 · Panel shows the answer <span class="pill today">today</span></h3>
+      <p class="what">The answer and "How MAIA searched". <span class="pill new">new</span> The post cards to pick from, the post label
+      above the input with ✕, and a "Dig into this post" button next to cited posts.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 2 WHERE -->
+<section id="where">
+  <p class="eyebrow">2</p>
+  <h2>Where the tools are, today and after</h2>
+  <p>This is why you can't find the tool descriptions in <code>app/skills/complex.py</code>: they aren't there. That file only
+  decides when complex mode takes a question. The descriptions are one paragraph inside the planner's instructions in
+  <code>app/tools.py</code>, and each tool's settings, checks and code are spread over the rest of that 829-line file.</p>
+  <div class="ba">
+    <div class="box">
+      <h3>Today (v1.0.8): one tool in 5 places</h3>
+<pre class="tree">app/skills/complex.py   when complex mode takes a question
+app/tools.py
+  line 89   all 4 descriptions, one paragraph
+  line 146  all 4 tools' settings, one shared list
+  line 398  all checks, one long function
+  line 551  "How MAIA searched" text, all tools
+  line 701  running, all tools, one function</pre>
+      <p class="small muted">To change what <code>votes</code> does, you edit five places, and nothing says which setting belongs to which tool.</p>
+    </div>
+    <div class="box">
+      <h3>After (v1.0.9): one tool, one file</h3>
+<pre class="tree">app/skills/
+  planner.py           shared by both skills
+  complex/
+    skill.py           when it takes a question
+    find_members.py  ┐ each file: what the AI reads,
+    votes.py         │ settings, checks, the code
+    table.py         │ that runs it, and what the
+    search.py        ┘ user sees
+    run_request.py     shared by votes, table, search:
+                       a request through the router
+                       and the ordinary search
+  post/
+    skill.py           when it takes a question
+    find.py            finding the post
+    summary.py         the 6 fixed queries
+    comments.py      ┐
+    count.py         │ same shape
+    sql.py           ┘</pre>
+      <p class="small muted">To change what <code>votes</code> does, you open <code>complex/votes.py</code>. <code>table</code> and <code>search</code> don't query the database themselves: they send their request through the router and the ordinary search. That shared code (today <code>table_or_search</code>) gets its own file, <code>run_request.py</code>, so it isn't copied into three tools.</p>
+    </div>
+  </div>
+  <p class="small">Complex mode's four tools move <b>word for word</b>. Four free checks, with no AI calls, prove nothing changes:
+  the AI gets byte-identical instructions; the same plans give the same check messages; the same plans give the same results;
+  and the existing 46 tool tests pass with only their import lines changed.</p>
+</section>
+
+<!-- 3 TOOLS -->
+<section id="tools">
+  <p class="eyebrow">3</p>
+  <h2>The seven tools</h2>
+  <p>Each card is one file, and most of the file is <b>code</b>. The blue box is the only part the AI sees: one sentence that tells the planner what the tool is for, so it can pick it and fill in its settings. The <b>code</b> box is what actually runs when a step uses the tool: the database queries, the filters, and what it hands on to later steps. Code then <b>checks</b> the settings the AI filled in before anything runs.</p>
+  <p>The blue box is the exact text the AI reads. Complex mode's four are quoted from
+  today's planner instructions (<code>app/tools.py</code> line 89) and don't change. The post tools' three are new.</p>
+  <p class="small muted">Every step in a plan also has an <code>id</code> (s1, s2 …) and a <code>tool</code>. Complex mode's steps also have
+  <code>within</code> (the group of MEPs it works on: ALL, a group from the chat, or an earlier step's result) and <code>ask</code> (which
+  ask of the question it serves).</p>
+
+  <div class="cards">
+    <p class="eyebrow">Complex mode <span class="pill moves">moves</span></p>
+
+    <article class="card" id="t-find_members">
+      <header><h3>find_members</h3><span class="file">app/skills/complex/find_members.py</span></header>
+      <div class="reads"><p class="eyebrow">What the AI reads</p>
+        <p>find_members (any condition on WHO the MEPs are: member state, EP group, national party, gender, tobacco category,
+        committee, has tobacco evidence, and what to leave out with the _except lists)</p></div>
+      <div class="code"><p class="eyebrow">The code: what actually runs</p><ol><li>Starts from the group the step works within: every MEP, a group from the chat, or an earlier step's MEPs.</li><li>Keeps the MEPs whose profile fits member state, EP group, party, gender and tobacco category, and drops the <code>_except</code> ones. This runs on the member list in memory.</li><li>Tobacco searched / has tobacco evidence: SQL on the <code>members</code> table.</li><li>Committee: SQL on the <code>committees</code> table.</li><li>Saves the MEPs left as a new group (<code>s1</code>) with a label, e.g. "EP group: S&amp;D (136 MEPs)".</li></ol><p class="small muted">Today: <code>find_members</code>, <code>tools.py</code> lines 169–199 · No AI call.</p></div>
+      <div class="grid2">
+        <div class="wrap"><table><thead><tr><th>Setting</th><th>Allowed values</th></tr></thead><tbody>
+          <tr><td>member_state, _except</td><td>the member states in the data</td></tr>
+          <tr><td>ep_group, _except</td><td>the EP groups in the data</td></tr>
+          <tr><td>party, _except</td><td>the national parties in the data</td></tr>
+          <tr><td>gender</td><td>the values in the data</td></tr>
+          <tr><td>tobacco_category, _except</td><td>the dashboard's tobacco categories</td></tr>
+          <tr><td>committee</td><td>the committee codes in the data</td></tr>
+          <tr><td>tobacco_searched</td><td>true / false / none</td></tr>
+          <tr><td>with_tobacco_evidence</td><td>true / false / none</td></tr>
+        </tbody></table></div>
+        <div class="small" style="display:grid;gap:8px">
+          <p><b>Later steps can use:</b> <code>s1</code>, the MEPs it found.</p>
+          <p><b>Sent back when:</b> it has no condition at all; it adds tobacco categories the question doesn't name; it keeps in what the question leaves out.</p>
+          <p><b>The user sees:</b> "Finding the MEPs: Socialists (S&amp;D), 136 MEPs".</p>
+        </div>
+      </div>
+    </article>
+
+    <article class="card" id="t-votes">
+      <header><h3>votes</h3><span class="file">app/skills/complex/votes.py</span></header>
+      <div class="reads"><p class="eyebrow">What the AI reads</p>
+        <p>votes (how a group voted on a file: file, part, and `by` to break the counts down, e.g. "did the Socialists split?" =
+        [ep_group], "how did each of them vote?" = [member], one row per MEP with their position)</p></div>
+      <div class="code"><p class="eyebrow">The code: what actually runs</p><ol><li>SQL on the <code>votes</code> table: this file, the final vote or the amendments, only votes inside the ask's period.</li><li>Splits the group's MEPs by how they voted into four new groups: for, against, abstention, did not vote.</li><li>Then builds the vote table for the answer (counts by position, or by <code>by</code>) through the shared request runner, with a request written by code: "How they voted on the TPD, the final vote on the whole text, counted by EP group".</li></ol><p class="small muted">Today: <code>vote_groups</code>, <code>tools.py</code> lines 201–221, and its branch of the step runner, lines 773–783 · The groups need no AI. The vote table's request is read by the router: one AI call.</p></div>
+      <div class="grid2">
+        <div class="wrap"><table><thead><tr><th>Setting</th><th>Allowed values</th></tr></thead><tbody>
+          <tr><td>file</td><td>the vote files in the data (the AI is also told when each was voted)</td></tr>
+          <tr><td>part</td><td>final, amendments</td></tr>
+          <tr><td>by</td><td>a list from: party, ep_group, member_state, gender, tobacco_category, sentiment, platform, member, evidence_type, position, file</td></tr>
+        </tbody></table></div>
+        <div class="small" style="display:grid;gap:8px">
+          <p><b>Later steps can use:</b> <code>s2.for</code>, <code>s2.against</code>, <code>s2.abstention</code>, <code>s2.did_not_vote</code>; with <code>by</code>, also <code>s2.against.top:5</code> (those against in the 5 groups with the most against).</p>
+          <p><b>Sent back when:</b> the file or part is missing; the file was voted outside the ask's period.</p>
+          <p><b>The user sees:</b> "How they voted on the TPD (final vote), by EP group".</p>
+        </div>
+      </div>
+    </article>
+
+    <article class="card" id="t-table">
+      <header><h3>table</h3><span class="file">app/skills/complex/table.py</span></header>
+      <div class="reads"><p class="eyebrow">What the AI reads</p>
+        <p>table (a count, ranking, average or list: `request` in plain words, and `by` for how it is broken down)</p></div>
+      <div class="code"><p class="eyebrow">The code: what actually runs</p><ol><li>The request in plain words is read by the router, like a user's question ("rank the member states by MEPs who voted against").</li><li>The ask's period, platforms and stance are added, the group's MEPs become the member filter, and <code>by</code> becomes the breakdown.</li><li>If an earlier step means the same thing, it's not run again ("the same as s2: run once").</li><li>Runs the ordinary search's table code (<code>retriever.py</code>), which gives the table rows.</li><li>Hands its rows on to later steps: <code>.listed</code> is every MEP in the rows, <code>.top</code> / <code>.top:K</code> the MEPs of the first row(s).</li></ol><p class="small muted">Today: the shared request runner <code>table_or_search</code>, <code>tools.py</code> lines 701–762 (its table part: lines 748–761) · One AI call: the router reads the request.</p></div>
+      <div class="grid2">
+        <div class="wrap"><table><thead><tr><th>Setting</th><th>Allowed values</th></tr></thead><tbody>
+          <tr><td>request</td><td>what to count, rank or list, in plain words</td></tr>
+          <tr><td>by</td><td>the same list as votes</td></tr>
+        </tbody></table></div>
+        <div class="small" style="display:grid;gap:8px">
+          <p><b>Later steps can use:</b> <code>s3.listed</code> (every MEP the table lists), <code>s3.top</code> (the MEPs of its first row), <code>s3.top:5</code> (its first five rows).</p>
+          <p><b>Sent back when:</b> the request is missing; one table merges asks that count different tobacco categories.</p>
+          <p><b>The user sees:</b> the request and the rows found.</p>
+        </div>
+      </div>
+    </article>
+
+    <article class="card" id="t-search">
+      <header><h3>search</h3><span class="file">app/skills/complex/search.py</span></header>
+      <div class="reads"><p class="eyebrow">What the AI reads</p>
+        <p>search (`material` and what to look for in it as `request`)</p></div>
+      <div class="code"><p class="eyebrow">The code: what actually runs</p><ol><li>Puts the material's own description in front of the request: "What commenters say in the comments under their posts: the excise".</li><li>The router reads it like a user's question.</li><li>Keeps only the ask's conditions this material can take (comments take a stance; tobacco evidence doesn't), and sets the group's MEPs as the filter.</li><li>Makes sure the material's sources are searched (comments → the comments and the comment cards).</li><li>Runs the ordinary search (<code>retriever.py</code>), then reports "1,204 found, for 57 MEPs".</li></ol><p class="small muted">Today: the shared request runner <code>table_or_search</code>, <code>tools.py</code> lines 701–762 (its search part: lines 706–708 and 732–734), and the "found" count in the step runner, lines 793–798 · One AI call: the router reads the request.</p></div>
+      <div class="grid2">
+        <div class="wrap"><table><thead><tr><th>Setting</th><th>Allowed values</th></tr></thead><tbody>
+          <tr><td>material</td><td>comments, own_posts, tobacco_evidence, facts</td></tr>
+          <tr><td>request</td><td>what to look for, in plain words</td></tr>
+        </tbody></table></div>
+        <div class="small" style="display:grid;gap:8px">
+          <p><b>Later steps can use:</b> nothing; a search's results go to the answer.</p>
+          <p><b>Sent back when:</b> the material is missing.</p>
+          <p><b>The user sees:</b> "What commenters say in the comments under their posts: the excise".</p>
+        </div>
+      </div>
+    </article>
+
+    <p class="eyebrow" style="margin-top:8px">Post deep dive <span class="pill new">new</span></p>
+    <div class="reads"><p class="eyebrow">What the AI reads first (the post planner's opening)</p>
+      <p>You plan how to answer a question about ONE social-media post by a Member of the European Parliament and the comments
+      under it. MAIA holds {stored} of the {listed} comments posted under it; you plan over those. Write the whole plan at once;
+      you do not write the answer. Each step has an id (s1, s2 …) and a tool. A step can use an earlier step's result: "s1.top"
+      (the first row of a count), "s1.top:3" (its first three rows). Most questions need one to three steps.</p></div>
+
+    <article class="card" id="t-comments">
+      <header><h3>comments</h3><span class="file">app/skills/post/comments.py</span></header>
+      <div class="reads"><p class="eyebrow">What the AI reads</p>
+        <p>comments (the comments under this post that match: `text` = words to look for, matched by the words and by meaning; `theme` = one of this post&#x27;s themes, or an earlier count step&#x27;s first row(s) as &quot;s1.top&quot; / &quot;s1.top:3&quot;; `reception` = supportive / neutral / mixed / critical, the stance of the comment&#x27;s theme; dates; `min_likes`. `sort` by likes, date or relevance (relevance only with text). Use it when the answer needs what people said, in their words)</p></div>
+      <div class="code"><p class="eyebrow">The code: what actually runs</p><ol><li>Fills in any reference first: <code>theme = s1.top</code> becomes the theme of s1's first row.</li><li>SQL on <code>api.post_comments(platform, post_id)</code>, with the filters as conditions: theme, reception, dates, minimum likes.</li><li>With <code>text</code>: turns the words into a vector and orders this post's comments by closeness in meaning, keeping exact word matches too.</li><li>Counts every match, then sorts and keeps the top 40 for the answer, with "40 of N".</li></ol><p class="small muted">Built · No AI call; with text, one embedding (a fraction of a cent).</p></div>
+      <div class="grid2">
+        <div class="wrap"><table><thead><tr><th>Setting</th><th>Allowed values</th></tr></thead><tbody>
+          <tr><td>text</td><td>words to look for, or none</td></tr>
+          <tr><td>theme</td><td>this post's themes (from the data), or <code>s1.top</code></td></tr>
+          <tr><td>reception</td><td>supportive, neutral, mixed, critical (the stance of the comment's theme)</td></tr>
+          <tr><td>date_from, date_to</td><td>dates, or none</td></tr>
+          <tr><td>min_likes</td><td>a number, or none</td></tr>
+          <tr><td>sort</td><td>likes, date, relevance (relevance only with text)</td></tr>
+        </tbody></table></div>
+        <div class="small" style="display:grid;gap:8px">
+          <p><b>Runs:</b> on this post's comments in the database; with <code>text</code>, also a meaning search on them.</p>
+          <p><b>Gives the answer:</b> the top 40 by the sort, and always how many matched ("40 of the 212 critical comments, the most liked").</p>
+          <p><b>Sent back when:</b> a theme the post doesn't have, or a reference to no earlier count by theme; relevance without text.</p>
+        </div>
+      </div>
+    </article>
+
+    <article class="card" id="t-count">
+      <header><h3>count</h3><span class="file">app/skills/post/count.py</span></header>
+      <div class="reads"><p class="eyebrow">What the AI reads</p>
+        <p>count (how many of the post&#x27;s comments, split `by` theme, reception or day (two give a cross table), with their likes; `sort` by count or likes; the same filters as comments. Use it for how many, what share, which most)</p></div>
+      <div class="code"><p class="eyebrow">The code: what actually runs</p><ol><li>SQL on <code>api.post_comments(platform, post_id)</code>: GROUP BY the <code>by</code> fields, with COUNT and SUM(likes), and the filters as conditions.</li><li>Sorts by count or likes and returns every row.</li><li>Keeps the rows so later steps can use <code>.top</code> / <code>.top:K</code>.</li></ol><p class="small muted">Built · No AI call.</p></div>
+      <div class="grid2">
+        <div class="wrap"><table><thead><tr><th>Setting</th><th>Allowed values</th></tr></thead><tbody>
+          <tr><td>by</td><td>a list from: theme, reception, day (two give a cross table)</td></tr>
+          <tr><td>sort</td><td>count, likes</td></tr>
+          <tr><td>filters</td><td>as comments: text, theme, reception, dates, min_likes</td></tr>
+        </tbody></table></div>
+        <div class="small" style="display:grid;gap:8px">
+          <p><b>Later steps can use:</b> <code>s1.top</code> (its first row), <code>s1.top:3</code> (its first three).</p>
+          <p><b>Gives the answer:</b> every row.</p>
+          <p><b>Sent back when:</b> a filter value the post doesn't have.</p>
+        </div>
+      </div>
+    </article>
+
+    <article class="card" id="t-sql">
+      <header><h3>sql</h3><span class="file">app/skills/post/sql.py</span></header>
+      <div class="reads"><p class="eyebrow">What the AI reads</p>
+        <p>sql (one SQLite SELECT as `query`, over the table post_comments (comment_id, text, text_original, theme, reception, likes, commented_at, repeat_copies; reception = supportive / neutral / mixed / critical, the stance of the comment&#x27;s theme; repeat_copies = how many times the same text was posted, itself included; commented_at as YYYY-MM-DD HH:MM). Only when comments and count can&#x27;t express what is asked: comments longer than 50 words by reception, the share of likes going to critical comments each day, the most repeated texts. Read only)</p></div>
+      <div class="code"><p class="eyebrow">The code: what actually runs</p><ol><li>Copies this post's stored comments (no vectors) into a new SQLite database in memory, with one table, <code>post_comments</code>.</li><li>Locks it: read-only (<code>PRAGMA query_only</code>), an authorizer that allows reading that one table (and the query's own WITH tables) and nothing else, and a stop after 2 seconds.</li><li>Runs the query and fetches up to 201 rows, to know whether there were more than 200.</li><li>Closes and drops the copy.</li></ol><p class="small muted">Built · No AI call.</p></div>
+      <div class="grid2">
+        <div class="wrap"><table><thead><tr><th>Setting</th><th>Allowed values</th></tr></thead><tbody>
+          <tr><td>query</td><td>one SELECT</td></tr>
+        </tbody></table></div>
+        <div class="small" style="display:grid;gap:8px">
+          <p><b>Runs:</b> on a throw-away in-memory copy of this post's comments only: read-only, one table, stopped after 2 s, deleted after the question.</p>
+          <p><b>Gives the answer:</b> up to 200 rows, and says when there were more. The query is shown in "How MAIA searched".</p>
+          <p><b>Sent back when:</b> the query can't run, or reads anything but post_comments (the database's own message).</p>
+        </div>
+      </div>
+    </article>
+  </div>
+</section>
+
+<!-- 4 FLOWS -->
+<section id="flows">
+  <p class="eyebrow">4</p>
+  <h2>Example flows</h2>
+  <p class="muted small">Made-up MEP and numbers, to show the path; real numbers always come from the data. <span class="pill" style="background:var(--warn-bg);color:var(--warn)">AI</span> marks the steps that call the AI.</p>
+
+  <article class="flow">
+    <h3>A · A pasted link, with a general and a specific part</h3>
+    <p class="q">"What are people saying under this? https://x.com/erikamuster/status/1867000000000000001 Did anyone mention the excise?"</p>
+    <ol class="steps">
+      <li><span class="who">panel</span><span>Sends the question. The chat isn't on a post yet.</span></li>
+      <li><span class="who ai">router</span><span>About one post: yes. Link: the x.com one. Two asks: what people say (general), mentions of the excise (specific).</span></li>
+      <li><span class="who">skills</span><span>Post deep dive: "mine". Complex mode isn't asked.</span></li>
+      <li><span class="who">post/find.py</span><span>Reads the link: X, post 1867000000000000001. Database lookup: Erika Muster · X · 12 Mar 2026 · 412 comments, 96 in MAIA.</span></li>
+      <li><span class="who">post/summary.py</span><span>The 6 fixed queries on the 96 comments: 61% negative (her X posts usually 38%); top themes excise 31%, smuggling 18%; the 8 most-liked quotes; 22 identical copies.</span></li>
+      <li><span class="who ai">planner.py</span><span>The AI writes the plan for the excise part:
+<span class="plan">s1  comments   text "excise", sort relevance
+s2  count      text "excise", by [reception]</span>Checks pass. s1 and s2 run together.</span></li>
+      <li><span class="who">post/comments.py</span><span>14 comments mention the excise; all 14 go to the answer.</span></li>
+      <li><span class="who">post/count.py</span><span>9 negative · 3 neutral · 2 positive.</span></li>
+      <li><span class="who ai">answer</span><span>"96 of the 412 comments are in MAIA's data …", the summary, then the excise part with quotes. The source check runs.</span></li>
+      <li><span class="who">panel</span><span>The answer; "How MAIA searched" lists the link read, the 6 queries, s1 and s2. The post label appears: "Erika Muster · X · 12 Mar 2026 ✕".</span></li>
+    </ol>
+  </article>
+
+  <article class="flow">
+    <h3>B · A follow-up: steps that use each other, and the sql tool</h3>
+    <p class="q">"Which theme got the most likes, and what did those people say? Are any comments repeated word for word?"</p>
+    <ol class="steps">
+      <li><span class="who">panel</span><span>Sends the question and the post it's on.</span></li>
+      <li><span class="who ai">router</span><span>Told "this conversation is about post X …": still about the same post.</span></li>
+      <li><span class="who">post/find.py</span><span>The post comes from the chat; no lookup needed. Specific only, so no summary.</span></li>
+      <li><span class="who ai">planner.py</span><span>
+<span class="plan">s1  count      by [theme], sort likes
+s2  comments   theme = s1.top, sort likes     ← uses s1's first row
+s3  sql        SELECT text, COUNT(*) AS copies FROM post_comments
+               GROUP BY text HAVING copies > 1 ORDER BY copies DESC</span>Checks: s2 uses s1, which runs earlier, and count can hand on <code>.top</code>; s3 runs on the copy and reads only post_comments. All pass.</span></li>
+      <li><span class="who">wave 1</span><span><b>count.py</b>: excise has the most likes (1,240). <b>sql.py</b>: an in-memory copy of the 96 comments; 3 texts are repeated (22, 9 and 4 copies); the copy is deleted.</span></li>
+      <li><span class="who">wave 2</span><span><b>comments.py</b>, with theme = excise: the 30 excise comments, most liked first.</span></li>
+      <li><span class="who ai">answer</span><span>Written as in A. "How MAIA searched" also shows s3's query as written.</span></li>
+    </ol>
+  </article>
+
+  <article class="flow">
+    <h3>C · A described post</h3>
+    <p class="q">"Her Facebook post on the excise vote in March: how was it received?" (Erika Muster in focus)</p>
+    <ol class="steps">
+      <li><span class="who ai">router</span><span>About one post: yes. No link. Member Erika Muster · Facebook · March.</span></li>
+      <li><span class="who">post/find.py</span><span>No link, so it searches her single Facebook posts from March by meaning (not the platform cards). 3 matches.</span></li>
+      <li><span class="who">panel</span><span>The "which one?" pop-up: date · first lines · link · comments. The user clicks "This post".</span></li>
+      <li><span class="who">then</span><span>As flow A, with the summary only, because the question is general.</span></li>
+    </ol>
+  </article>
+
+  <article class="flow">
+    <h3>D · Complex mode after the move: nothing changes for the user</h3>
+    <p class="q">"How did the Socialists vote on the TPD, and what do commenters say about the excise under the posts of those who voted against?"</p>
+    <ol class="steps">
+      <li><span class="who ai">router</span><span>About one post: no. Two asks.</span></li>
+      <li><span class="who">skills</span><span>Post deep dive: "not mine". Complex mode: "mine" (2 asks).</span></li>
+      <li><span class="who ai">planner.py</span><span>The AI gets exactly the v1.0.8 instructions, now built from the four tool files:
+<span class="plan">s1  find_members  ep_group S&amp;D
+s2  votes         within s1, file TPD, part final
+s3  search        within s2.against, material comments, "excise"</span><b>complex/skill.py</b> checks every ask is covered.</span></li>
+      <li><span class="who">waves</span><span>s1 → <b>find_members.py</b>, then s2 → <b>votes.py</b>, then s3 → <b>search.py</b>.</span></li>
+      <li><span class="who ai">answer</span><span>The same plan and the same results as in v1.0.8. Only where the code lives has changed.</span></li>
+    </ol>
+  </article>
+</section>
+
+</main>
+</body>
+</html>

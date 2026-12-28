@@ -17,7 +17,7 @@ import datetime
 import re
 
 from .country import C
-from .shared import SENTIMENT_TO_STANCE, to_sentiment
+from .shared import PLATFORM_NAMES, SENTIMENT_TO_STANCE, to_sentiment
 
 # the categories that are a tobacco record (country file tobacco.with_record): "MEPs with evidence" is these together. Was a prefix
 # test on the names ("Not searched", "Searched:"); the country file names them, as WREN's does (15 Dec 2026)
@@ -452,6 +452,63 @@ def post_where(f, member_ids):
     return _and([_in("member_id", member_ids), _in("platform", f.get("platform")),
                  {"date": {"$gte": f["date_from"]}} if f.get("date_from") else None,
                  {"date": {"$lte": f["date_to"]}} if f.get("date_to") else None])
+
+
+# the sql tool's views (maia-db 024, skills/sql_rows.py): which columns each filter narrows. members has no platform or date;
+# themes no date (a theme spans the period); only comments have a reception (their theme's stance)
+ASK_VIEWS = {"members": {"member": "member_id"},
+             "posts": {"member": "member_id", "platform": "platform", "date": "posted_at"},
+             "comments": {"member": "member_id", "platform": "platform", "date": "commented_at", "stance": "reception"},
+             "themes": {"member": "member_id", "platform": "platform", "stance": "reception"}}
+_PLATFORM_KEY = {name.lower(): key for key, name in PLATFORM_NAMES.items()}
+
+
+def ask_member_ids(store, f, member_ids=None):
+    """The MEPs the sql tool may read (None = every MEP): the plan step's group ANDed with the panel's who-filters. Its views
+    (ask_views) and its searches by meaning (sql_rows.near) both take them from here."""
+    who = who_member_ids(store, f)
+    ids = None if member_ids is None else [str(i) for i in member_ids]
+    if who is not None:
+        keep = {str(i) for i in who}
+        ids = [i for i in (ids if ids is not None else sorted(keep)) if i in keep]
+    return ids
+
+
+def ask_views(store, f, member_ids=None):
+    """The sql tool's views narrowed to the scope, as {view: (WHERE, params)} with named placeholders (%(scope_…)s), for the views
+    a filter narrows. f: the panel's filters (merge_filters with no reading: the question's own conditions are the query's to
+    write); member_ids: the group a plan step works within (None = every MEP), ANDed with the panel's who-filters (who_sql). The
+    sql tool wraps the query with these, so a query the AI writes reads only what the panel allows, whatever it names."""
+    ids = ask_member_ids(store, f, member_ids)
+    params = {}
+    if ids is not None:
+        params["scope_members"] = [int(i) for i in ids]
+    plats = [_PLATFORM_KEY.get(str(p).lower(), str(p).lower()) for p in platforms_of(f)]
+    if plats:
+        params["scope_platforms"] = plats
+    if f.get("date_from"):
+        params["scope_from"] = f["date_from"]
+    if f.get("date_to"):
+        params["scope_to"] = (datetime.date.fromisoformat(f["date_to"]) + datetime.timedelta(days=1)).isoformat()
+    stances = [SENTIMENT_TO_STANCE.get(x, x) for x in comment_sentiments(f.get("sentiment"))]
+    if stances:
+        params["scope_stances"] = stances
+    out = {}
+    for view, cols in ASK_VIEWS.items():
+        where = []
+        if "scope_members" in params:
+            where.append(f"{cols['member']} = ANY(%(scope_members)s::int[])")
+        if "platform" in cols and "scope_platforms" in params:
+            where.append(f"{cols['platform']} = ANY(%(scope_platforms)s::text[])")
+        if "date" in cols and "scope_from" in params:
+            where.append(f"{cols['date']} >= %(scope_from)s::date")
+        if "date" in cols and "scope_to" in params:
+            where.append(f"{cols['date']} < %(scope_to)s::date")
+        if "stance" in cols and "scope_stances" in params:
+            where.append(f"{cols['stance']} = ANY(%(scope_stances)s::text[])")
+        if where:
+            out[view] = (" AND ".join(where), {k: v for k, v in params.items() if f"%({k})s" in " ".join(where)})
+    return out
 
 
 def on_platforms(p, platforms):

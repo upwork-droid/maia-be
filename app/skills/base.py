@@ -7,8 +7,20 @@ decided in code in three places and its answer pieces added around it; a second 
 skill is added by writing one module and listing it in skills/__init__.py."""
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+
+
+def reading_record(rt):
+    """What the router read the question as, for the question log (23 Dec 2026): the question rewritten to stand alone, its asks and
+    the conditions it found. The log kept only the words typed, so a follow-up ("let's do <name>") that lost the earlier question's
+    "more than 300 comments" couldn't be traced to the router or the planner."""
+    rt = rt or {}
+    return {"standalone_question": rt.get("standalone_question"),
+            "asks": [{k: a.get(k) for k in ("text", "material", "capability", "who_from", "uses_previous", "answerable")}
+                     for a in rt.get("asks") or []],
+            **{k: rt.get(k) for k in ("member_ids", "date_from", "date_to", "platform", "sentiment", "about_one_post")
+               if rt.get(k) not in (None, [], "")}}
 
 @dataclass
 class Turn:
@@ -43,3 +55,22 @@ class Skill:
     async def run(self, turn: Turn):
         """What main.prepare returns (the shared answer step's output), or None: the skill gave nothing, the caller goes on."""
         raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class Tool:
+    """One tool a skill's planner can use, whole in one file (17 Dec 2026): what the planner reads, the settings it fills in, what a
+    later step can use of its result, its own checks, the code that runs it, and what the user sees. Before, complex mode's four
+    tools were spread over five places in app/tools.py, and one list of settings for all of them said nothing of which was whose."""
+    name: str
+    description: str                    # what the planner reads about it, word for word, in its list of tools (planner.tools_text)
+    fields: dict                        # its settings: name -> function(store) -> the JSON schema of the value (allowed values from the data)
+    run: Callable                       # async (ctx, k, step, handle) -> what it found, for the steps after it and the trace
+    makes: frozenset = frozenset()      # what a later step can use of its result: "" (the step itself), ".against", ".top" …
+    accepts: Optional[Callable] = None  # (suffix, by) -> a further reference it makes when asked ("top:3"), beyond `makes`
+    check: Optional[Callable] = None    # (step, context) -> its own problems, in words for the planner
+    step_text: Optional[Callable] = None    # (step, label) -> the step as the user sees it ("How MAIA searched")
+    result_text: Optional[Callable] = None  # (step, out) -> what it found, in words
+    shown: Optional[Callable] = None    # (ctx, out) -> the "found" line after it ran, or None
+    group_label: Optional[Callable] = None  # (step, suffix) -> a group it makes, in words, before it runs; None: the skill's words
+

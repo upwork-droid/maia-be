@@ -2,8 +2,10 @@
 A question none of them takes goes the ordinary way: one reading, one search (app/retriever.py). Listed in the order they are asked."""
 from .base import Skill, Turn
 from .complex import COMPLEX
+from .post import POST
 
-SKILLS = (COMPLEX,)
+# (the post deep dive first: a question about one post is about that post, however many asks it has)
+SKILLS = (POST, COMPLEX)
 
 
 def chosen(turn):

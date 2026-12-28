@@ -1,4 +1,4 @@
-"""Plan, check, run (app/tools.py), with a stub planner, router and search: no database or model calls. Made-up members only.
+"""Plan, check, run (complex mode: app/skills/complex/), with a stub planner, router and search: no database or model calls. Made-up members only.
 Each test pins a rule of the design, so a later change can't quietly undo it: groups travel as data (step references), a request
 narrows its group and never widens it, the plan is checked before anything runs (and sent back once with the reasons), ALL is
 refused once when the question names a group, steps that mean the same run once, independent steps run together, and no step
@@ -49,7 +49,8 @@ def _store():
 def _run(monkeypatch, plans, rt=None, reading=None, t0=None, tables=None, rows=None, progress=None, conditions=None):
     """Runs plan-check-run with the planner's plans scripted (the first, then the corrected one). -> (results, trace, searched routes,
     planner messages)."""
-    from app import llm, populations, router, scope, tools
+    from app import llm, populations, router, scope
+    from app.skills.complex import run_request, skill as tools
     store = _store()
     plans = list(plans)
     asked = []
@@ -75,13 +76,13 @@ def _run(monkeypatch, plans, rt=None, reading=None, t0=None, tables=None, rows=N
                 "table": table, "query_type": bound["query_type"], "sources_used": [], "filters_used": {}}
     monkeypatch.setattr(llm, "complete_json", complete_json)
     monkeypatch.setattr(router, "route", route)
-    monkeypatch.setattr(tools, "fixed_reply", lambda rt_, res: None)
+    monkeypatch.setattr(run_request, "fixed_reply", lambda rt_, res: None)
     monkeypatch.setattr(scope, "FINAL_VOTE_MARKS", ["example mark"])
     row_ids = rows or [["m0", "m3"]]
     monkeypatch.setattr(populations, "options", lambda result, store_, n: [{"ref": f"part:{n}:row:{i}", "ids": ids}
                                                                           for i, ids in enumerate(row_ids, 1)])
     body = SimpleNamespace(known_names={}, filters=SimpleNamespace(member_id=[]))
-    results, trace = asyncio.run(tools.run("An example question", rt or {"asks": []}, [], store, search,
+    results, trace = asyncio.run(tools.run_plan("An example question", rt or {"asks": []}, [], store, search,
                                            time.perf_counter() if t0 is None else t0, [], body, progress))
     return results, trace, searched, asked
 
@@ -223,7 +224,7 @@ def test_who_conditions_on_other_steps_are_moved_into_find_members(monkeypatch):
     assert len(asked) == 1 and not trace["problems"], "repaired, not sent back"
     assert trace["repaired"] == ["s2: member_state_except moved into s2_who (find_members)"]
     assert len(searched) == 1 and len(searched[0]["member_ids"]) == 12
-    from app import tools
+    from app.skills.complex import skill as tools
     fixed, _ = tools.repair([step("t1", "table", "s1.against", request="count", tobacco_category=["Industry ties · strong"])])
     assert [(x["id"], x["tool"], x["within"]) for x in fixed] == [("t1_who", "find_members", "s1.against"), ("t1", "table", "t1_who")]
     assert fixed[0]["tobacco_category"] == ["Industry ties · strong"] and fixed[1]["tobacco_category"] == []
@@ -241,7 +242,7 @@ def test_a_votes_step_hands_on_the_groups_with_the_most_votes_of_a_position(monk
         by_state.setdefault(STATES[int(i[1:]) % 3], []).append(i)
     best = max(by_state.values(), key=len)
     assert sorted(searched[-1]["member_ids"]) == sorted(best)
-    from app import tools
+    from app.skills.complex import skill as tools
     no_by = [step("s1", "votes", "ALL", file="Example file", part="final"), step("s2", "search", "s1.against.top:1", material="comments", request="x")]
     assert any("not 's1.against.top:1'" in p for p in tools.check(no_by, [], False)), "only a votes step with `by` ranks groups"
 
@@ -369,7 +370,7 @@ def _ask(text, cap, group_by=None, categories=()):
 
 def test_the_check_wants_each_asks_grouping_in_a_step():
     """c-p01 (4 Dec 2026): the asks "by EP group" and "by member state" ran as one votes step counted by position."""
-    from app import tools
+    from app.skills.complex import skill as tools
     asks = [_ask("Which EP groups cast the most votes against", "votes_table", "ep_group"),
             _ask("Which member states cast the most votes against", "votes_table", "member_state")]
     vote = {"id": "s1", "tool": "votes", "within": "ALL", "file": "F", "part": "final"}
@@ -380,9 +381,9 @@ def test_the_check_wants_each_asks_grouping_in_a_step():
 
 
 def test_the_check_refuses_one_merged_count_for_asks_of_different_categories():
-    from app import tools
+    from app.skills.complex import skill as tools
     """c-long-02 (4 Dec 2026): industry ties, tobacco-control and met-only per EP group, counted as one number per group."""
-    from app import tools
+    from app.skills.complex import skill as tools
     asks = [_ask("industry ties per group", "members_table", "ep_group", ["Industry ties · some", "Industry ties · strong"]),
             _ask("tobacco-control per group", "members_table", "ep_group", ["Tobacco-control · some", "Tobacco-control · strong"]),
             _ask("met only per group", "members_table", "ep_group", ["Met tobacco-industry representatives only"])]
@@ -395,11 +396,11 @@ def test_the_check_refuses_one_merged_count_for_asks_of_different_categories():
 
 
 def test_a_steps_grouping_reaches_its_table_as_data():
-    from app import tools
+    from app.skills.complex import run_request, skill as tools
     rt = {"table": {"target": "members", "metric": "count", "group_by": "ep_group"}}
-    t = tools.bind_by(rt, ["ep_group", "tobacco_category"])["table"]
+    t = run_request.bind_by(rt, ["ep_group", "tobacco_category"])["table"]
     assert (t["group_by"], t["then_by"]) == ("ep_group", ["tobacco_seat"])
-    assert tools.bind_by({"table": None}, ["ep_group"])["table"] is None
+    assert run_request.bind_by({"table": None}, ["ep_group"])["table"] is None
     assert tools.by_of({"by": "ep_group"}) == ["ep_group"] and tools.by_of({"by": ["x", "party"]}) == ["party"]
 
 
@@ -420,7 +421,7 @@ def test_an_empty_find_step_is_an_alias_never_a_reason_to_drop_the_plan(monkeypa
     assert len(asked) == 1 and not trace["problems"] and trace["repaired"] == ["s1: a find_members step with no condition, so s1 means ALL"]
     assert [s["id"] for s in trace["steps"]] and "s1" not in [s["id"] for s in trace["steps"]]
     assert sorted(searched[-1]["member_ids"]) == sorted(f"m{i}" for i in range(0, 18, 3))
-    from app import tools
+    from app.skills.complex import skill as tools
     kept, _ = tools.repair(plan, alias_empty=False)
     assert kept[0]["id"] == "s1", "with a group from the conversation the check still sends it back (work within that group)"
 
@@ -436,7 +437,8 @@ def test_searched_for_tobacco_ties_comes_from_the_members_table(monkeypatch):
 def test_every_grouping_the_reading_can_ask_for_can_be_planned():
     """One list (9 Dec 2026): the planner's breakdowns are the reading's. Kept by hand, the planner's list twice lacked one the reading
     used (tobacco_category, then member: "how each voted" could only be counted by position), and the check skipped it."""
-    from app import router, tools
+    from app import router
+    from app.skills.complex import skill as tools
     from app.route import asks
     for g in list(router.GROUP_BY) + list(asks.GROUPINGS):
         assert tools.PLAN_KEY.get(g, g) in tools.BY_WORDS, g
@@ -458,7 +460,7 @@ def test_how_each_voted_is_sent_back_and_never_dropped(monkeypatch):
 
 def test_a_list_already_counts_per_member():
     """A members table's rows are its MEPs: "list the MEPs with strong ties" (an ask counted per member) needs no `by` [member]."""
-    from app import tools
+    from app.skills.complex import skill as tools
     asks = [_ask("List the MEPs with strong ties", "members_table", "member")]
     assert not tools.missing_by(asks[0], [{"id": "s1", "tool": "table", "within": "ALL", "request": "list them", "by": []}])
     assert tools.missing_by(_ask("how each voted", "votes_table", "member"), [{"id": "s1", "tool": "table", "by": []}]) == "member"
@@ -467,7 +469,7 @@ def test_a_list_already_counts_per_member():
 def test_a_breakdown_code_cannot_place_is_said_not_lost():
     """Several table steps: which one an ask means is the planner's call, so code doesn't guess; the ask is returned for the answer
     to say it couldn't break it down."""
-    from app import tools
+    from app.skills.complex import skill as tools
     tables = [{"id": f"s{k}", "tool": "table", "within": "ALL", "request": f"t{k}", "by": []} for k in (1, 2)]
     plan, said, left = tools.add_groupings(tables, [_ask("ties per member state", "members_table", "member_state")])
     assert plan == tables and not said and left and "member state" in left[0]
@@ -478,7 +480,7 @@ def test_a_breakdown_code_cannot_place_is_said_not_lost():
 def test_an_ask_with_two_groupings_needs_both():
     """c-p02 (9 Dec 2026): "for each country, how each MEP voted" is two groupings. Read as one (member state), a plan with
     no per-MEP breakdown passed the check; with the list, both are checked, and code adds what the correction still lacks."""
-    from app import tools
+    from app.skills.complex import skill as tools
     from app.route import asks
     a = asks.checked({"text": "For each country, how did each MEP vote?", "material": "votes", "capability": "votes_table",
                       "group_by": ["member_state", "member"], "answerable": True}, 0, "q")
@@ -510,7 +512,7 @@ def _cond_ask(text, cap, material, **kw):
 def test_each_step_names_the_ask_it_serves():
     """Every votes, table or search step serves one ask (9 Dec 2026), as data: a step without one is sent back once; after the
     correction it still runs (never dropped for a missing number). An ask is covered only by its own steps."""
-    from app import tools
+    from app.skills.complex import skill as tools
     asks = [_cond_ask("How did they vote?", "votes_table", "votes"), _cond_ask("What do commenters say?", "material_search", "comments")]
     vote = {"id": "s1", "tool": "votes", "within": "ALL", "file": "F", "part": "final", "by": []}
     search = {"id": "s2", "tool": "search", "within": "ALL", "material": "comments", "request": "x"}
@@ -526,14 +528,14 @@ def test_each_step_names_the_ask_it_serves():
 
 def test_vote_groups_keep_to_the_asks_period():
     """The groups a votes step hands on follow its ask's period, as its table does (the same SQL condition)."""
-    from app import tools
+    from app.skills.complex import skill as tools, votes
     st, seen = _store(), []
     inner = st.q
     st.q = lambda sql, params=None: (seen.append((sql, params)), inner(sql, params))[1]
-    tools.vote_groups(tools.Groups(st), st, "ALL", "Example file", "final", ("2026-01-01", "2026-12-31"))
+    votes.vote_groups(tools.Groups(st), st, "ALL", "Example file", "final", ("2026-01-01", "2026-12-31"))
     sql, params = seen[-1]
     assert "date >= ?" in sql and "date <= ?" in sql and params[-2:] == ["2026-01-01", "2026-12-31"]
-    tools.vote_groups(tools.Groups(st), st, "ALL", "Example file", "final")
+    votes.vote_groups(tools.Groups(st), st, "ALL", "Example file", "final")
     assert "date >=" not in seen[-1][0], "no period: every vote, as before"
 
 
@@ -593,7 +595,8 @@ def test_the_questions_conditions_are_assigned_never_invented():
     """No condition in the question: no call, nothing put on the steps. One ask: it takes them all. A failed call: every ask takes
     them all (the question's reading). The call can only choose among the question's own conditions."""
     import asyncio as aio
-    from app import llm, tools
+    from app import llm
+    from app.skills.complex import skill as tools
     asks = [_cond_ask("a", "votes_table", "votes"), _cond_ask("b", "material_search", "comments")]
     calls = []
 
@@ -630,7 +633,8 @@ def test_an_ask_takes_only_the_conditions_its_material_can():
     the public record are on no platform, and a comment stance narrows comments (and counts) only. A kind left with none is removed,
     so the ask's steps keep their own reading of their material."""
     import asyncio as aio
-    from app import llm, tools
+    from app import llm
+    from app.skills.complex import skill as tools
     asks = [_cond_ask("What is going on?", "material_search", "evidence"), _cond_ask("How did they vote?", "votes_table", "votes"),
             _cond_ask("What do they post?", "material_search", "own_posts"), _cond_ask("What do commenters say?", "material_search", "comments"),
             _cond_ask("Who is most criticised?", "members_table", "facts")]
@@ -659,7 +663,7 @@ def test_an_ask_takes_only_the_conditions_its_material_can():
 def test_a_votes_step_outside_its_asks_period_is_sent_back():
     """The live question (9 Dec 2026): "voted for tobacco this year" planned on the smoke-free vote of 28 Nov 2024. The file's vote
     dates are data: a votes step whose file was voted outside its ask's period goes back once, naming the files voted in it."""
-    from app import tools
+    from app.skills.complex import skill as tools
     asks = [_cond_ask("Who voted for it this year?", "votes_table", "votes")]
     conds = {1: {"date_from": "2026-01-01", "date_to": "2026-12-31"}}
     dates = {"Smoke-free": ("2024-11-28", "2024-11-28"), "Excise": ("2026-06-17", "2026-06-17")}
@@ -668,6 +672,37 @@ def test_a_votes_step_outside_its_asks_period_is_sent_back():
     assert any("was voted 2024-11-28, outside ask 1's period" in p and "the files voted in it are Excise" in p for p in probs)
     assert not tools.check([{**vote, "file": "Excise"}], [], False, asks=asks, vote_dates=dates, conds=conds)
     assert not tools.check([{**vote, "file": "Smoke-free"}], [], False, asks=asks, vote_dates=dates, conds={1: {}})
+
+
+def test_a_vote_that_picks_out_who_takes_no_period(monkeypatch):
+    """c-time-02 (all three v1.0.9 runs, 21-22 Dec 2026): "since September, what have commenters said on the pages of MEPs who voted
+    against the recast, and is it different for those who voted for it?". Both asks are about comments: the votes steps serving
+    them only pick out who. The period dated the vote of 17 June, both sides had 0 MEPs and nothing was searched. The period
+    stays on the comment searches; the vote's groups, its table and its check take none (asks.vote_step_conditions). An ask
+    about the votes still dates them (test_a_votes_step_outside_its_asks_period_is_sent_back)."""
+    from app.skills.complex import skill as tools, votes
+    asks = [_cond_ask("What did commenters say on the pages of those who voted against?", "material_search", "comments"),
+            _cond_ask("Is it different on the pages of those who voted for it?", "material_search", "comments")]
+    since = {"date_from": "2026-09-01", "date_to": None}
+    rt = {"asks": asks, **since}
+    plan = [step("s1", "votes", "ALL", file="Example file", part="final", ask=1),
+            step("s2", "search", "s1.against", material="comments", request="tobacco taxes", ask=1),
+            step("s3", "search", "s1.for", material="comments", request="tobacco taxes, compared", ask=2)]
+    said = {"asks": [{"ask": 1, "period": True}, {"ask": 2, "period": True}]}
+    periods, real = [], votes.vote_groups
+    monkeypatch.setattr(votes, "vote_groups", lambda *a: (periods.append(a[5]), real(*a))[1])
+    _, trace, searched, _ = _run(monkeypatch, [plan], rt=rt, conditions=said)
+    assert not trace["problems"]
+    assert periods == [(None, None)], "the vote picks out who: every vote on the file"
+    by_q = {b["standalone_question"].split(":")[-1].strip(): b for b in searched}
+    vote_table = next(b for q, b in by_q.items() if q.startswith("How they voted"))
+    assert (vote_table["date_from"], vote_table["date_to"]) == (None, None)
+    for q in ("tobacco taxes", "tobacco taxes, compared"):
+        assert by_q[q]["date_from"] == "2026-09-01", "the period stays on the comments"
+    assert len(by_q["tobacco taxes"]["member_ids"]) == 6 and len(by_q["tobacco taxes, compared"]["member_ids"]) == 12
+    # the check: a vote voted before the comments' period is not sent back when it only picks out who
+    dates = {"Example file": ("2026-06-17", "2026-06-17")}
+    assert not tools.check(plan, [], False, asks=asks, vote_dates=dates, conds={1: since, 2: since})
 
 
 def test_a_step_takes_only_the_conditions_its_own_material_can(monkeypatch):
@@ -687,3 +722,68 @@ def test_a_step_takes_only_the_conditions_its_own_material_can(monkeypatch):
     assert by_q["their record"]["point_type"] == ["evidence"], "the evidence search keeps the question's kind"
     vote = next(b for b in searched if b["standalone_question"].startswith("How they voted"))
     assert vote["point_type"] == [], "a vote table covers its whole group, whatever kind the ask was handed"
+
+
+def test_a_sql_step_searching_by_meaning_is_read_and_run(monkeypatch):
+    """The sql tool's `meaning` is a list of objects (21 Dec 2026): the plan is read as it is (reading the enums' wire names only
+    touches strings; a dict there stopped complex mode, c-time-02 / post-13 / post-17) and the step runs on the panel's filters."""
+    from app.skills import sql_rows
+    got = {}
+
+    async def run_query(store, query, meaning, f=None, member_ids=None):
+        got.update(query=query, meaning=meaning, member_ids=member_ids)
+        return {"table": {"rows": [{"n": 1}], "columns": ["n"], "target": "rows"}, "passages": [], "coverage_note": ""}, \
+            {"rows": 1, "total": 1, "ms": 1, "scoped": [], "meaning": []}
+    monkeypatch.setattr(sql_rows, "run_query", run_query)
+    near = {"phrase": "fuel prices", "of": "comments", "member_ids": None, "platform": None, "post_id": None, "closest": None}
+    plan = [step("s1", "sql", "ALL", ask=1, query="SELECT count(*) AS n FROM near_m1", meaning=[near])]
+    results, trace, _, _ = _run(monkeypatch, [plan])
+    assert got["meaning"] == [near] and got["query"] == "SELECT count(*) AS n FROM near_m1"
+    assert [r["tool"] for r in results] == ["sql"] and not trace["problems"]
+
+
+def test_the_question_log_keeps_what_the_router_read():
+    """23 Dec 2026, the pod: "let's do <name>" after "posts with more than 300 comments" ran a query without the condition, and the
+    log held only the words typed: whether the router or the planner lost it couldn't be told. The log keeps the router's reading
+    (the question rewritten, its asks, its conditions) and each plan; the reading is an admin's, never a viewer's."""
+    from types import SimpleNamespace as NS
+    from app import main
+    from app.skills.base import reading_record
+    rt = {"standalone_question": "Show Example MEMBER1's posts with more than 300 comments, newest first", "member_ids": ["m1"],
+          "date_from": None, "platform": [],
+          "asks": [{"text": "her posts with more than 300 comments", "material": "own_posts", "capability": "rows",
+                    "who_from": "conversation", "uses_previous": True, "answerable": True, "group_by": []}]}
+    got = reading_record(rt)
+    assert got["standalone_question"] == rt["standalone_question"] and got["member_ids"] == ["m1"]
+    assert got["asks"] == [{"text": "her posts with more than 300 comments", "material": "own_posts", "capability": "rows",
+                            "who_from": "conversation", "uses_previous": True, "answerable": True}]
+    assert "date_from" not in got and "platform" not in got, "only the conditions it found"
+    plans = [[{"id": "s1", "tool": "sql", "query": "SELECT 1"}]]
+    rec = main._question_record(NS(headers={}), NS(question="let's do her", sources="auto"),
+                                {"reading": got, "plan_checks": {"plans": plans}}, "an answer", "answered")
+    assert rec["trace"]["reading"] == got and rec["trace"]["plan"]["plans"] == plans
+    assert "reading" in main.AI_READING
+
+
+def test_the_planner_is_told_who_the_conversations_group_is(monkeypatch):
+    """23 Dec 2026, the pod: "let's do <name>" after a question about one MEP's posts. The planner read the conversation's group as
+    "the MEPs this conversation is about (1 MEPs)", no name: it rebuilt her by her party (2 MEPs) in one run and dropped the
+    question's condition in another. Every group it is handed is named, member by member, up to NAMED_MAX (the panel's too)."""
+    from app.skills import sql_rows
+    from app.skills.complex import skill as tools
+    store = _store()
+    asked = []
+
+    async def complete_json(messages, schema, name="route", model=None, effort=None):
+        asked.append(messages)
+        return {"steps": []}
+    from app import llm
+    monkeypatch.setattr(llm, "complete_json", complete_json)
+    body = SimpleNamespace(known_names={}, filters=SimpleNamespace(member_id=[]))
+    asyncio.run(tools.run_plan("Her posts with more than 300 comments", {"asks": []}, [], store, None, time.perf_counter(),
+                               [("CHAT", ["m1"], "the MEPs this conversation is about")], body))
+    intro = asked[0][1]["content"]
+    assert "CHAT = the MEPs this conversation is about (1 MEPs): Example MEMBER1 (member_id m1)" in intro
+    many = [f"m{i}" for i in range(sql_rows.NAMED_MAX + 1)]
+    store.by_id.update({i: {"name_en": f"Example MEMBER{i}"} for i in many})
+    assert sql_rows.members_text(store, many) is None and sql_rows.members_text(store, many[:2]).count("member_id") == 2

@@ -28,6 +28,7 @@ from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes
 from .route.asks import MATERIAL_WORDS, searched
 from .scope import WITH_RECORD, kind_of
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
+from .skills.post import find as post_find
 from .store import Store
 
 log = logging.getLogger("chatbot")
@@ -115,11 +116,23 @@ def may_use_maia(u):
     return bool(u and set(r.lower() for r in u.get("roles") or []) & config.MAIA_ROLES)
 
 
+class PostTrace(BaseModel):
+    """A post an answer linked, as the panel sends it back with the answer (shared.earlier_posts): its [post n] mark (None: the post
+    the answer was about), the post's platform and id, and what the router reads to tell it from the others."""
+    n: Optional[Union[int, str]] = None   # a source number: 4, or "2.3" in an answer in parts
+    platform: Literal["facebook", "instagram", "x", "youtube", "linkedin", "tiktok"]
+    post_id: str = Field(min_length=1, max_length=200)
+    member: Optional[str] = Field(None, max_length=200)
+    date: Optional[str] = Field(None, max_length=40)
+    words: Optional[str] = Field(None, max_length=400)
+
+
 class Turn(BaseModel):
     role: Literal["user", "assistant"]
     # an answer (the panel keeps 8,000 characters) + the whole list of members under it (~30 characters a member: every MEP is
     # ~22,000) + its source ids. At 30,000 an answer listing every MEP could be refused (3 Dec 2026); this only guards against abuse
     content: str = Field(max_length=100_000)
+    posts: list[PostTrace] = Field([], max_length=300)   # the posts this answer linked (an answer shows at most ~200 sources)
 
 
 class Filters(BaseModel):
@@ -136,6 +149,13 @@ class Filters(BaseModel):
     date_to: Optional[str] = None
 
 
+class PostRef(BaseModel):
+    """One post, as the comments know it (the post deep dive, skills/post): the post a chat is on, or the one a "Dig into this post"
+    button or a picked card names."""
+    platform: Literal["facebook", "instagram", "x", "youtube", "linkedin", "tiktok"]
+    post_id: str = Field(min_length=1, max_length=200)
+
+
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=config.MAX_QUESTION_CHARS)
     sources: Union[Literal["auto"], list[Literal["tobacco", "comment_cards", "comments", "facts", "posts"]]] = "auto"
@@ -150,6 +170,7 @@ class ChatIn(BaseModel):
     cleared_filters: list[Literal["member_id", "party", "ep_group", "member_state", "tobacco_seat", "platform", "sentiment", "tobacco_side",
                                   "strength"]] = []   # cleared since the last question
     focus_choice: Optional[str] = Field(None, max_length=16)   # the answer to "is this still about …?": stay, all, or a member_id
+    post: Optional[PostRef] = None   # the post this chat is on (skills/post): the router reads whether the question still is
 
 
 # ---------------------------------------------------------------- rate limit (per instance, in memory)
@@ -173,7 +194,8 @@ def rate_limit(request: Request, bucket=""):
 # ---------------------------------------------------------------- who sees what the AI made of a question
 # Kept in the question log, sent to admins only. Left out here on the server: a field the page merely doesn't draw would still reach every
 # user's browser. The rest of `meta` is what the panel needs to work (the sources, the list, who the conversation is about).
-AI_READING = ("query_type", "router", "standalone_question", "filters_used", "who", "unclear_names", "scope", "scope_drops", "intent", "topic_stats", "cuts")
+AI_READING = ("query_type", "router", "standalone_question", "filters_used", "who", "unclear_names", "scope", "scope_drops", "intent", "topic_stats", "cuts",
+              "reading")
 TABLE_READING = ("sql", "relevance")
 SOURCE_READING = ("via", "earlier", "on_post")   # where each source came from (prompts.source_origin): admins only
 
@@ -215,8 +237,11 @@ async def prepare(body: ChatIn, trace=None, progress=None):
     # the whole question is read first, always: its reading decides who, and any parts keep it (keep_who). Split before it was read,
     # "which of them should we approach first?" (advice: a strategic question) lost the 14 listed MEPs in every part (s-x05, 2 Dec 2026)
     reading_trace = {} if trace is not None else None
+    # the post the chat is on: the reading is told which, and decides whether this question is still about it (skills/post/find.py)
+    on_post = post_find.load(store, body.post.platform, body.post.post_id, "chat") if body.post else None
     rt = await router.route(question, history, store, body.known_names, body.pending_names, body.focus_members, focus_choice, who_ticked,
-                            body.filters.member_id, body.cleared_filters, trace=reading_trace)
+                            body.filters.member_id, body.cleared_filters, trace=reading_trace,
+                            post_note=post_find.router_note(on_post) if on_post else None)
     if trace is not None:
         trace["population"] = {"router": reading_trace}
     timings["route"] = round((time.perf_counter() - t0) * 1000)
@@ -479,6 +504,8 @@ def covered(ask, res):
         return True   # written from what the other asks found
     if ask["capability"] == "topic_counts":
         return t.get("target") == "topic_mentions" and rows
+    if ask["capability"] == "rows" and t.get("target") == "rows":
+        return True   # the sql tool's rows (skills/sql_rows.py): none found is an answer too, said with its query
     return {"votes": lambda: (t.get("target") == "votes" and rows) or any(m["md"].get("votes") for m in members),
             "comments": lambda: bool({"comment", "comment_card"} & kinds),
             "own_posts": lambda: "post" in kinds,
@@ -707,7 +734,7 @@ async def chat(body: ChatIn, request: Request):
     else:
         text = "".join([d async for d in answer.stream(STATE["store"], msgs, info)])
     cut_off = None if fixed else answer.cut_reason(info, text)
-    text, used = answer.check_citations(text, meta["sources"])
+    text, used = answer.check_citations(text if fixed else answer.check_links(text, meta["sources"]), meta["sources"])
     meta["timings_ms"]["answer"] = round((time.perf_counter() - t1) * 1000)
     meta["timings_ms"]["total"] = round((time.perf_counter() - t0) * 1000)
     t2 = time.perf_counter()
@@ -746,7 +773,10 @@ def _question_record(request, body, meta, answer_text, outcome):
     rec["trace"] = {"origins": dict(collections.Counter(prompts.source_origin(s) for s in srcs)),
                     "sources": [{"n": s.get("n"), "kind": s.get("kind"), "id": s.get("id"), "member": s.get("name_en"),
                                  "from": prompts.source_origin(s)} for s in srcs][:300],
-                    "table": {"description": t.get("description"), "totals": t.get("totals")} if t else None}
+                    "table": {"description": t.get("description"), "totals": t.get("totals")} if t else None,
+                    # a skill's steps as the user saw them, and how its plan was made (complex mode, the post deep dive; 17 Dec 2026)
+                    "steps": meta.get("search_steps"), "plan": meta.get("plan_checks"), "reading": meta.get("reading"),
+                    "post": (meta.get("post") or {}).get("ref"), "post_choices": [c.get("ref") for c in meta.get("post_choices") or []]}
     return rec
 
 
@@ -798,7 +828,7 @@ async def chat_stream(body: ChatIn, request: Request):
     async def events():
         # the search runs while the stream is already open: a question in parts can search for a minute, and a keep-alive every
         # 10 s keeps every proxy on the way from closing a silent connection (nginx: 90 s between reads)
-        # each step of a plan, as it starts and finishes, goes out as a progress event (tools.run, 4 Dec 2026)
+        # each step of a plan, as it starts and finishes, goes out as a progress event (complex mode, skills/complex/skill.run_plan, 4 Dec 2026)
         updates = asyncio.Queue()
         task = asyncio.create_task(prepare(body, trace, updates.put_nowait))
         while True:
@@ -846,7 +876,10 @@ async def chat_stream(body: ChatIn, request: Request):
                 await log_question(request, body, meta, "", "no text from the model")
                 yield sse("error", {"message": cut_off})
                 return
-            written, used = answer.check_citations(written, meta["sources"])
+            linked = written if fixed else answer.check_links(written, meta["sources"])   # links only from the data (answer.check_links)
+            if linked != written:
+                yield sse("replace", {"text": shown_list + linked})
+            written, used = answer.check_citations(linked, meta["sources"])
             t_answer = round((time.perf_counter() - t1) * 1000)
             verification = None
             if not fixed and config.VERIFY:

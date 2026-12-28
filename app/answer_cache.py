@@ -49,8 +49,11 @@ def key(body, version):
     if version is None:
         return None
     question = " ".join(body.question.lower().split()).strip(" ?.!")
-    raw = json.dumps({"q": question, "sources": body.sources, "filters": body.filters.model_dump(), "ignore": sorted(body.ignore),
-                      "member_from": body.member_from, "data": version}, sort_keys=True, default=str)
+    parts = {"q": question, "sources": body.sources, "filters": body.filters.model_dump(), "ignore": sorted(body.ignore),
+             "member_from": body.member_from, "data": version}
+    if getattr(body, "post", None):   # the post a button names: the same words about another post are another question (added only
+        parts["post"] = body.post.model_dump()   # when set, so the answers kept before 17 Dec keep their keys)
+    raw = json.dumps(parts, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

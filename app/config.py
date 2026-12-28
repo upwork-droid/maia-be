@@ -29,7 +29,7 @@ OPENAI_TIMEOUT = float(os.environ.get("OPENAI_TIMEOUT", "50"))          # one st
 # (c-brief-02, 4 Dec: a 50 s wait, then a normal 5 s retry, and every part skipped for lack of time). Cut at 15 s, retried once by
 # its caller (router.route): a stuck reading costs about 16 s, not 50. Calls without a limit here keep OPENAI_TIMEOUT.
 CALL_TIMEOUT_S = {"route": float(os.environ.get("MAIA_ROUTE_TIMEOUT_S", "15")),
-                  # which asks a question's period, platforms and stance belong to (tools.ask_conditions): a small call; on a
+                  # which asks a question's period, platforms and stance belong to (skills/complex/skill.ask_conditions): a small call; on a
                   # cut, every ask takes the question's conditions
                   "ask_conditions": float(os.environ.get("MAIA_ASK_CONDITIONS_TIMEOUT_S", "15"))}
 
@@ -89,7 +89,7 @@ REQUEST_LIMIT_S = float(os.environ.get("MAIA_REQUEST_LIMIT_S", "300"))
 ANSWER_WRITE_S = float(os.environ.get("MAIA_ANSWER_WRITE_S", "120"))
 STEP_MAX_S = float(os.environ.get("MAIA_STEP_MAX_S", "60"))
 PARTS_START_BY_S = float(os.environ.get("PARTS_START_BY_S") or REQUEST_LIMIT_S - ANSWER_WRITE_S - STEP_MAX_S)
-# a question with several asks goes through plan-check-run (app/tools.py) instead of parts: ON (4 Dec 2026, after the complex set
+# a question with several asks goes through plan-check-run (complex mode, app/skills/complex/) instead of parts: ON (4 Dec 2026, after the complex set
 # went 25/30 -> 28/30 with every group right). MAIA_TOOL_LOOP=0 turns it off; parts stay only as the fallback when planning fails
 TOOL_LOOP = os.environ.get("MAIA_TOOL_LOOP", "1") == "1"
 TOPIC_JUDGE_BUDGET_S = float(os.environ.get("TOPIC_JUDGE_BUDGET_S", "30"))   # relevance check time limit (was 25): inside one step (STEP_MAX_S)

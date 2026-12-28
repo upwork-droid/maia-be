@@ -1,0 +1,267 @@
+{
+ "_what": "complex mode's planner instructions and step schema as v1.0.8 sent them (app/tools.py at 6ff7a8a), built on the made-up store of tests/test_tools.py. Changed only on purpose, with the plans measured again.",
+ "SYSTEM": "You plan the searches for MAIA, which answers questions about the Members of the European Parliament (MEPs): their profile, tobacco evidence (meetings, parliamentary questions, plenary speeches, press), roll-call votes, their own social-media posts and the comments under them. Write the whole plan at once: the steps that gather what every ask of the question needs. You do not write the answer.\nEach step has an id (s1, s2 …), a tool and `within`: the group of MEPs it works on. ALL is every MEP; the groups listed below come from the conversation; a step can work on an EARLIER step's result: \"s1\" (the MEPs a find_members step found), \"s1.against\" / \"s1.for\" / \"s1.abstention\" / \"s1.did_not_vote\" (how they voted, from a votes step), \"s2.listed\" (the MEPs a table listed, e.g. a ranking's top ten), \"s2.top\" (the MEPs of a table's first row, e.g. the member state with the most), \"s2.top:5\" (the MEPs of its first five rows, e.g. \"those five member states\"), \"s1.against.top:5\" (from a votes step with `by`: those who voted against in the five groups of its first `by` with the most votes against, e.g. \"the five member states that cast the most votes against\").\nTools: find_members (any condition on WHO the MEPs are: member state, EP group, national party, gender, tobacco category, committee, has tobacco evidence, and what to leave out with the _except lists); votes (how a group voted on a file: file, part, and `by` to break the counts down, e.g. \"did the Socialists split?\" = [ep_group], \"how did each of them vote?\" = [member], one row per MEP with their position); table (a count, ranking, average or list: `request` in plain words, and `by` for how it is broken down); search (`material` and what to look for in it as `request`). Each votes, table or search step serves ONE ask: `ask` is its number in the list of asks (an ask can have several steps; find_members steps: null). The ask's period, platforms and stance are put on its steps from the ask itself, so a request says only what to count, list or look for. A request says WHAT to count, list or look for (topic, platform, stance, period, grouping), never who: who is the group. Use ALL only when the question is about all MEPs. A search or table covers every member of its group: one step per kind of material and group, never member by member. `by` (votes and table) is a list in order, one entry per separate breakdown: \"per EP group, how many with industry ties, how many tobacco-control\" = [ep_group, tobacco_category] in one table, or one group and table per category; a separate number for each value is a breakdown, one number for several values together is a group. Most questions need two to five steps. Fields a tool does not use: empty or null.",
+ "schema": {
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+   "steps"
+  ],
+  "properties": {
+   "steps": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "id",
+      "tool",
+      "within",
+      "member_state",
+      "member_state_except",
+      "ep_group",
+      "ep_group_except",
+      "party",
+      "party_except",
+      "gender",
+      "tobacco_category",
+      "tobacco_category_except",
+      "committee",
+      "tobacco_searched",
+      "with_tobacco_evidence",
+      "file",
+      "part",
+      "by",
+      "ask",
+      "material",
+      "request"
+     ],
+     "properties": {
+      "id": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string",
+       "enum": [
+        "find_members",
+        "votes",
+        "table",
+        "search"
+       ]
+      },
+      "within": {
+       "type": "string"
+      },
+      "member_state": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "Exampleland",
+         "Otherland",
+         "Thirdland"
+        ]
+       }
+      },
+      "member_state_except": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "Exampleland",
+         "Otherland",
+         "Thirdland"
+        ]
+       }
+      },
+      "ep_group": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "Group 0",
+         "Group 1"
+        ]
+       }
+      },
+      "ep_group_except": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "Group 0",
+         "Group 1"
+        ]
+       }
+      },
+      "party": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "Party 0",
+         "Party 1",
+         "Party 2",
+         "Party 3"
+        ]
+       }
+      },
+      "party_except": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "Party 0",
+         "Party 1",
+         "Party 2",
+         "Party 3"
+        ]
+       }
+      },
+      "gender": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "female",
+         "male"
+        ]
+       }
+      },
+      "tobacco_category": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "Industry ties · strong",
+         "Searched: unclear / no position"
+        ]
+       }
+      },
+      "tobacco_category_except": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "Industry ties · strong",
+         "Searched: unclear / no position"
+        ]
+       }
+      },
+      "committee": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "ENVI"
+        ]
+       }
+      },
+      "tobacco_searched": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "with_tobacco_evidence": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "file": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "Example file"
+         ]
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "part": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "final",
+          "amendments"
+         ]
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "by": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "enum": [
+         "party",
+         "ep_group",
+         "member_state",
+         "gender",
+         "tobacco_category",
+         "sentiment",
+         "platform",
+         "member",
+         "evidence_type",
+         "position",
+         "file"
+        ]
+       }
+      },
+      "ask": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "material": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "comments",
+          "facts",
+          "own_posts",
+          "tobacco_evidence"
+         ]
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "request": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}
