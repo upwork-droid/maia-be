@@ -96,6 +96,35 @@ def test_a_linkedin_post_is_loaded_with_its_record_and_words(st, db):
     assert (p.listed, p.text, p.stored, p.has_record) == (listed, words, stored, True)
 
 
+def test_a_facebook_reel_has_its_comments_whichever_of_its_two_ids_finds_it(st, db):
+    """(28 Dec 2026: the posts table has the page's post id, the comments the reel's number: the deep dive said MAIA held none.)"""
+    got = db("SELECT s.post_id, r.id, s.url, s.comments, (SELECT count(*) FROM public.comments c WHERE c.platform = 'facebook' AND "
+             "c.post_id = r.id) FROM public.posts s, LATERAL (SELECT substring(s.url from '/reel/([0-9]+)') AS id) r WHERE "
+             "s.platform = 'facebook' AND r.id <> s.post_id ORDER BY 5 DESC, 1 LIMIT 5")
+    assert got and all(n for *_, n in got), "no reel with comments in the test data"
+    for record, reel, url, listed, n in got:
+        for link in (url, url + "?mibextid=abc", f"https://www.facebook.com/watch?v={reel}"):
+            assert [(p, i) for p, i, _ in find.lookup(st, link)[0]] == [("facebook", reel)], link
+        for pid in (record, reel):   # (a source and the post search carry the record's id, the comments the reel's)
+            p = find.load(st, "facebook", pid, "id")
+            assert (p.post_id, p.url, p.listed, p.stored, p.has_record) == (reel, url, listed, n, True)
+        assert {r[0] for r in db("SELECT DISTINCT post_url FROM api.comments_search WHERE platform_key = 'facebook' AND post_id = %s",
+                                 [reel])} == {url}, "its comments link to it"
+
+
+def test_facebook_comments_find_their_post(db):
+    """The whole sample: a comment without a post is the exception, for each MEP whose posts are a full delivery (one test MEP's posts
+    table holds a dozen posts for hundreds with comments: no id can match those)."""
+    held, lost = db("WITH full_ AS (SELECT s.mep_id FROM public.posts s WHERE s.platform = 'facebook' GROUP BY 1 HAVING count(*) >= "
+                    "(SELECT count(DISTINCT c.post_id) FROM public.comments c WHERE c.platform = 'facebook' AND c.mep_id = s.mep_id)) "
+                    "SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM public.posts s WHERE s.platform = c.platform AND "
+                    "api.comments_post_id(s.platform, s.post_id, s.url) = c.post_id)) FROM public.comments c WHERE c.platform = 'facebook' "
+                    "AND c.mep_id IN (SELECT mep_id FROM full_)")[0]
+    assert held and lost < held / 100, f"{lost} of {held} Facebook comments have no post"
+    assert not db("SELECT 1 FROM public.posts GROUP BY platform, api.comments_post_id(platform, post_id, url) HAVING count(*) > 1"), \
+        "one id names one post"
+
+
 # ---------------------------------------------------------------- the summary: every number from its own SQL
 def test_the_summary_counts_reception_as_the_dashboard_does(st, db, big):
     pl, pid, n = big

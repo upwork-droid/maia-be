@@ -438,8 +438,8 @@ def _anchored(store, rows, anchor, on_post=None):
         tobacco_posts = {}
         for j in range(0, len(posts), 1000):
             part = posts[j:j + 1000]
-            got = store.q("SELECT p.platform_key, p.post_id, p.document, p.text_original FROM platform_posts_search p "
-                          "JOIN unnest(?::text[], ?::text[]) AS k(pk, pid) ON p.platform_key = k.pk AND p.post_id = k.pid",
+            got = store.q("SELECT p.platform_key, p.comments_post_id AS post_id, p.document, p.text_original FROM platform_posts_search p "
+                          "JOIN unnest(?::text[], ?::text[]) AS k(pk, pid) ON p.platform_key = k.pk AND p.comments_post_id = k.pid",
                           [[x[0] for x in part], [x[1] for x in part]])
             tobacco_posts.update({(r["platform_key"], r["post_id"]): (r["document"] or "")[:400] for r in got
                                   if anchor.search(r["document"] or "") or anchor.search(r["text_original"] or "")})

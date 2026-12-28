@@ -44,7 +44,7 @@ MEANING_MAX = 5     # searches by meaning in one query (near_m1 … near_m5)
 NEAR_DEFAULT = 1000  # how many of the closest a search by meaning reads, unless the planner asks for more (said in the answer)
 NEAR_MAX = 5000      # (the most it may ask for: the rows are handed to the query as arrays)
 VIEWS = ("members", "posts", "comments", "themes")
-HIDDEN = {"tsv", "embedding"}   # columns never handed to the answer (vectors, word roots)
+HIDDEN = {"tsv", "embedding", "record_id"}   # columns never handed to the answer (vectors, word roots, a post's key in its table)
 
 DESCRIPTION = (
     "sql (one PostgreSQL SELECT as `query`, over ALL of MAIA's data: every post and every comment it holds, not a sample. Views: "
@@ -172,10 +172,11 @@ def prepare(query, views, near=None):
 
 
 # a near_mN table: the vector search hands back each item's key and distance; the rows themselves are read from the view by that
-# key (its primary key: comments (mep_id, platform, comment_key), maia-db 025; platform_posts (platform, post_id)), so a near table
+# key (its primary key: comments (mep_id, platform, comment_key), maia-db 025; platform_posts (platform, post_id), record_id
+# in the view, whose post_id is the comments' id, 026), so a near table
 # has every column of the view, whatever the query selects (post-17: text_original, missing from a table of chosen columns, 21 Dec)
 NEAR_KEYS = {"comments": [("member_id", "int"), ("platform", "text"), ("comment_key", "text"), ("distance", "float8")],
-             "posts": [("platform", "text"), ("post_id", "text"), ("distance", "float8")]}
+             "posts": [("platform", "text"), ("record_id", "text"), ("distance", "float8")]}
 
 
 def near_where(store, item, f, ids):
@@ -184,7 +185,7 @@ def near_where(store, item, f, ids):
     nothing to search (the search's members are all outside the panel's or the group's)."""
     members = ids
     if item["post_id"] and not item["member_ids"]:   # (one post's: its MEP too, so the store knows the set is narrow)
-        got = store.pool.rows("SELECT mep_id FROM public.platform_posts WHERE post_id = %s"
+        got = store.pool.rows("SELECT mep_id FROM public.platform_posts WHERE api.comments_post_id(platform, post_id, url) = %s"
                               + (" AND platform = %s" if item["platform"] else ""),
                               [str(item["post_id"])] + ([_key(item["platform"])] if item["platform"] else []))
         item = {**item, "member_ids": sorted({r["mep_id"] for r in got}) or None}
@@ -198,7 +199,8 @@ def near_where(store, item, f, ids):
     if item["platform"]:
         parts.append({"platform_key": {"$eq": _key(item["platform"])}})
     if item["post_id"]:
-        parts.append({"post_id": {"$eq": str(item["post_id"])}})
+        # (the query's post_id is the comments' id, as in both views; the posts' search has it under its own name)
+        parts.append({"post_id" if item["of"] == "comments" else "comments_post_id": {"$eq": str(item["post_id"])}})
     return {} if not parts else parts[0] if len(parts) == 1 else {"$and": parts}
 
 
@@ -280,9 +282,10 @@ def post_cards(store, refs):
     if not refs:
         return []
     got = store.pool.rows(
-        "SELECT p.platform, p.post_id, p.mep_id, m.name, to_char(p.posted_at, 'YYYY-MM-DD') AS date, p.url, p.text_en "
+        "SELECT p.platform, r.post_id, p.mep_id, m.name, to_char(p.posted_at, 'YYYY-MM-DD') AS date, p.url, p.text_en "
         "FROM public.platform_posts p JOIN public.members m USING (mep_id) "
-        "JOIN unnest(%s::text[], %s::text[]) AS r(platform, post_id) ON r.platform = p.platform AND r.post_id = p.post_id",
+        "JOIN unnest(%s::text[], %s::text[]) AS r(platform, post_id) ON r.platform = p.platform "
+        "AND r.post_id = api.comments_post_id(p.platform, p.post_id, p.url)",
         [[r[0] for r in refs], [r[1] for r in refs]])
     by = {(r["platform"], r["post_id"]): r for r in got}
     out = []

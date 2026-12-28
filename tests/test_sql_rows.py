@@ -65,11 +65,11 @@ def test_only_the_views_a_query_names_are_narrowed_and_its_signs_are_kept():
     near = {"near_m1": sql_rows.near_table(1, "posts", [["x", "9", 0.2]])}
     sql, params = sql_rows.prepare("SELECT post_id FROM posts WHERE text_en ILIKE '%fuel%' UNION SELECT post_id FROM near_m1", views, near)
     assert sql.startswith("WITH posts AS NOT MATERIALIZED (SELECT * FROM ask.posts WHERE member_id = ANY(%(scope_members)s::int[])), "
-                          "near_m1 AS (SELECT v.*, n.distance FROM unnest(%(near1_platform)s::text[], %(near1_post_id)s::text[], "
-                          "%(near1_distance)s::float8[]) AS n(platform, post_id, distance) JOIN ask.posts v ON v.platform = n.platform "
-                          "AND v.post_id = n.post_id)")
+                          "near_m1 AS (SELECT v.*, n.distance FROM unnest(%(near1_platform)s::text[], %(near1_record_id)s::text[], "
+                          "%(near1_distance)s::float8[]) AS n(platform, record_id, distance) JOIN ask.posts v ON v.platform = n.platform "
+                          "AND v.record_id = n.record_id)")
     assert "'%%fuel%%'" in sql and "ask.comments" not in sql
-    assert params["scope_members"] == [1] and params["near1_post_id"] == ["9"] and params["near1_distance"] == [0.2]
+    assert params["scope_members"] == [1] and params["near1_record_id"] == ["9"] and params["near1_distance"] == [0.2]
     sql, _ = sql_rows.prepare("WITH RECURSIVE r AS (SELECT 1) SELECT * FROM r, comments", views)
     assert sql.startswith("WITH RECURSIVE comments AS NOT MATERIALIZED (SELECT * FROM ask.comments WHERE ") and ", r AS (SELECT 1)" in sql
     assert sql_rows.prepare("SELECT 1", {}) == ("SELECT 1", {})
@@ -158,7 +158,8 @@ def test_a_words_query_finds_every_post_and_links_each(st, db, busy):
                                            f"tsv @@ websearch_to_tsquery('english', '{word}') ORDER BY posted_at DESC", None, {}))
     assert (done["total"] or 0) == n or (n <= sql_rows.ROWS and done["rows"] == n), "every post the words find, counted"
     assert done["rows"] == min(n, sql_rows.ROWS) and len(got["table"]["rows"]) == done["rows"]
-    urls = dict(((p, i), u) for p, i, u in db("SELECT platform, post_id, url FROM public.platform_posts WHERE mep_id = %s", [mid]))
+    urls = dict(((p, i), u) for p, i, u in db("SELECT platform, api.comments_post_id(platform, post_id, url), url "
+                                              "FROM public.platform_posts WHERE mep_id = %s", [mid]))
     assert len(got["passages"]) == done["rows"], "each post a row names is a card"
     assert all(c["md"]["post_url"] == urls[(c["md"]["platform_key"], c["md"]["post_id"])] for c in got["passages"])
     assert f"{n:,} rows in all" in got["table"]["description"] and "member" not in got["table"]["columns"]
@@ -238,13 +239,30 @@ def test_a_search_by_meaning_over_all_comments_reads_the_closest(st, db):
 
 def test_a_search_by_meaning_of_posts_joins_the_posts(st, db, busy):
     mid = busy[0]
-    want = [(p, i) for p, i in db("SELECT platform, post_id FROM public.platform_posts WHERE mep_id = %s AND embedding IS NOT NULL "
+    want = [(p, i) for p, i in db("SELECT platform, api.comments_post_id(platform, post_id, url) FROM public.platform_posts WHERE mep_id = %s AND embedding IS NOT NULL "
                                   "ORDER BY embedding <=> %s::halfvec(1024), post_id LIMIT 5", [mid, STUB])]
     got, done = run(sql_rows.run_query(st, "SELECT n.platform, n.post_id, p.url FROM near_m1 n JOIN posts p ON p.platform = n.platform "
                                            "AND p.post_id = n.post_id ORDER BY n.distance",
                                        [{"phrase": "fuel prices", "of": "posts", "member_ids": [mid], "closest": 5}], {}))
     assert [(r["platform"], r["post_id"]) for r in got["table"]["rows"]] == want
     assert len(got["passages"]) == len(want), "each post linked"
+
+
+def test_the_join_to_posts_finds_a_reels_comments_and_links_it(st, db):
+    """(28 Dec 2026: posts and comments have different numbers for a Facebook reel, so the planner's join found none.)"""
+    reel, url, n = db("SELECT r.id, r.url, (SELECT count(*) FROM public.comments c WHERE c.platform = 'facebook' AND c.post_id = r.id) "
+                      "FROM (SELECT substring(url from '/reel/([0-9]+)') AS id, url FROM public.platform_posts WHERE platform = "
+                      "'facebook') r WHERE r.id IS NOT NULL ORDER BY 3 DESC, 1 LIMIT 1")[0]
+    assert n, "no reel with comments in the test data"
+    got, _ = run(sql_rows.run_query(st, "SELECT p.platform, p.post_id, count(*) AS n FROM posts p JOIN comments c ON c.member_id = "
+                                        "p.member_id AND c.platform = p.platform AND c.post_id = p.post_id WHERE p.post_id = "
+                                        f"'{reel}' GROUP BY 1, 2", [], {}))
+    assert [(r["post_id"], r["n"]) for r in got["table"]["rows"]] == [(reel, n)]
+    assert [c["md"]["post_url"] for c in got["passages"]] == [url], "the reel is linked"
+    # one post's posts by meaning: the same id
+    got, _ = run(sql_rows.run_query(st, "SELECT platform, post_id FROM near_m1", [{"phrase": "x", "of": "posts", "platform": "facebook",
+                                                                                 "post_id": reel}], {}))
+    assert [r["post_id"] for r in got["table"]["rows"]] == [reel]
 
 
 def test_a_runaway_query_is_stopped_and_said(st, db, monkeypatch):

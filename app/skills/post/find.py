@@ -25,7 +25,7 @@ CANDIDATES = 5     # posts shown to choose from
 @dataclasses.dataclass
 class Post:
     platform: str               # the platform key: x, facebook, instagram, tiktok, youtube, linkedin
-    post_id: str                # as the comments know it (LinkedIn: the bare activity number)
+    post_id: str                # as the comments know it (maia-db 026, api.comments_post_id: a Facebook reel's own number, LinkedIn's bare one)
     member_id: str
     name: str
     url: str = None
@@ -62,25 +62,26 @@ def lookup(store, link):
 
 
 def load(store, platform, post_id, how):
-    """The post with what the answer and the panel show of it; None when MAIA holds neither the post nor any comment under it."""
-    rec = store.q("SELECT mep_id::text AS member_id, url, to_char(posted_at, 'YYYY-MM-DD') AS date, comments FROM public.posts "
-                  "WHERE platform = ? AND post_id = ?", [platform, _record_id(platform, post_id)])
+    """The post with what the answer and the panel show of it; None when MAIA holds neither the post nor any comment under it.
+    post_id: either of a post's two ids (a source and the search carry the posts table's, a link and the comments the other): from
+    here on it is the comments' (28 Dec 2026: no Facebook reel had its comments)."""
+    rec = store.q("SELECT mep_id::text AS member_id, url, to_char(posted_at, 'YYYY-MM-DD') AS date, comments, "
+                  "api.comments_post_id(platform, post_id, url) AS comments_post_id FROM public.posts "
+                  "WHERE platform = ? AND (post_id = ? OR api.comments_post_id(platform, post_id, url) = ?)", [platform, post_id, post_id])
+    if rec:
+        post_id = rec[0]["comments_post_id"]
     stored = store.q("SELECT count(*) AS n, min(member_id) AS member_id, min(comment_date) AS first FROM api.post_comments "
                      "WHERE platform_key = ? AND post_id = ?", [platform, post_id])[0]
     if not rec and not stored["n"]:
         return None
     member_id = rec[0]["member_id"] if rec else stored["member_id"]
-    own = store.q("SELECT text_en FROM public.platform_posts WHERE platform = ? AND post_id = ?", [platform, post_id])
+    own = store.q("SELECT text_en FROM public.platform_posts WHERE platform = ? AND api.comments_post_id(platform, post_id, url) = ?",
+                  [platform, post_id])
     m = store.by_id.get(str(member_id)) or {}
     url = rec[0]["url"] if rec else (store.q("SELECT api.post_link(?, ?) AS url", [platform, post_id])[0]["url"])
     return Post(platform=platform, post_id=post_id, member_id=str(member_id), name=m.get("name_en") or f"MEP {member_id}", url=url,
                 date=rec[0]["date"] if rec else None, listed=rec[0]["comments"] if rec else None, stored=stored["n"],
                 text=(own[0]["text_en"] if own else None), has_record=bool(rec), how=how)
-
-
-def _record_id(platform, post_id):
-    """public.posts keeps LinkedIn's urn; the comments and platform_posts its bare activity number (as api.post_link, maia-db 017)."""
-    return f"urn:li:activity:{post_id}" if platform == "linkedin" and not str(post_id).startswith("urn:") else post_id
 
 
 async def candidates(store, rt, ticked=()):
@@ -97,7 +98,7 @@ async def candidates(store, rt, ticked=()):
     out = []
     for h in hits:
         key, _, pid = h["id"].partition(":")
-        p = load(store, key, pid.removeprefix("urn:li:activity:"), "chosen")
+        p = load(store, key, pid, "chosen")
         if p and p.ref() not in [x.ref() for x in out]:
             out.append(p)
         if len(out) == CANDIDATES:
