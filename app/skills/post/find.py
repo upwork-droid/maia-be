@@ -56,7 +56,9 @@ def links(question, rt):
 
 def lookup(store, link):
     """-> ([(platform, post_id, how)], why): the posts a link names, or why none (share_link, not_found, unread)."""
-    rows = store.q("SELECT platform, post_id, how FROM api.post_lookup(?)", [link])
+    rows = store.q("SELECT platform, post_id, member_id, how FROM api.post_lookup(?)", [link])
+    if rows and rows[0]["member_id"] and not any(str(r["member_id"]) in store.by_id for r in rows if r["member_id"]):
+        return [], "other_role"   # (it reads every post MAIA holds; this question is about one role's: roles.py)
     found = [(r["platform"], r["post_id"], r["how"]) for r in rows if r["post_id"]]
     return found, (None if found else (rows[0]["how"] if rows else "unread"))
 
@@ -75,6 +77,8 @@ def load(store, platform, post_id, how):
     if not rec and not stored["n"]:
         return None
     member_id = rec[0]["member_id"] if rec else stored["member_id"]
+    if str(member_id) not in store.by_id:   # someone of the other role (roles.py)
+        return None
     own = store.q("SELECT text_en FROM public.platform_posts WHERE platform = ? AND api.comments_post_id(platform, post_id, url) = ?",
                   [platform, post_id])
     m = store.by_id.get(str(member_id)) or {}
@@ -125,4 +129,6 @@ WHY = {"share_link": "This is a Facebook share link (Share > Copy link), which d
                      "the link from the browser's address bar.",
        "not_found": "MAIA doesn't hold the post this link points to (it holds the posts and comments of the MEPs' pages it "
                     "collected).",
+       "other_role": "MAIA holds this post, but it isn't by one of the people this question is about: change Who (MEPs or Commissioners) "
+                     "under Filters and ask again.",
        "unread": "This link isn't one MAIA can read as a post on Facebook, Instagram, X, YouTube, LinkedIn or TikTok."}

@@ -39,7 +39,7 @@ def _store():
         if "tobacco_evidence_items" in sql:
             return [{"member_id": f"m{i}"} for i in range(9)]
         return []
-    return SimpleNamespace(members=members, by_id={m["member_id"]: m for m in members},
+    return SimpleNamespace(role="mep", members=members, by_id={m["member_id"]: m for m in members},
                            enums={"party": sorted({m["party"] for m in members}), "ep_group": ["Group 0", "Group 1"],
                                   "member_state": STATES, "gender": ["female", "male"],
                                   "tobacco_seat": sorted({m["tobacco_seat"] for m in members})},
@@ -759,7 +759,7 @@ def test_the_question_log_keeps_what_the_router_read():
                             "who_from": "conversation", "uses_previous": True, "answerable": True}]
     assert "date_from" not in got and "platform" not in got, "only the conditions it found"
     plans = [[{"id": "s1", "tool": "sql", "query": "SELECT 1"}]]
-    rec = main._question_record(NS(headers={}), NS(question="let's do her", sources="auto"),
+    rec = main._question_record(NS(headers={}), NS(question="let's do her", sources="auto", filters=main.Filters()),
                                 {"reading": got, "plan_checks": {"plans": plans}}, "an answer", "answered")
     assert rec["trace"]["reading"] == got and rec["trace"]["plan"]["plans"] == plans
     assert "reading" in main.AI_READING

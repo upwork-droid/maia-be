@@ -199,3 +199,7 @@ def post_labels(posts):
 def find_earlier_post(history, label):
     """The post a label names (the router's earlier_post), from the conversation's own list; None when there is no such label."""
     return next((p for p in earlier_posts(history) if p["label"] == label), None)
+
+# the member measures counted on their own posts and the comments there, over the data's dates (retriever: the dates said with them;
+# route/material.final: no kind-of-point filter beside them)
+ACTIVITY = {"posts", "reactions", "comments_total", "comments", "pct_critical", "pct_supportive"}

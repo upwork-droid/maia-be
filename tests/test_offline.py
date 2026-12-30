@@ -216,7 +216,7 @@ def test_health_and_filters(c, st):
     h = c.get("/api/health").json()
     # the counts are Postgres's estimates (instant; an exact count of 12M comments took 25 s per page load, 1 Dec 2026)
     near = lambda est, table: abs(est - st.q(f"SELECT count(*) AS n FROM {table}")[0]["n"]) <= 5   # noqa: E731  (the tables' rows)
-    assert h["ok"] and near(h["cards"], "cards") and near(h["comments"], "comments") and h["comments"] > 0
+    assert h["ok"] and near(h["cards"], "public.cards") and near(h["comments"], "public.comments") and h["comments"] > 0
     f = c.get("/api/filters").json()
     assert len(f["members"]) == len(st.members) and sum(m["has_comments"] for m in f["members"]) == sum(bool(m["analysis_id"]) for m in st.members)
     assert f["platforms"] == ["Facebook", "Instagram", "X", "YouTube", "LinkedIn", "TikTok"] and f["member_states"] and f["ep_groups"]
@@ -368,38 +368,38 @@ def test_names(st, name):
 def test_shared_surname_asks():
     """Two MEPs with one surname: the surname alone asks which one, the full name decides."""
     with psycopg.connect(ADMIN, autocommit=True) as conn:
-        conn.execute("INSERT INTO members (mep_id, name, member_state) VALUES (999001, 'Testa AALTOLA', 'FI')")
+        conn.execute("INSERT INTO members (mep_id, name, member_state) VALUES (899001, 'Testa AALTOLA', 'FI')")
     try:
         s = ST.Store()
         found, unclear = s.resolve_map(["Aaltola"])
-        assert not found and set(unclear["Aaltola"]) == {AALTOLA, "999001"}
+        assert not found and set(unclear["Aaltola"]) == {AALTOLA, "899001"}
         found, _ = s.resolve_map(["Testa Aaltola"])
-        assert found["Testa Aaltola"] == "999001"
+        assert found["Testa Aaltola"] == "899001"
     finally:
         with psycopg.connect(ADMIN, autocommit=True) as conn:
-            conn.execute("DELETE FROM members WHERE mep_id = 999001")
+            conn.execute("DELETE FROM members WHERE mep_id = 899001")
 
 
 def test_a_name_written_shorter_than_the_data():
     """A surname of several words written with the first name and one or some of its words, and a two-word first name by its
     first: that member, not "which member?" with one candidate (16 Dec 2026: "Jaume Asens" for a member with a two-word surname).
     When the short form fits two members, it still asks."""
-    made_up = [(999011, "Erika MUSTERA FRAULEIN", "ES"), (999012, "Pedro DE LA BEISPIELO VERA", "ES"),
-               (999013, "Juana Maria EJEMPLARIA", "ES"), (999014, "Tomas BEISPIELO", "ES"), (999015, "Tomas BEISPIELO RUIZA", "ES")]
+    made_up = [(899011, "Erika MUSTERA FRAULEIN", "ES"), (899012, "Pedro DE LA BEISPIELO VERA", "ES"),
+               (899013, "Juana Maria EJEMPLARIA", "ES"), (899014, "Tomas BEISPIELO", "ES"), (899015, "Tomas BEISPIELO RUIZA", "ES")]
     with psycopg.connect(ADMIN, autocommit=True) as conn:
         for mep, name, ms in made_up:
             conn.execute("INSERT INTO members (mep_id, name, member_state) VALUES (%s, %s, %s)", (mep, name, ms))
     try:
         s = ST.Store()
-        for written, mep in (("Erika Mustera", "999011"), ("Erika Fraulein", "999011"), ("Pedro de la Beispielo", "999012"),
-                             ("Pedro Beispielo", "999012"), ("Juana Ejemplaria", "999013"), ("Tomas Beispielo Ruiza", "999015")):
+        for written, mep in (("Erika Mustera", "899011"), ("Erika Fraulein", "899011"), ("Pedro de la Beispielo", "899012"),
+                             ("Pedro Beispielo", "899012"), ("Juana Ejemplaria", "899013"), ("Tomas Beispielo Ruiza", "899015")):
             found, unclear = s.resolve_map([written])
             assert found.get(written) == mep and not unclear, (written, found, unclear)
         found, unclear = s.resolve_map(["Tomas Beispielo"])   # the full name of one, the short form of the other
-        assert not found and set(unclear["Tomas Beispielo"]) == {"999014", "999015"}
+        assert not found and set(unclear["Tomas Beispielo"]) == {"899014", "899015"}
     finally:
         with psycopg.connect(ADMIN, autocommit=True) as conn:
-            conn.execute("DELETE FROM members WHERE mep_id BETWEEN 999011 AND 999015")
+            conn.execute("DELETE FROM members WHERE mep_id BETWEEN 899011 AND 899015")
 
 
 def test_committee_lookup(ask, st):

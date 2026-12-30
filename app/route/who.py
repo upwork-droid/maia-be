@@ -142,11 +142,20 @@ def decide_who(store, question, out, found, ambiguous, who_ids, listed, focus, c
     return [], None, False
 
 
+def group_names(store):
+    """The political groups as THIS store's people carry them, with what people call them (the country file's aliases): an MEP's is
+    "Renew Europe", a Commissioner's "Renew". By the country file's names alone, "which S&D Commissioners …" was read right, then
+    changed to the Parliament's long name, which no Commissioner has, and answered "there are none" (30 Dec 2026). A group nobody
+    here belongs to keeps its name and counts 0."""
+    held = store.enums["ep_group"]
+    return {next((v for v in held if v == g or v.lower() in al), g): al for g, al in C["parties"]["aliases"].items()}
+
+
 def _describes(store, mid, text):
     """Does the reply describe this member: their EP group (its aliases in the country file, singular too: "socialist"), their
     national party or their member state (its name or adjective)?"""
     m = store.by_id[mid]
-    words = [a for a in C["parties"]["aliases"].get(m.get("ep_group") or "", [])] + [m.get("party") or "", m.get("member_state_name") or ""]
+    words = [a for a in group_names(store).get(m.get("ep_group") or "", [])] + [m.get("party") or "", m.get("member_state_name") or ""]
     words += [adj for adj, state in STATE_ADJ.items() if state == m.get("member_state_name")]
     words += [w[:-1] for w in words if w.endswith("s") and len(w) > 4]
     return any(w and re.search(r"(?<!\w)" + re.escape(w.lower()) + r"(?!\w)", text) for w in words)
@@ -158,7 +167,7 @@ def who_words(store, question):
     t = (question or "").lower()
     hit = lambda w: bool(w) and re.search(r"(?<!\w)" + re.escape(w.lower()) + r"(?!\w)", t)   # noqa: E731
     out = {}
-    groups = [g for g, al in C["parties"]["aliases"].items() if any(hit(a) or (a.endswith("s") and len(a) > 4 and hit(a[:-1])) for a in al)]
+    groups = [g for g, al in group_names(store).items() if any(hit(a) or (a.endswith("s") and len(a) > 4 and hit(a[:-1])) for a in al)]
     parties = [p for p in store.enums["party"] if len(p) >= 3 and hit(p)]
     states = [st for st in store.enums["member_state"] if hit(st)] + [st for adj, st in STATE_ADJ.items() if hit(adj)]
     for k, v in (("ep_group", groups), ("party", parties), ("member_state", states)):
@@ -197,12 +206,31 @@ def history_reference(question):
 
 # ---------------------------------------------------------------- the stage's steps (router.STEPS), in the order route() runs them
 
+NO_COMMITTEES = "no committee memberships held"   # marks a committee asked of people the data holds no committees for (answer.py says it)
+PEOPLE_WORDS = {name_key(w) for w in ("MEP", "MEPs", "Commissioner", "Commissioners", "one", "ones")}
+
+
+def _description(store, name):
+    """A "name" that only describes: every word is a group, a country or a word for these people ("the Italian Commissioner") -> what it
+    describes ({field: values}), else {}. One word more and it may be a person nobody here is, which is said, never guessed."""
+    if store.names.mentions(name):
+        return {}
+    rest = [w for w in WORDS.findall(name) if name_key(w) not in CONTEXT_WORDS | PEOPLE_WORDS and not who_words(store, w)]
+    return {} if rest else who_words(store, name)
+
+
 def named(r):
     """The names and groups the reading wrote, checked against the question's own words before anything reads them."""
     out, question, store = Fields("who", r.out), r.question, r.store
     # a pronoun or a question word is never a name: "which of her Facebook posts …" came back with member_names ["her"] and the
     # reply "I couldn't find a member called 'her'" (h-e02, 27 Nov)
     out["member_names"] = [n for n in out.get("member_names") or [] if name_key(clean_name(n)) not in CONTEXT_WORDS | PRONOUNS]
+    for n in list(out["member_names"]):
+        said = _description(store, n)
+        if said:   # "couldn't find a member called 'the Italian Commissioner'" (30 Dec 2026): the group or country it says, as a filter
+            out["member_names"] = [x for x in out["member_names"] if x != n]
+            for k, v in said.items():
+                out[k] = out.get(k) or v
     if r.who_from == "rest":
         # "do the same for the other Lega MEPs with strong ties": who it is comes from the group the question names (its words matched
         # against the data's values), never from a name the router copied from the conversation (it stayed on that member, 28 Nov)
@@ -404,6 +432,8 @@ def resolve(r):
         out["who"] = out["who"] + [{"descriptor": f"evidence type: {', '.join(kws)}", "sql": "SELECT DISTINCT evidence_type FROM evidence  -- matched by words",
                                     "params": kws, "members": out["evidence_types"] or ["(no such evidence type)"]}]
     for label in unmatched:
+        if out.get("committees") and not store.committee_names and label.startswith("committee"):
+            label = NO_COMMITTEES   # nobody was looked for: "no member matches committee ENVI" read as a fact about them
         ambiguous[f"[{label}]"] = []   # a description that matches nobody: say so instead of searching everyone
     # guesses, for the single decision below: words that might be a person, which can only ever lead to a question
     guesses = []

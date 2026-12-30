@@ -2,7 +2,7 @@
 Moved from app/router.py (1 Dec 2026, router refactor phase 2)."""
 import re
 
-from ..shared import earlier_posts, earlier_source_ids
+from ..shared import ACTIVITY, earlier_posts, earlier_source_ids
 from .patterns import COMMENTER_POINTS, DEFAULT_SOURCES, TOBACCO_WORDS, TOPIC_FAMILIES
 from .reading import OWNER, Fields
 
@@ -20,17 +20,23 @@ def expand_families(kws):
     return out
 
 
-def specific_keywords(kws):
+def specific_keywords(kws, question="", counted=False):
     """Drop an ENGLISH keyword that is only a part of another, more specific one: "fire" next to "forest fire" would match every
     "fire" (the translation turns cheers, idioms and "fire them" into "fire"), "capital" next to "second capital" every capital.
     Japanese terms are kept even when broad (火災 next to 林野火災): the Japanese original doesn't merge senses like the translation,
     and the relevance check removes the rest. Decided from the list itself, not the wording.
     Only a SINGLE word goes: a phrase of two or more words is already specific, and it is the core phrase the prompt asks for
     ("Green Deal" next to "European Green Deal policy", "heated tobacco" next to "heated tobacco products"). Dropping it left a
-    topic count of the Green Deal with 4 comments in 7 million (1 Dec 2026)."""
+    topic count of the Green Deal with 4 comments in 7 million (1 Dec 2026).
+    A name the question asks about stays ("Gaza" next to "Gaza war": written with a capital by the reading, it has no everyday sense).
+    counted: a topic COUNT keeps every word the reading gave: it is told to give no word with other senses, and a count without the
+    topic's own word is wrong by far ("Gaza" dropped: 57 comments of 1,100; "migration" too; 30 Dec 2026)."""
+    if counted:
+        return kws
+    asked = question.lower()
     low = [k.lower() for k in kws]
     return [k for k, lk in zip(kws, low)
-            if len(lk.split()) > 1
+            if len(lk.split()) > 1 or (k[:1].isupper() and lk in asked)
             or not (re.search(r"[a-z]", lk) and any(lk != o and re.search(r"(?<![a-z])" + re.escape(lk) + r"(?![a-z])", o) for o in low))]
 
 
@@ -53,8 +59,10 @@ def reading(r):
     if isinstance(request, dict):
         out.update({k: v for k, v in request.items() if OWNER.get(k) == "material" and k != "material_request"})
     out["about_tobacco"] = out.get("about_tobacco") is True
+    out_asks = r.out.get("asks") or []
     out["topic_keywords"] = expand_families(specific_keywords([k.strip() for k in out.get("topic_keywords") or []
-                                                                if isinstance(k, str) and len(k.strip()) >= 2][:15]))
+                                                                if isinstance(k, str) and len(k.strip()) >= 2][:15], question,
+                                                               any(isinstance(a, dict) and a.get("capability") == "topic_counts" for a in out_asks)))
     if set(out.get("point_type") or []) == {"evidence"}:
         # a member's tobacco evidence includes their plenary speech records (the dashboard lists them with the rest): "evidence" alone
         # dropped them in 5 of 30 dashboard questions (KAI, 19 Nov)
@@ -174,6 +182,11 @@ def final(r):
         out["point_type"] = []
         if r.count_ask["material"] == "own_posts":
             out["sentiment"] = []
+    t = r.out.get("table") or {}
+    if t.get("target") in (None, "members") and t.get("metric") in ("list", "sum", "avg") and t.get("order_by") in ACTIVITY:
+        # their activity is counted on their own posts already: named as a kind of point too, it was a filter the table can't take, the
+        # ranking was refused and a search answered instead ("which five post the least?" can't be known, 30 Dec 2026)
+        out["point_type"] = [x for x in out.get("point_type") or [] if x not in ("own_posts", "posts_about")]
     if r.vote_table:   # a question about how members voted, as the votes table (shape.votes)
         out["suggested_sources"] = list(dict.fromkeys(["facts"] + list(DEFAULT_SOURCES.get("count_rank") or []) + ["tobacco"]))
         out["point_type"] = [x for x in out.get("point_type") or [] if x in ("evidence", "plenary")]   # commenters' points: not on votes

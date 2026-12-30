@@ -41,6 +41,9 @@ def vote_files_in(text):
     return own or [f for f, ns in hit.items() if ns]
 
 
+TOP_ROWS = 10   # a ranking's rows when the question gives no number
+
+
 def table_from_route(t):
     """The router's table ({rank_by, direction}) -> the retriever's ({order_by, desc, ranked}). Also takes the old keys."""
     if not isinstance(t, dict):
@@ -51,6 +54,8 @@ def table_from_route(t):
     gb = t.get("group_by")
     if isinstance(gb, list):
         gb = [g for g in dict.fromkeys(gb) if g]
+        if "member" in gb and t.get("metric") == "list" and t.get("target") in (None, "members"):
+            gb = []   # a list of members has a row per member already (grouped by member, each one is counted as 1)
         t["group_by"], t["then_by"] = (gb[0] if gb else None), gb[1:]
     if "rank_by" in t:
         t["order_by"] = t.pop("rank_by")
@@ -221,7 +226,15 @@ def votes(r):
     if t and t.get("metric") == "avg" and out["query_type"] != "out_of_scope":
         # an average (a count since shape.kind): a table of members, unless it is the votes table (forcing members turned an
         # average over votes into one over members)
-        t.update({"target": "votes" if t.get("target") == "votes" else "members", "limit": int(t.get("limit") or 0) or 50})
+        t["target"] = "votes" if t.get("target") == "votes" else "members"
+        if len(out.get(t.get("group_by") or "") or []) == 1 and not t.get("then_by"):
+            t["group_by"] = None   # per group, of the one group asked about: the same single number, and no room for who is on top
+        if t["target"] == "members" and not t.get("group_by") and t.get("ranked") and t.get("order_by") and not out.get("population_protocol"):
+            # "how old are they on average, and who is the youngest?": an ungrouped average that ranks is the ranking, with the average
+            # beside it (retriever). As an average alone it named nobody (30 Dec 2026)
+            t.update({"metric": "list", "with_average": True})
+        else:
+            t["limit"] = int(t.get("limit") or 0) or 50
     if out["query_type"] == "count_rank" and not t:
         t = {"target": "members", "metric": "count", "group_by": None, "order_by": None, "desc": True, "ranked": False, "limit": 20}
     if t and t.get("target") in (None, "members") and t.get("metric") == "count" and not t.get("group_by"):
@@ -233,6 +246,16 @@ def votes(r):
         # "of those, who has the biggest audience?": the whole list ranked, its top first. With the top 1 only, the list under the
         # answer held one MEP and every later "their" meant that one (s-x02 .. s-x08, 28 Nov)
         t["limit"] = len(listed)
+    if t and t.get("ranked") and t.get("order_by") and t.get("metric") == "list" and t.get("group_by") in (None, "member") \
+            and not out.get("population_protocol"):   # (a row per member, whichever table the reading named: the retriever ranks the members)
+        # a ranking with no number asked shows its top, with whoever is level with the last (retriever.with_ties); one asked for
+        # everyone (limit 0) shows everyone. "The most active Commissioners" listed all 27 (30 Dec 2026). A plan's own steps keep
+        # their rows: later steps work on them
+        # "who posts the most?" is one place, shown with those behind it: alone, it said nothing of how far ahead they are
+        if t.get("limit") is None or int(t["limit"]) == 1:
+            t["limit"], t["ties"] = TOP_ROWS, True
+        elif not int(t["limit"]):
+            t["limit"] = 100
     out["table"] = t
     if r.refused:
         # bribery, blackmail, threats: refused outright, no data, decided last so no later rule turns it back into a search.

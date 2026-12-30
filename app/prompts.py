@@ -183,7 +183,8 @@ TYPE_INSTRUCTIONS = {
                        "one point). Summary: answer exactly that in one or two sentences. Main points: from the sources marked \"from "
                        "the earlier answer\" first (they are what that answer cited), other context only where it adds to them. Keep "
                        "the earlier answer's meaning unless the context contradicts it; then say so plainly."),
-    "count_rank": ("Summary: the number or the top of the ranking (from [T]'s Totals) and what stands out in the list (e.g. most are "
+    "count_rank": ("When [T] gives the data's dates, say them once, in the summary. "
+                   "Summary: the number or the top of the ranking (from [T]'s Totals) and what stands out in the list (e.g. most are "
                    "from one party, or one member far ahead). When the members' evidence is given, Main points = what it shows, grouped by "
                    "kind (meetings, parliamentary questions, plenary speeches, trade press, conferences). The reader wants what lies "
                    "behind the number, so when there is evidence for several members write 4 or 5 points of 2 or 3 sentences each, not one line each: "

@@ -10,6 +10,8 @@ import time
 import psycopg
 import pytest
 
+from conftest import meps_rows
+
 URL = os.environ["MAIA_DATABASE_URL"] = os.environ.get("MAIA_TEST_DATABASE_URL", "postgresql://maia_read:local-read@localhost:5433/maia_test")
 try:
     psycopg.connect(URL, connect_timeout=2).close()
@@ -38,7 +40,7 @@ def st():
 @pytest.fixture(scope="module")
 def db():
     with psycopg.connect(URL) as c:
-        yield lambda sql_, p=(): c.execute(sql_, p).fetchall()
+        yield lambda sql_, p=(): c.execute(meps_rows(sql_), p).fetchall()
 
 
 @pytest.fixture(scope="module")

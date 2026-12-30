@@ -329,10 +329,11 @@ def who_sql(f, alias="m", for_table=False):
 
 
 def who_member_ids(store, f):
-    """None = no "who" filter (all members); [] = filters match nobody."""
+    """None = no "who" filter (all members); [] = filters match nobody. The Commissioners are always named by their ids: 27 people
+    among 746, found by the tables' member indexes instead of by reading 12M comments (roles.py)."""
     where, params = who_sql(f)
     if not where:
-        return None
+        return None if getattr(store, "role", "mep") == "mep" else list(store.by_id)
     return [r["member_id"] for r in store.q(f"SELECT m.member_id FROM members m WHERE {' AND '.join(where)}", params)]
 
 
@@ -940,10 +941,14 @@ def enforce(scope, res, store=None):
     """The gate: drops anything outside the scope from what the answer model will read, and reports it. In normal running it drops
     nothing; a drop means a path did not apply the scope (logged, and a failure in the tests)."""
     drops = []
+    people = getattr(store, "by_id", None)
     for key in ("passages", "comments"):
         keep = []
         for p in res.get(key) or []:
             why = scope.allows(p)
+            mid = (p.get("md") or {}).get("member_id")
+            if not why and people and mid and str(mid) not in people:   # one role per question (roles.py)
+                why = "someone of another role"
             if why:
                 drops.append({"id": p["id"], "via": p.get("via", "?"), "why": why})
             else:
@@ -1032,6 +1037,8 @@ def describe(scope, store, standalone):
                       "origin": scope.origin.get("period", "question")})
     if not scope.named and scope.ids is None:
         parts.insert(0, {"key": None, "value": "all members", "origin": None})
+    if getattr(store, "role", "mep") != "mep":   # (the panel's Who: ✕ goes back to the MEPs)
+        parts = [{"key": "role", "value": "Commissioners", "origin": "panel"}] + [p for p in parts if p["key"]]
     for p in parts:
         p["from"] = PLATFORM_ORIGIN.get(p["origin"]) if p["origin"] else None
     return {"understood": standalone, "parts": parts}

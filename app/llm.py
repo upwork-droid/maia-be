@@ -5,7 +5,7 @@ import logging
 
 from openai import AsyncOpenAI
 
-from . import config
+from . import config, roles
 
 log = logging.getLogger("chatbot")
 USAGE = {}   # model -> {"calls", "input", "cached", "output"}: tokens used in this process (the eval reads it per question)
@@ -66,7 +66,7 @@ async def complete_json(messages, schema, name="route", model=None, effort=None)
     limit = config.CALL_TIMEOUT_S.get(name)
     c = client().with_options(timeout=limit, max_retries=0) if limit else client()
     r = await c.chat.completions.create(
-        model=model, messages=messages,
+        model=model, messages=roles.with_note(messages),
         response_format={"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}, **kw)
     _count(model, getattr(r, "usage", None))
     return _json_from(reply_text(r))
@@ -79,7 +79,7 @@ async def stream_text(messages, info=None):
     kw = {"max_completion_tokens": config.ANSWER_MAX_TOKENS}
     if config.REASONING_EFFORT:
         kw["reasoning_effort"] = config.REASONING_EFFORT
-    s = await client().chat.completions.create(model=config.CHAT_MODEL, messages=messages, stream=True,
+    s = await client().chat.completions.create(model=config.CHAT_MODEL, messages=roles.with_note(messages), stream=True,
                                                stream_options={"include_usage": True}, **kw)
     async for chunk in s:
         if getattr(chunk, "usage", None):   # the last chunk carries the token counts

@@ -24,7 +24,7 @@ from .scope import (PLATFORM_MEASURES, PLENARY_SUMMARY, STAT_EXPR, describes_gro
                     without_stance, asked_stances, with_period)
 from .shared import CARDS, COMMENTS, PLATFORM_CARDS, PLATFORM_NAMES, PLATFORM_POSTS, POST_TOPICS, SENTIMENT_TO_STANCE
 from .scope import stance_first, text_sources_for
-from .shared import OWN_POST_WORDS, is_abbreviation
+from .shared import ACTIVITY, OWN_POST_WORDS, is_abbreviation
 from .store import words_sql
 
 
@@ -695,6 +695,16 @@ MEMBER_STATS = {"comments_total", "terms", "age", "pct_critical", "pct_supportiv
 OWN_MEASURE = {("themes", "comments_total"): "comments", ("evidence", "evidence_items"): None}
 
 
+LIST_MAX = 100   # the most rows a list shows
+
+
+def with_ties(rows, spec, by=None):
+    """A ranking whose length nobody asked for (shape.votes: ties): its first rows, and those level with the last one. "Which MEPs have
+    no comments?" ranks the fewest first, and cut at ten it named ten of the thirty who have none."""
+    n, by = int(spec.get("limit") or 0), by or spec.get("order_by")
+    return [r for i, r in enumerate(rows) if i < n or r.get(by) == rows[n - 1].get(by)] if spec.get("ties") and n else rows
+
+
 STANCE_PCT = {"pct_critical": "critical", "pct_supportive": "supportive"}
 FEW_COMMENTS = 100   # as the dashboard cards: fewer comments on a platform -> "few comments", too few for a share ranking
 
@@ -706,7 +716,7 @@ def platform_stance_table(store, spec, f):
     col, stance = spec["order_by"], STANCE_PCT[spec["order_by"]]
     where, params, done = table_sql("stance_ranking", f, col)
     params = [stance] + params
-    limit = max(1, min(int(spec.get("limit") or 50), 100))
+    limit = LIST_MAX if spec.get("ties") else max(1, min(int(spec.get("limit") or 50), LIST_MAX))
     direction = "DESC" if spec.get("desc", True) else "ASC"
     base = (f"SELECT m.name_en, m.party, m.member_state_name AS member_state, t.platform, "
             f"ROUND(SUM(CASE WHEN t.stance = ? THEN t.share ELSE 0 END) * 100, 1) "
@@ -715,14 +725,16 @@ def platform_stance_table(store, spec, f):
             f"WHERE {' AND '.join(where)} GROUP BY t.member_id, t.platform, m.name_en, m.party, m.member_state_name "
             f"HAVING MAX(mp.platform_comments) >= {FEW_COMMENTS}")
     every = store.q(base, params)
-    rows = store.q(f"{base} ORDER BY {col} {direction}, platform_comments DESC LIMIT {limit}", params)
+    rows = with_ties(store.q(f"{base} ORDER BY {col} {direction}, platform_comments DESC LIMIT {limit}", params), spec)
     desc = (f"list over comment-card themes, ordered by {col} on {', '.join(platforms_of(f))} only (share of that platform's "
             f"comments in {stance} themes; members with at least {FEW_COMMENTS} comments there)")
     used = filters_applied(f, done)
     desc += ("; filters: " + "; ".join(f"{k}={v}" for k, v in used.items())) if used else ""
+    desc += f"; the data's dates: {store.data_dates()}"
     return {"target": "themes", "metric": "list", "columns": list(rows[0].keys()) if rows else [], "rows": rows, "description": desc,
             "totals": {"members": len({(r["name_en"]) for r in every})}, "shown": len(rows), "total_rows": len(every),
             "partial": len(rows) < len(every), "sql": base, "covers": {"platform": list(platforms_of(f))}, "ranked": True,
+            "ranked_by": col, "ranked_on": list(platforms_of(f)), "desc": spec.get("desc", True), "dates": store.data_dates(),
             "not_applied": unapplied(f, done)}
 
 
@@ -797,6 +809,7 @@ def topic_mentions_table(store, spec, f):
     period = period_of(f)
     if period:
         desc += f"; dated {period[0] or 'the start'} to {period[1] or 'the end'}" if "date" in done else "; covers all dates, not only the period asked about"
+    desc += f"; the data's dates: {store.data_dates()}" if "date" not in done else ""
     totals = {"mentions": sum(found.values()), col_total: sum(total.values())}
     return {"target": "topic_mentions", "metric": "count", "columns": list(rows[0].keys()) if rows else [], "rows": rows,
             "description": desc, "totals": totals, "shown": len(rows), "total_rows": len(every), "partial": len(rows) < len(every),
@@ -832,7 +845,9 @@ def _run_table(store, spec, f):
     target = table_target(store, target, f)   # make the table fit the question, whatever the router picked
     # more member measures beside each MEP of a list ("for each, their share of critical comments and their evidence"): a list
     # showed only the one it was ranked by, and the answer said the rest was "not shown" (c-shape-02, 30 Nov)
-    also = [k for k in dict.fromkeys(spec.get("also_show") or []) if k in MEMBER_STATS and k != spec.get("order_by")]
+    # (a share is shown with the comments it is a share of: a Commissioner led "most criticised" with 100% of 439; 30 Dec 2026)
+    share_of = ["comments_total"] if target == "members" and metric == "list" and spec.get("order_by") in STANCE_PCT else []
+    also = [k for k in dict.fromkeys([*share_of, *(spec.get("also_show") or [])]) if k in MEMBER_STATS and k != spec.get("order_by")]
     # an average of a member measure, per group or over all ("do women get more criticism than men?", "EPP or S&D?"): each MEP
     # counts once, and how many have a value is said. Only over MEPs: over votes or evidence rows an MEP would count once per row
     # (and the vote's own filters would be lost), so those stay counts (gender-01, 30 Nov)
@@ -880,7 +895,7 @@ def _run_table(store, spec, f):
     groups = {**{k: MEMBER_EXPR[k] for k in WHO_COLUMNS}, **t["group"]}
     orders = {**{k: v for k, v in MEMBER_EXPR.items() if k not in WHO_COLUMNS}, **STAT_EXPR, **t["order"],
               **{k: platform_measure(k, platforms_of(f)) for k in PLATFORM_MEASURES}}   # over the chosen platforms
-    g = groups.get(spec.get("group_by"))
+    g, per_member = groups.get(spec.get("group_by")), None
     # the groupings after the first (the reading's group_by is a list, 7 Dec 2026): "for each EP group, the number with industry
     # ties, with tobacco-control, met only" is a count per group AND per category. With one grouping the categories became one
     # filter and one merged number per group (c-long-02, 4 Dec). Every combination is a row; none is cut (the limit grows to them)
@@ -904,7 +919,7 @@ def _run_table(store, spec, f):
                ([f"SUM({t['sum']}) AS {sum_name}"] if t["sum"] else [])
     totals = q(f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", params)[0]
 
-    desc_note = ""
+    desc_note, averages = "", {}
     if averaged:
         avg_cols = [c for k in measures for c in (f"ROUND(AVG({orders_expr(k, f)})::numeric, 1) AS avg_{k}", f"COUNT({orders_expr(k, f)}) AS with_{k}")]
         if g:
@@ -929,12 +944,14 @@ def _run_table(store, spec, f):
             g2 = g.replace("m.", "m2.")
             cols.append(f"(SELECT COUNT(*) FROM members m2 WHERE {g2} = {g}) AS all_members")
         order = sum_name if t["sum"] and metric in ("sum", "list") else "n"
+        # the records of each member, ranked ("who has the most tobacco evidence?"): shown as a ranking of members too (main.member_list)
+        per_member = order if gb == "member" and metric == "list" and spec.get("ranked") and target in ("evidence", "themes") and not more else None
         total_rows = q(f"SELECT COUNT(*) AS k FROM (SELECT 1 FROM {t['from']}{wsql} GROUP BY {g}{more_by}) x", params)[0]["k"]
         if more:   # every combination shown, each group's rows together
             limit = max(limit, total_rows)
             sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g}{more_by} ORDER BY {g}, {', '.join(e for _, e in more)}, n DESC LIMIT {limit}"
         else:
-            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g} ORDER BY {order} {direction} LIMIT {limit}"
+            sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY {g} ORDER BY {order} {direction} LIMIT {LIST_MAX if per_member and spec.get('ties') else limit}"
         many_files = target == "votes" and len([x for x in f.get("vote_files") or [] if x]) != 1
         if target == "votes" and gb in WHO_COLUMNS:
             # votes per group are per position too: "which groups voted against?" got one number per group, for and against
@@ -951,7 +968,7 @@ def _run_table(store, spec, f):
             cols.insert(0, "split_part(v.file, ' — ', 1) AS vote_file")
             sql = (f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} GROUP BY split_part(v.file, ' — ', 1), {g}{more_by} "
                    f"ORDER BY split_part(v.file, ' — ', 1), n DESC LIMIT {max(limit, 60, total_rows * 4)}")
-        rows = q(sql, params)
+        rows = with_ties(q(sql, params), spec, per_member) if per_member else q(sql, params)
     elif metric == "list":
         cols = list(t["list"]) + ([f"{o} AS {spec['order_by']}"] if o and o not in t["list"] else []) + \
             [f"{orders_expr(k, f)} AS {k}" for k in also]
@@ -985,12 +1002,18 @@ def _run_table(store, spec, f):
                 o = f"{o} {direction}, {STAT_EXPR['control_evidence']} {'ASC' if direction == 'DESC' else 'DESC'}"
                 direction = ""
         default = t.get("default_order") or "m.people_index ASC"
-        sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} ORDER BY {(o + ' ' + direction) if o else default} LIMIT {limit}"
+        sql = f"SELECT {', '.join(cols)} FROM {t['from']}{wsql} ORDER BY {(o + ' ' + direction) if o else default} LIMIT {LIST_MAX if spec.get('ties') else limit}"
         if target == "members" and spec.get("order_by") in TIE_STATS:
             desc_note = (" (members with tobacco evidence"
                          + (f"; {searched_none} more were searched for tobacco ties and have none" if searched_none else "") + ")")
         total_rows = totals[noun]
-        rows = q(sql, params)
+        rows = with_ties(q(sql, params), spec)
+        if spec.get("with_average") and target == "members":   # the average asked with the ranking (shape.table): over everyone, not the rows shown
+            avg_of = [k for k in dict.fromkeys([spec.get("order_by")] + also) if k in MEMBER_STATS]
+            got = q("SELECT " + ", ".join(f"ROUND(AVG({orders_expr(k, f)})::numeric, 1) AS {k}, COUNT({orders_expr(k, f)}) AS with_{k}" for k in avg_of)
+                    + f" FROM {t['from']}{wsql}", params)[0] if avg_of else {}
+            averages = {k: {"average": float(got[k]), "members": got[f"with_{k}"]} for k in avg_of if got[k] is not None}
+            desc_note += "".join(f"; AVERAGE of {k} over all {a['members']} MEPs who have a value: {a['average']}" for k, a in averages.items())
     else:   # count / sum without a group: the totals are the answer
         sql, rows, total_rows = f"SELECT {', '.join(tot_cols)} FROM {t['from']}{wsql}", [totals], 1
         if target == "members" and 0 < (totals.get("members") or 0) <= COUNT_LISTS_MAX:
@@ -1019,7 +1042,8 @@ def _run_table(store, spec, f):
         # three MEPs tied at 50,000 (s-x02, 28 Nov). Their real numbers are higher and unknown here
         desc += (f"; {len(capped)} of these rows are at the analysis cap of {cap:,} comments per MEP and platform: their real "
                  "counts are higher and can't be ranked against each other")
-    if metric == "list" and spec.get("order_by") == "comments_total" and not spec.get("desc", True) and rows and total_rows <= len(rows):
+    if metric == "list" and spec.get("order_by") == "comments_total" and not spec.get("desc", True) and rows \
+            and (total_rows <= len(rows) or spec.get("ties")):   # (a ranking's top holds the lowest, and all who are level with it)
         low = min((r.get("comments_total") or 0) for r in rows)
         # the fewest first: say what the bottom is, so "which have no analysed comments?" can be answered "none" (h-neg-02)
         desc += (f"; every MEP in this table has at least {low:,} analysed comments" if low > 0 else
@@ -1027,6 +1051,10 @@ def _run_table(store, spec, f):
     if period:
         desc += (f"; dated {period[0] or 'the start'} to {period[1] or 'the end'}" + (f" ({undated} records with no date left out)" if undated else "")
                  if "date" in done else "; covers all dates, not only the period asked about")
+    # activity is counted over the data's own dates: said with every such number (30 Dec 2026: "the figures do not show a reporting period")
+    dates = store.data_dates() if ACTIVITY & ({spec.get("order_by"), *also, *measures} | set(columns)) else None
+    if dates:
+        desc += f"; the data's dates: {dates}"
     # a table grouped by several things also carries each grouping's own totals (8 Dec 2026): grouped by EP group AND member state,
     # c-brief-01's vote table had no total per EP group, and the answer couldn't say which group voted against most. Exact, the same
     # filters; per position too for votes (as the combined rows are)
@@ -1041,7 +1069,9 @@ def _run_table(store, spec, f):
             "shown": len(rows), "total_rows": total_rows, "partial": len(rows) < total_rows, "sql": with_stats + sql,
             "covers": {"platform": platforms_of(f) if "platform" in done and target == "member_platforms" else "all",
                        "period": period if "date" in done else "all"},
-            "ranked": metric == "list" and not g and bool(o), "not_applied": unapplied(f, done)}
+            "ranked": metric == "list" and not g and bool(o), "ranked_by": per_member if g else spec.get("order_by") if metric == "list" and o else None,
+            "ranked_on": platforms_of(f) if spec.get("order_by") in PLATFORM_MEASURES else None, "desc": spec.get("desc", True), "dates": dates,
+            "averages": averages, "not_applied": unapplied(f, done)}
 
 
 # ---------------------------------------------------------------- member context (the only way SQL-only card types reach the LLM)
@@ -1079,6 +1109,10 @@ def member_context(store, mid, with_evidence=False, skip_overview=False, skip_ev
              f"Background: {m.get('background') or '—'}",
              f"Leadership posts in the Parliament: {posts or '—'}",
              f"Committees: {m.get('committees') or '—'}"]
+    if store.role != "mep":   # a Commissioner's (roles.py): no EP group, posts in the Parliament or committees
+        lines[0] = f"Commissioner's record: {m['name_en']} · {posts or '—'} · from {m['member_state_name']}"
+        lines[1] += f"; European party {m['ep_group'] or '—'}, national party {m['party'] or '—'}"
+        lines = lines[:3]
     if allow("tobacco_summary"):
         lines.append(f"Tobacco (dashboard category): {m.get('tobacco_seat')}; tobacco evidence items: {m.get('tobacco_evidence_items') or 0}; "
                      + ("searched for tobacco ties" if m.get("tobacco_searched") else
@@ -1111,7 +1145,7 @@ def member_context(store, mid, with_evidence=False, skip_overview=False, skip_ev
     if votes:
         lines.append(f"Votes on tobacco files ({len(votes)}): " + "; ".join(f"{v['date']} {v['file']}: {v['position']}" for v in votes[:8])
                      + (f"; … {len(votes) - 8} more" if len(votes) > 8 else ""))
-    elif record_allows(f, "votes") and m.get("member_state_name") not in INST["searched_countries"]:
+    elif store.role == "mep" and record_allows(f, "votes") and m.get("member_state_name") not in INST["searched_countries"]:
         lines.append("Votes on tobacco files: not collected for this member's country (only MEPs from the searched countries).")
     evidence_ids = []
     if with_evidence:

@@ -88,7 +88,7 @@ def schema(enums, committees=None):
             "group_by": {"type": "array", "items": {"type": "string", "enum": GROUP_BY}},
             "rank_by": _nullable({"type": "string", "enum": ORDER_BY}),
             "direction": _nullable({"type": "string", "enum": DIRECTIONS}),
-            "limit": {"type": "integer"},
+            "limit": _nullable({"type": "integer"}),
             "also_show": {"type": "array", "items": {"type": "string", "enum": ORDER_BY}},
             "with_total": {"type": "boolean"},      # the part AND the whole (group 5, 1 Dec 2026)
             "with_evidence": {"type": "boolean"},   # only the MEPs who have any tobacco evidence
@@ -341,7 +341,8 @@ Return JSON only. Fields:
 - table (only when sql_mode = "table"): target members | evidence | themes | member_platforms | votes (roll-call votes on
   tobacco files, MEPs of the searched countries: for / against / abstention / did not vote); metric count | list | sum | avg;
   group_by (a list: party, ep_group, member_state, gender, tobacco_seat, sentiment, platform, member, evidence_type, position, file); rank_by (the
-  column to sort by); direction; limit (<= 50). followers / posts / reactions are per platform: with a platform filter they
+  column to sort by); direction; limit = the number of rows the question asks for ("top 5" = 5, <= 50), 0 when it wants EVERYONE
+  ranked ("rank all of them", "for each MEP"), null when it gives no number. followers / posts / reactions are per platform: with a platform filter they
   count that platform, without one all platforms together.
   direction: highest_first ("most", "top", "highest", "oldest", "biggest") | lowest_first ("least", "fewest", "bottom",
   "lowest", "youngest", "weakest") | null when the question does not rank. Whenever direction is set, set rank_by too.
@@ -509,6 +510,14 @@ Rules:
   type/side/strength, comment totals, stance %, followers, posts, reactions, age, terms, EP group, national party, member state.
   The tables have NO topics, with one exception: how many comments or own posts MENTION a topic, per group, platform or
   member, is a topic count (an ask with capability topic_counts, query_type count_rank).
+- WHO STANDS OUT is a ranking, however it is asked. When a question picks out MEPs by how much of something they do, have or get
+  (the most or the least of it), without naming them, nobody knows yet who they are: only the ranking finds them. That is
+  count_rank, sql_mode table, table {members, list}, direction, limit as for any ranking, rank_by the column that measures it: how
+  much they post = posts; how many follow them = followers; how much people react = reactions; how much people comment =
+  comments_total; how commenters feel about them = pct_supportive / pct_critical. The same when it asks to describe or explain
+  those MEPs ("tell me about the ones who …"): explain_listed_members true. overview is only for MEPs the question names, describes
+  by a fact (a post, a group, a country) or points back to. A group or country named WITH such a question only narrows the ranking
+  ("which Greens MEPs get the most criticism?" = that ranking, ep_group [Greens]). A TOPIC in the question (below) is no such column.
 - If the question restricts to a TOPIC that exists only in text (e.g. "criticised for tobacco", "praised for farm policy",
   "talked about over Ukraine"), use topic_search (or public_opinion for one MEP) with the sentiment filter, and keep the
   topic in standalone_question. Never drop the topic to answer a ranking you can compute.

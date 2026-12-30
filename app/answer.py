@@ -2,17 +2,19 @@
 import re
 import unicodedata
 
-from . import memory, config, llm, prompts
+from . import memory, config, llm, prompts, roles
 from .shared import OWN_POST_WORDS, POST_MARK as POST_LINK, without_sources_line
 from .scope import describe_filters  # noqa: F401
 from .country import INST
+from .route.who import NO_COMMITTEES
 from .store import name_parts
 
 
 def STORE_BY_ID():
     """The members by id (the running store), for the replies that name a list's members."""
     from .main import STATE   # imported here: main imports this module
-    return STATE["store"].by_id if STATE.get("store") else {}
+    store = STATE.get("commissioners") if roles.ROLE.get() == roles.COMMISSIONER else STATE.get("store")
+    return store.by_id if store else {}
 
 
 def fixed_reply(route, res):
@@ -48,6 +50,8 @@ def fixed_reply(route, res):
         for name, cands in route["ambiguous"].items():
             if cands:
                 parts.append(f"\"{name}\" could be: " + "; ".join(cands) + ".")
+            elif name == f"[{NO_COMMITTEES}]":
+                parts.append("The data holds no committee memberships for any MEP, so I can't say who sits on a committee.")
             elif name.startswith("["):
                 parts.append(f"No member in the data matches {name[1:-1]}.")
             else:

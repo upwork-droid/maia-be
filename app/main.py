@@ -24,7 +24,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes, retriever, router, skills, usage_store, verify
+from . import answer, answer_cache, auth, config, memory, parts, prompts, quotes, retriever, roles, router, skills, usage_store, verify
 from .route.asks import MATERIAL_WORDS, searched
 from .scope import WITH_RECORD, kind_of
 from .shared import CARD_STANCES, CARDS, COMMENTS, EMBED_DIMS, EMBED_MODEL, OWN_POST_PLATFORMS, PLATFORM_NAMES
@@ -44,6 +44,9 @@ async def lifespan(app):
     store = Store()
     STATE["store"] = store
     STATE["people_index"] = {m["member_id"]: m["people_index"] for m in store.members}
+    STATE["commissioners"] = open_commissioners()
+    if STATE["commissioners"]:
+        STATE["people_index"].update({m["member_id"]: m["people_index"] for m in STATE["commissioners"].members})
     STATE["own_posts"] = None   # (warm_up fills it)
     STATE["usage"] = usage_store.get().check(require_mount=os.environ.get("USAGE_REQUIRE_MOUNT") == "1")
     log.info("ready in %.1f s: %s | maia-db | embeddings %s | chat %r", time.perf_counter() - t0, store.counts(), EMBED_MODEL, config.CHAT_MODEL)
@@ -54,6 +57,32 @@ async def lifespan(app):
     log.info("login: %s", "the dashboard's cookie, checked on every /api/ call" if auth.settings().session_secret
              else "none (local run without SESSION_SECRET: every request passes)")
     yield
+
+
+def open_commissioners():
+    """The Commissioners' own store (roles.py), or None: a database without them serves the MEPs as before, and says why."""
+    try:
+        store = Store(roles.COMMISSIONER)
+    except Exception as e:   # noqa: BLE001 - never a reason for MAIA not to start
+        log.warning("the Commissioners are not available: %s", e)
+        return None
+    if not store.members:
+        log.info("the Commissioners are not loaded in this database")
+        return None
+    roles.describe_college(store)
+    log.info("the Commissioners: %d", len(store.members))
+    return store
+
+
+class RoleUnavailable(RuntimeError):
+    """A question about the Commissioners on a database that doesn't hold them."""
+
+
+def store_for(role):
+    store = STATE["store"] if role == roles.MEP else STATE.get("commissioners")
+    if store is None:
+        raise RoleUnavailable(role)
+    return store
 
 
 def warm_up(store):
@@ -136,6 +165,7 @@ class Turn(BaseModel):
 
 
 class Filters(BaseModel):
+    role: Literal["mep", "commissioner"] = "mep"   # Who: the MEPs, or the Commissioners (app/roles.py); one or the other
     member_id: list[str] = []
     party: list[str] = []          # national party
     ep_group: list[str] = []
@@ -167,7 +197,7 @@ class ChatIn(BaseModel):
     known_names: dict[str, str] = Field({}, max_length=200)   # this conversation's memory: name as written -> member_id
     pending_names: dict[str, list[str]] = Field({}, max_length=20)   # the last "did you mean …?": name as written -> candidate member_ids
     focus_members: list[str] = Field([], max_length=20)   # who the conversation is about
-    cleared_filters: list[Literal["member_id", "party", "ep_group", "member_state", "tobacco_seat", "platform", "sentiment", "tobacco_side",
+    cleared_filters: list[Literal["role", "member_id", "party", "ep_group", "member_state", "tobacco_seat", "platform", "sentiment", "tobacco_side",
                                   "strength"]] = []   # cleared since the last question
     focus_choice: Optional[str] = Field(None, max_length=16)   # the answer to "is this still about …?": stay, all, or a member_id
     post: Optional[PostRef] = None   # the post this chat is on (skills/post): the router reads whether the question still is
@@ -217,9 +247,51 @@ def for_viewer(meta, request):
 
 # ---------------------------------------------------------------- the pipeline
 async def prepare(body: ChatIn, trace=None, progress=None):
+    """One question, asked of one role's people (app/roles.py), read, searched and put together (_prepare). MAIA's own sentences come
+    out in that role's words, and someone of the other role the question names is pointed to, never searched for in silence."""
+    role = body.filters.role
+    roles.ROLE.set(role)
+    store = store_for(role)
+    others = [s for s in (STATE["store"], STATE.get("commissioners")) if s is not None and s is not store]
+    body = _this_roles(body, others)
+    if progress is not None and role != roles.MEP:
+        tell = progress
+        progress = lambda ev: tell(_said_step(ev))   # noqa: E731
+    meta, fixed, msgs, t0 = await _prepare(body, store, trace, progress)
+    fixed = roles.out_of_scope(fixed, others) if fixed == prompts.OUT_OF_SCOPE else roles.said(fixed)
+    if role != roles.MEP:
+        meta["member_list"] = roles.said(meta.get("member_list"))
+        meta["notes"] = [roles.said(x) for x in meta.get("notes") or []]
+        meta["search_steps"] = [_said_step(x) for x in meta["search_steps"]] if meta.get("search_steps") else meta.get("search_steps")
+    elsewhere = roles.hint(body.question, store, others)
+    if elsewhere:
+        meta["notes"] = [*(meta.get("notes") or []), elsewhere]
+        fixed = f"{fixed} {elsewhere}" if fixed else fixed
+    meta["role"] = role
+    return meta, fixed, msgs, t0
+
+
+def _said_step(ev):
+    return {**ev, **{k: roles.said(ev[k]) for k in ("text", "result") if isinstance(ev.get(k), str)},
+            **({"steps": [_said_step(x) for x in ev["steps"]]} if isinstance(ev.get("steps"), list) else {})}
+
+
+def _this_roles(body, others):
+    """The question without what the conversation remembers of the other role's people (the user changed Who in between)."""
+    theirs = {i for s in others for i in s.by_id}
+    f = body.filters
+    gone = {"known_names": {k: v for k, v in body.known_names.items() if v not in theirs},
+            "pending_names": {k: v for k, v in body.pending_names.items() if not set(v) & theirs},
+            "focus_members": [i for i in body.focus_members if i not in theirs],
+            "focus_choice": None if body.focus_choice in theirs else body.focus_choice,
+            "cleared_filters": [k for k in body.cleared_filters if k != "role"],
+            "filters": f.model_copy(update={"member_id": [i for i in f.member_id if i not in theirs]})}
+    return body.model_copy(update=gone)
+
+
+async def _prepare(body: ChatIn, store, trace=None, progress=None):
     """Router + retrieval + context. Returns everything the answer step and the 'meta' event need.
     trace (a dict, the inspector's): also gets the route, the retrieval result and the context, as this question produced them."""
-    store = STATE["store"]
     if not config.CHAT_MODEL:
         raise HTTPException(500, "No chat model set (CHAT_MODEL or OPENAI_CHAT_MODEL)")
     # every turn (no turn limit), each memory's list named again (app/memory.py). Each model fits the turns to its own budget, as it
@@ -230,7 +302,7 @@ async def prepare(body: ChatIn, trace=None, progress=None):
     ticked = body.sources if body.sources != "auto" else "auto"
     who_ticked = any(getattr(body.filters, k, None) not in (None, []) for k in ("party", "ep_group", "member_state", "tobacco_seat", "member_id", "tobacco_searched"))
     focus_choice = "all" if "members" in body.ignore else body.focus_choice   # ✕ on the member under an answer: this question isn't about them
-    user_filters = {k: v for k, v in body.filters.model_dump().items() if v not in (None, [])}
+    user_filters = {k: v for k, v in body.filters.model_dump().items() if v not in (None, []) and k != "role"}
     if focus_choice in store.by_id:
         user_filters.pop("member_id", None)   # the user just chose who this is about, in the pop-up
     question = body.question.strip()
@@ -336,7 +408,7 @@ async def prepare(body: ChatIn, trace=None, progress=None):
     context, sources = prompts.build_context(res, STATE["people_index"])
     listed = member_list(res.get("table"), store)
     if listed:
-        context = LIST_NOTE.format(n=listed.count("\n| ") - 1) + "\n\n" + context
+        context = list_note(listed, res.get("table"), store) + context
     if trace is not None:
         trace["population"]["search"] = _search_population(res)
     meta = {
@@ -381,8 +453,28 @@ def key_numbers(tables):
     return out[:12]
 
 
-LIST_NOTE = ("SHOWN ABOVE THE ANSWER BY THE SYSTEM: the full list of these {n} MEPs (name, member state, EP group, national party, "
-             "tobacco category). Don't write the list or a table of them again: open with what it shows (a summary), then the main points.")
+LIST_NOTE = ("SHOWN ABOVE THE ANSWER BY THE SYSTEM: the full list of these {n} MEPs ({ranked}name, member state, EP group, national party, "
+             "{last}). Don't write the list or a table of them again: open with what it shows (a summary), then the main points.")
+
+
+# what a list is ranked by, as its column says it
+MEASURE_LABEL = {"posts": "Posts", "reactions": "Reactions", "followers": "Followers", "comments_total": "Comments",
+                 "pct_critical": "Critical comments (%)", "pct_supportive": "Supportive comments (%)", "age": "Age", "terms": "Terms",
+                 "evidence_items": "Evidence items", "industry_evidence": "Industry evidence", "control_evidence": "Tobacco-control evidence",
+                 "tie_score": "Industry minus tobacco-control evidence", "platform_comments": "Comments there", "comments": "Comments",
+                 "n": "Evidence items"}   # (n: the records of each member counted; only evidence is ranked by it, retriever.per_member)
+
+
+def list_note(listed, table, store):
+    ranked = "rank, " + ", ".join(MEASURE_LABEL[k].lower() for k in list_measures(table)) + ", " if (table or {}).get("ranked_by") else ""
+    return LIST_NOTE.format(n=listed.count("\n| ") - 1, ranked=ranked, last=roles.LIST_COLUMN[store.role][0].lower()) + "\n\n"
+
+
+def list_measures(table):
+    """The member measures a list carries: what it is ranked by first, then what was asked beside it (also_show)."""
+    by = table.get("ranked_by")
+    cols = [k for k in table.get("columns") or [] if k in MEASURE_LABEL and k not in (by, "n")]
+    return ([by] if by in MEASURE_LABEL else []) + cols
 
 
 def member_list(table, store):
@@ -390,18 +482,33 @@ def member_list(table, store):
     have a list of the strongly aligned Italian MEPs" built the right 14-row table, but the answer wrote prose and the names stayed in
     the collapsed sources box; for 3 rows it wrote a table). From the table, never from the model. None: not a list of members."""
     t = table or {}
-    if t.get("target") != "members" or t.get("metric") != "list":
+    if t.get("metric") != "list" or not (t.get("target") == "members" or t.get("ranked_by")):
         return None
     by_name = {m["name_en"]: m for m in store.members}
     ms = [by_name.get(r.get("name_en") or r.get("member")) for r in t.get("rows") or []]
-    if not ms or not all(ms):
+    if not ms or not all(ms) or len({m["member_id"] for m in ms}) < len(ms):   # (a row per member and platform is no list of members)
         return None
-    cell = lambda v: str(v or "—").replace("|", "/")   # noqa: E731
-    total = t.get("total_rows") or len(ms)
-    head = f"**The {len(ms)} MEPs**" + (f" (the first {len(ms)} of {total})" if total > len(ms) else "")
-    return (head + "\n\n| MEP | Member state | EP group | National party | Tobacco category |\n|---|---|---|---|---|\n"
+    cell = lambda v: "—" if v in (None, "") else (f"{v:,}" if isinstance(v, (int, float)) else str(v)).replace("|", "/")   # noqa: E731
+    number = lambda k, v: cell(int(v) if isinstance(v, float) and v == int(v) and not k.startswith("pct_") else v)   # noqa: E731
+    total, whom = t.get("total_rows") or len(ms), "MEP" if len(ms) == 1 else f"{len(ms)} MEPs"
+    last, key = roles.LIST_COLUMN[store.role]
+    if t.get("ranked_by") in MEASURE_LABEL:   # a ranking shows the place and the number it stands on (30 Dec 2026)
+        by, measures = t["ranked_by"], list_measures(t)
+        where = f" on {', '.join(t['ranked_on'])}" if t.get("ranked_on") else ""
+        head = (f"**The {whom} ranked by {MEASURE_LABEL[by].lower()}{where}, {'highest' if t.get('desc', True) else 'lowest'} first**"
+                + (f" ({len(ms)} of {total})" if total > len(ms) else "") + (f" · {t['dates']}" if t.get("dates") else "")
+                + "".join(f"\n\n**Average {MEASURE_LABEL[k].lower()}: {number(k, a['average'])}** (all {a['members']} MEPs)"
+                          for k, a in (t.get("averages") or {}).items() if k in MEASURE_LABEL))
+        values = [r.get(by) for r in t["rows"]]
+        return (head + "\n\n| # | MEP | " + " | ".join(MEASURE_LABEL[k] for k in measures) + " | Member state | EP group | National party | "
+                + last + " |\n|" + "---|" * (6 + len(measures)) + "\n"
+                + "\n".join(f"| {values.index(r.get(by)) + 1} | {cell(m['name_en'])} | " + " | ".join(number(k, r.get(k)) for k in measures)
+                            + f" | {cell(m.get('member_state_name'))} | {cell(m.get('ep_group'))} | {cell(m.get('party'))} | {cell(m.get(key))} |"
+                            for r, m in zip(t["rows"], ms)))   # (equal numbers share a place)
+    head = f"**The {whom}**" + (f" (the first {len(ms)} of {total})" if total > len(ms) else "")
+    return (head + "\n\n| MEP | Member state | EP group | National party | " + last + " |\n|---|---|---|---|---|\n"
             + "\n".join(f"| {cell(m['name_en'])} | {cell(m.get('member_state_name'))} | {cell(m.get('ep_group'))} | {cell(m.get('party'))} "
-                        f"| {cell(m.get('tobacco_seat'))} |" for m in ms))
+                        f"| {cell(m.get(key))} |" for m in ms))
 
 
 def answer_numbers(text, nums):
@@ -665,10 +772,10 @@ def parts_answer(body, question, pieces, results, history, store, timings, t0, t
     if lines:
         context = "\n".join(f"LIMIT: {x}" for x in dict.fromkeys(lines)) + f"\n\n{context}"
     # (a plan's member list only from a table step: a search's own side table once printed all 719 MEPs, 4 Dec 2026)
-    listed = next((x for x in (member_list((r["res"] or {}).get("table"), store) for r in results
-                               if r["res"] and not r["fixed"] and r.get("tool", "table") == "table") if x), None)
+    listed, listed_from = next(((x, t) for x, t in ((member_list(t, store), t) for t in (
+        (r["res"] or {}).get("table") for r in results if r["res"] and not r["fixed"] and r.get("tool", "table") == "table")) if x), (None, None))
     if listed:
-        context = LIST_NOTE.format(n=listed.count("\n| ") - 1) + "\n\n" + context
+        context = list_note(listed, listed_from, store) + context
     if router.ADVICE.search(question):   # the parts are background questions: the advice limit is the whole question's
         context = f"LIMIT: {router.LIMIT_ADVICE}\n\n{context}"
     timings["parts"] = [{"question": r["part"]["question"][:120], "ms": r["ms"], "skipped": r["skipped"]} for r in results]
@@ -713,6 +820,8 @@ def service_error(e):
     log.exception("question failed before the answer")
     if "insufficient_quota" in str(e) or "credit" in str(e).lower():
         return "The AI service behind the chat is unavailable right now (account limit reached). The dashboard still works; please try the chat later."
+    if isinstance(e, RoleUnavailable):
+        return "MAIA's database doesn't hold the Commissioners yet. Choose MEPs under Who to ask about them."
     if isinstance(e, router.RouterUnavailable):
         return "The AI service didn't respond, so the question couldn't be read. Please retry in a moment."
     return f"The question could not be answered right now ({type(e).__name__}). Please retry in a moment."
@@ -767,7 +876,7 @@ def _question_record(request, body, meta, answer_text, outcome):
     rec = {"user": request.headers.get("x-auth-user") or "shared login", "question": body.question, "outcome": outcome,
            "understood": (meta.get("scope") or {}).get("understood") or meta.get("standalone_question"), "scope": meta.get("scope"),
            "query_type": meta.get("query_type"), "request_id": meta.get("request_id"), "answer": (answer_text or "")[:30000],
-           "search_in": body.sources, "sources_shown": [s.get("member") for s in meta.get("stakeholders") or []][:200]}
+           "search_in": body.sources, "who": body.filters.role, "sources_shown": [s.get("member") for s in meta.get("stakeholders") or []][:200]}
     # what the answer was built from, for the Admin view: each source with where it came from, and the numbers behind it ([T])
     srcs, t = meta.get("sources") or [], meta.get("table") or meta.get("topic_stats") or {}
     rec["trace"] = {"origins": dict(collections.Counter(prompts.source_origin(s) for s in srcs)),
@@ -826,6 +935,7 @@ async def chat_stream(body: ChatIn, request: Request):
         return StreamingResponse(replay(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     async def events():
+        roles.ROLE.set(body.filters.role)   # (prepare runs in a task of its own; the answer and its checks run here)
         # the search runs while the stream is already open: a question in parts can search for a minute, and a keep-alive every
         # 10 s keeps every proxy on the way from closing a silent connection (nginx: 90 s between reads)
         # each step of a plan, as it starts and finishes, goes out as a progress event (complex mode, skills/complex/skill.run_plan, 4 Dec 2026)
@@ -1007,9 +1117,12 @@ async def admin_feedback(request: Request, limit: int = 200, format: Literal["js
 
 
 @app.get("/api/filters")
-async def filters():
-    store = STATE["store"]
+async def filters(role: Literal["mep", "commissioner"] = "mep"):
+    if role == roles.COMMISSIONER and not STATE.get("commissioners"):
+        raise HTTPException(404, "the Commissioners are not loaded")
+    store = store_for(role)
     return {
+        "roles": [roles.MEP] + ([roles.COMMISSIONER] if STATE.get("commissioners") else []),
         "parties": store.enums["party"], "ep_groups": store.enums["ep_group"], "member_states": store.enums["member_state"],
         "tobacco_seats": store.enums["tobacco_seat"], "platforms": list(PLATFORM_NAMES.values()), "stances": CARD_STANCES,
         "members": [{"member_id": m["member_id"], "name_en": m["name_en"], "member_state": m["member_state_name"],
@@ -1033,14 +1146,16 @@ async def health(request: Request):
     # SESSION_SECRET (a local run with no login) everyone may
     secret = auth.settings().session_secret
     enabled = may_use_maia(auth.current_user(request)) if secret else True
-    return {"ok": True, "enabled": enabled, "question_log": STATE.get("usage"), "own_posts": STATE.get("own_posts"), "cards": counts.get(CARDS, 0), "comments": counts.get(COMMENTS, 0), "chat_model": bool(config.CHAT_MODEL),
+    # roles: whom MAIA can be asked about; the panel shows its Who switch only when the Commissioners are among them
+    return {"ok": True, "enabled": enabled, "roles": [roles.MEP] + ([roles.COMMISSIONER] if STATE.get("commissioners") else []), "question_log": STATE.get("usage"), "own_posts": STATE.get("own_posts"), "cards": counts.get(CARDS, 0), "comments": counts.get(COMMENTS, 0), "chat_model": bool(config.CHAT_MODEL),
             "build": {"cards_sha": (store.cols[CARDS].metadata or {}).get("source_sha", "")[:12],
                       "comments_sha": ((store.cols[COMMENTS].metadata or {}).get("source_sha", "") if store.has_comments else "")[:12]}}
 
 
 @app.get("/api/merges/{record_id}")
 async def merges(record_id: str):
-    store = STATE["store"]
+    theirs = STATE.get("commissioners")
+    store = theirs if theirs and record_id.split(":", 1)[0] in theirs.by_id else STATE["store"]
     if "comment_merges" not in store.tables:
         return {"merged": []}
     rows = store.q("SELECT merged_id, how, platform, post_url, comment_date, likes, text_en FROM comment_merges WHERE kept_id=? "

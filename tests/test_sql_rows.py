@@ -8,6 +8,8 @@ import time
 import psycopg
 import pytest
 
+from conftest import meps_rows
+
 URL = os.environ.get("MAIA_DATABASE_URL") or "postgresql://maia_read:local-read@localhost:5433/maia_test"
 
 from app import config, scope, skills   # noqa: E402
@@ -115,7 +117,7 @@ def db():
         pytest.skip("the tests' database isn't there (maia-db: bash local_db.sh start && bash local_db.sh test-db)")
     if not conn.execute("SELECT 1 FROM pg_namespace WHERE nspname = 'ask'").fetchone():
         pytest.skip("maia-db migration 024 isn't applied to the tests' database")
-    yield lambda q, p=(): conn.execute(q, p).fetchall()
+    yield lambda q, p=(): conn.execute(meps_rows(q), p).fetchall()
     conn.close()
 
 
@@ -240,7 +242,7 @@ def test_a_search_by_meaning_over_all_comments_reads_the_closest(st, db):
 def test_a_search_by_meaning_of_posts_joins_the_posts(st, db, busy):
     mid = busy[0]
     want = [(p, i) for p, i in db("SELECT platform, api.comments_post_id(platform, post_id, url) FROM public.platform_posts WHERE mep_id = %s AND embedding IS NOT NULL "
-                                  "ORDER BY embedding <=> %s::halfvec(1024), post_id LIMIT 5", [mid, STUB])]
+                                  "ORDER BY (embedding <=> %s::halfvec(1024)) + 0, post_id LIMIT 5", [mid, STUB])]   # (+ 0: ranked exactly, not by the approximate index)
     got, done = run(sql_rows.run_query(st, "SELECT n.platform, n.post_id, p.url FROM near_m1 n JOIN posts p ON p.platform = n.platform "
                                            "AND p.post_id = n.post_id ORDER BY n.distance",
                                        [{"phrase": "fuel prices", "of": "posts", "member_ids": [mid], "closest": 5}], {}))

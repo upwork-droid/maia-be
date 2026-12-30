@@ -4,6 +4,7 @@ are Collections that answer Chroma's query / get / count (and its where filters)
 import asyncio
 import contextlib
 import copy
+import datetime
 import difflib
 import functools
 import json
@@ -121,14 +122,15 @@ class Pool:
     """A few read-only connections, opened as needed (sized for <= 7 users; no pool server). Each reads schema api first,
     so KAI's table names find the api views."""
 
-    def __init__(self, url, size=4):
-        self.url, self.size, self.opened = url, size, 0
+    def __init__(self, url, size=4, role="mep"):
+        self.url, self.size, self.opened, self.role = url, size, 0, role
         self.free = queue.LifoQueue()
         self.lock = threading.Lock()
 
     def _open(self):
         conn = psycopg.connect(self.url, autocommit=True, row_factory=dict_row,
-                               options="-c search_path=api,public -c default_transaction_read_only=on")
+                               options="-c search_path=api,public -c default_transaction_read_only=on"
+                                       + (f" -c maia.role={self.role}" if self.role != "mep" else ""))   # whom the views show (maia-db 027)
         # vector search: enough candidates for a filtered search; filters scan on until they have them (pgvector 0.8)
         conn.execute(f"SET hnsw.ef_search = {config.VECTOR_CANDIDATES}")
         conn.execute("SET hnsw.iterative_scan = relaxed_order")
@@ -322,6 +324,8 @@ class Collection:
         platform (LinkedIn, 1% of the comments) made the index walk on for 7-34 s, where ranking its rows exactly takes about a
         second; one theme is a few hundred comments, but sized by its group (EPP + X, ~600k) each per-theme search went through
         the index and walked on: 51 s for one question (27 Nov)."""
+        if self.pool.role != "mep":   # the Commissioners' comments (~212,000) are few enough to rank exactly, always; the index over
+            return True                # everyone's would hand back mostly MEPs' comments, which their views don't show
         themes = self._themes_in(where)
         if themes is not None:
             if self._theme_counts is None:   # comments per theme, read once (the clustering's own counts)
@@ -463,17 +467,25 @@ def name_parts(name):
         caps += 1
     if 0 < caps < len(words):
         return " ".join(words[:-caps]), " ".join(words[-caps:])
-    return (" ".join(words[:-1]), words[-1]) if len(words) > 1 else ("", name or "")
+    first = next((i for i, w in enumerate(words) if 0 < i and w[:1].islower()), len(words) - 1)   # "Erika von der Muster": the particles too
+    return (" ".join(words[:first]), " ".join(words[first:])) if len(words) > 1 else ("", name or "")
 
 
 class Store:
-    def __init__(self):
+    """One role's people and their data (roles.py): every read goes through this store's own connections, whose views show that role
+    alone (maia-db 027)."""
+
+    def __init__(self, role="mep"):
         if not config.DATABASE_URL:
             raise RuntimeError("MAIA_DATABASE_URL is not set (maia_read's connection to maia-db)")
-        self.pool = Pool(config.DATABASE_URL)
+        self.role = role
+        self.pool = Pool(config.DATABASE_URL, role=role)
+        if role != "mep" and self.pool.rows("SELECT to_regprocedure('api.shown_role()') IS NULL AS missing")[0]["missing"]:
+            raise RuntimeError(f"maia-db has no roles yet (migration 027), so it can't show the {role}s alone")
         self.cols = {name: Collection(self.pool, name, **spec) for name, spec in SEARCH.items()}
 
-        self.has_comments = bool(self.q("SELECT 1 FROM comments_search LIMIT 1"))
+        self.has_comments = bool(self.q("SELECT 1 FROM comments_search LIMIT 1" if role == "mep" else
+                                        "SELECT 1 FROM members WHERE comments_total > 0 LIMIT 1"))   # (the first would read every MEP's)
         self.members = self.q(
             "SELECT member_id, people_index, name_en, name_ja, party, ep_group, member_state, member_state_name, "
             "leadership_post, gender, tobacco_seat, analysis_id FROM members ORDER BY people_index")
@@ -542,6 +554,15 @@ class Store:
             "SELECT relname AS t, reltuples AS n FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace "
             "AND relname = ANY(%s)", [list(tables.values())])}
         return {name: est[t] if est.get(t, -1) >= 0 else self.cols[name].count() for name, t in tables.items()}
+
+    def data_dates(self):
+        """The dates of the posts held for this store's people, in words: every count of posts, reactions and comments covers them. The
+        Commissioners' run later than the MEPs' (their own delivery), so they are read from the data, once."""
+        if not hasattr(self, "_dates"):
+            r = self.q("SELECT min(date) AS a, max(date) AS b FROM platform_posts_search")[0]
+            say = lambda d: f"{int(d[8:10])} {datetime.date.fromisoformat(d[:10]):%B %Y}"   # noqa: E731
+            self._dates = f"posts from {say(r['a'])} to {say(r['b'])} and the comments on them" if r["a"] else None
+        return self._dates
 
     def build(self, key):
         r = self.q("SELECT value FROM build_info WHERE key = ?", (key,))

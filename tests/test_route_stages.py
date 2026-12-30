@@ -543,3 +543,53 @@ def test_another_group_named_after_a_list_is_that_group(ask, st):
     assert out["listed_ref"] is None and out["member_state"] == [b]
     out = ask(f"which of them are from {b}?", rd, history)
     assert out["listed_ref"] is not None
+
+
+def test_the_topics_own_word_is_never_dropped():
+    """"Whose commenters talk most about Gaza?" counted the phrases without the word: 57 of 1,100 (30 Dec 2026)"""
+    from app.route.material import specific_keywords
+    kws = ["Gaza", "Gaza Strip", "war in Gaza"]
+    assert specific_keywords(kws, "who talks about gaza?") == kws                              # a name the question asks about
+    assert specific_keywords(["migration", "migration pact"], "q", counted=True) == ["migration", "migration pact"]   # a count
+    assert specific_keywords(["fire", "forest fire"], "comments on the fire") == ["forest fire"]                       # a search, an everyday word
+
+
+def test_a_topic_count_searches_every_word_the_reading_gave(ask):
+    count = {"text": "q", "material": "comments", "capability": "topic_counts", "group_by": ["member"], "answerable": True, "who_from": "question"}
+    out = ask("Whose commenters bring up migration most?", {"query_type": "count_rank", "topic_keywords": ["migration", "migration pact"], "asks": [count]})
+    assert out["table"]["keywords"] == ["migration", "migration pact"]
+
+
+@pytest.mark.parametrize("material", ["facts", "own_posts"])
+def test_their_activity_is_no_filter_on_their_own_posts(ask, st, material):
+    """"Which five post the least?" read as their own posts too (1 reading in 5): the ranking was refused, a search answered"""
+    from app import retriever, scope
+    one = {"text": "q", "material": material, "capability": "members_table", "answerable": True, "who_from": "question"}
+    rank = {"query_type": "count_rank", "sql_mode": "table", "point_type": ["own_posts"], "asks": [one]}
+    out = ask("which five post the least?", {**rank, "table": table(metric="list", rank_by="posts", direction="lowest_first", limit=5)})
+    assert out["query_type"] == "count_rank" and not retriever.run_table(st, out["table"], scope.merge_filters({}, out))["not_applied"]
+    out = ask("rank them by evidence in their posts", {**rank, "table": table(metric="list", rank_by="evidence_items", direction="highest_first")})
+    assert out["point_type"] == ["own_posts"], "a measure that isn't counted on their posts: still a filter, refused and said"
+
+
+def test_a_description_is_no_name(ask, st):
+    from app.route import who
+    state = st.members[0]["member_state_name"]
+    adj = next(a for a, s in who.STATE_ADJ.items() if s == state)
+    out = ask(f"What do commenters say about the {adj} MEP?", {"query_type": "public_opinion", "member_names": [f"the {adj} MEP"]})
+    assert out["member_state"] == [state] and not out["ambiguous"]
+    unknown = f"Erika {adj}"
+    out = ask(f"What do commenters say about {unknown}?", {"query_type": "public_opinion", "member_names": [unknown]})
+    assert unknown in out["ambiguous"] and not out["member_state"], "a person nobody here is: said, never read as a country"
+
+
+def test_an_average_that_ranks_is_the_ranking_with_its_average(ask, st):
+    reading = lambda d, **kw: {"query_type": "count_rank", "sql_mode": "table", "table": table(metric="avg", rank_by="posts", direction=d, limit=1, **kw)}   # noqa: E731
+    t = ask("the average, and who is on top?", reading("highest_first"))["table"]
+    assert t["metric"] == "list" and t["with_average"] and t["ties"] and t["limit"] > 1
+    for r in (reading(None), reading("highest_first", group_by="ep_group")):   # an average alone; an average per group, ranked
+        t = ask("the average?", r)["table"]
+        assert t["metric"] == "avg" and not t.get("with_average")
+    group = st.members[0]["ep_group"]   # "how old are the Greens on average, and who is the oldest?", read as an average per group
+    t = ask("their average, and who is on top?", {**reading("highest_first", group_by="ep_group"), "ep_group": [group]})["table"]
+    assert t["metric"] == "list" and t["with_average"] and not t["group_by"]
