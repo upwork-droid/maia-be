@@ -752,6 +752,30 @@ def test_a_topic_count_lists_every_group_unless_a_number_is_asked(st):
     assert len(top["rows"]) == 2 and top["partial"] and top["rows"] == t["rows"][:2]
 
 
+def test_all_comments_under_each_filter_are_a_direct_count(st):
+    """A topic count's "all their comments" come from the totals per day (maia-db 029), not from the comments one by one: the same
+    number under every filter a comment has, the period's first and last day included, and with none."""
+    with psycopg.connect(URL) as conn:
+        first, last = conn.execute("SELECT to_char(to_timestamp(min(comment_ts)) AT TIME ZONE 'UTC', 'YYYY-MM-DD'), to_char(to_timestamp("
+                                   "max(comment_ts)) AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM api.comment_text").fetchone()
+        middle = conn.execute("SELECT to_char(to_timestamp(percentile_disc(0.5) WITHIN GROUP (ORDER BY comment_ts)) AT TIME ZONE 'UTC', "
+                              "'YYYY-MM-DD') FROM api.comment_text").fetchone()[0]
+        platform = conn.execute("SELECT platform FROM api.comment_text GROUP BY 1 ORDER BY count(*) DESC LIMIT 1").fetchone()[0]
+    day = "to_char(to_timestamp(c.comment_ts) AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+    for f, where, params in (({}, "true", []),
+                             ({"platform": [platform]}, "c.platform = %s", [platform]),
+                             ({"sentiment": ["criticised"]}, "c.sentiment IN ('criticised', 'mixed')", []),
+                             ({"date_from": middle}, f"{day} >= %s", [middle]),
+                             ({"date_to": middle}, f"{day} <= %s", [middle]),
+                             ({"date_from": first, "date_to": last}, f"{day} BETWEEN %s AND %s", [first, last]),
+                             ({"platform": [platform], "sentiment": ["praised"], "date_from": middle},
+                              f"c.platform = %s AND c.sentiment IN ('praised', 'mixed') AND {day} >= %s", [platform, middle])):
+        for by in ("member", "platform"):
+            t = R.topic_mentions_table(st, {"target": "topic_mentions", "material": "comments", "group_by": by, "keywords": ["tax"], "limit": None}, f)
+            want = {g: n for g, (_, n) in topic_counts_sql("comments", by, ["tax"], where, params).items()}
+            assert want and {r[by]: r["all_comments"] for r in t["rows"]} == want and not t["not_applied"], (f, by)
+
+
 def test_topic_counts_equal_a_direct_count(ask, st):
     """A topic count's numbers (retriever.topic_mentions_table) are the database's own: per group, mentions, all rows and share,
     under the question's filters (the expected numbers come from SQL, never from the code under test)."""

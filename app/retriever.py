@@ -747,9 +747,13 @@ def orders_expr(name, f=None):
     return STAT_EXPR.get(name) or MEMBER_EXPR.get(name) or f"m.{name}"
 
 
-# a topic count (phase 4, 1 Dec 2026): the material counted -> where its rows are and how the table names them
-TOPIC_MATERIALS = {"comments": {"target": "topic_comments", "from": "comment_text c", "text": "text_en", "noun": "comments"},
-                   "own_posts": {"target": "topic_posts", "from": "platform_posts_search p", "text": "document", "noun": "own posts"}}
+# a topic count (phase 4, 1 Dec 2026): the material counted -> where its rows are and how the table names them. all = where all of
+# them are counted, for the shares: the comments from their totals per day (maia-db 029: the same numbers under the same conditions),
+# because reading all 12M took 27-52 s on Cloud SQL (30 Dec 2026)
+TOPIC_MATERIALS = {"comments": {"target": "topic_comments", "from": "comment_text c", "text": "text_en", "noun": "comments",
+                                "all": ("SUM(c.comments)", "comment_counts c")},
+                   "own_posts": {"target": "topic_posts", "from": "platform_posts_search p", "text": "document", "noun": "own posts",
+                                 "all": ("COUNT(*)", "platform_posts_search p")}}
 TOPIC_GROUP_OF = {"ep_group": "ep_group", "member_state": "member_state_name", "party": "party", "member": "name_en"}   # member attribute
 
 
@@ -768,10 +772,10 @@ def topic_mentions_table(store, spec, f):
     keys = f"{alias}.member_id::text AS member_id" + (f", {alias}.platform AS platform" if gb == "platform" else "")
     by = "1" + (", 2" if gb == "platform" else "")
     wsql, wparams = words_sql(store.pool, words, mark="?", text=f"{alias}.{m['text']}")
-    base = f"SELECT {keys}, COUNT(*) AS n FROM {m['from']}"
     cond = " AND ".join(where)
-    hits_sql = f"{base} WHERE {wsql}{' AND ' + cond if cond else ''} GROUP BY {by}"
-    all_sql = f"{base}{' WHERE ' + cond if cond else ''} GROUP BY {by}"
+    hits_sql = f"SELECT {keys}, COUNT(*) AS n FROM {m['from']} WHERE {wsql}{' AND ' + cond if cond else ''} GROUP BY {by}"
+    count, rows_of = m["all"]
+    all_sql = f"SELECT {keys}, {count} AS n FROM {rows_of}{' WHERE ' + cond if cond else ''} GROUP BY {by}"
     hits = store.q(hits_sql, wparams + params) if words else []
     whole = store.q(all_sql, params)
 
